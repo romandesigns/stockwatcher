@@ -1755,6 +1755,41 @@ impl Market {
         self.0.core.lock().expect("core lock").mp5.enable();
     }
 
+    /// The anti-spike guard's facts for a notice of `symbol` at `at_ns` (`crate::alerts::spike`):
+    /// the lowest print of the last minute and the VWAP of the last five, both from the engine's
+    /// retained prints up to and including `at_ns` (nothing later), the float from the
+    /// stock-context engine and the session. Takes the core lock for one range walk over at most
+    /// five minutes of one stock's prints, from the alerts task, never from ingest.
+    pub fn spike_facts(&self, symbol: &str, at_ns: i64) -> crate::alerts::spike::Facts {
+        use crate::alerts::spike::{LOW_WINDOW_NS, VWAP_WINDOW_NS};
+        let to = UnixNanos(at_ns);
+        let core = self.0.core.lock().expect("core lock");
+        let low = core
+            .engine
+            .trade_window(symbol, UnixNanos(at_ns - LOW_WINDOW_NS), to)
+            .and_then(|w| w.low)
+            .map(|p| p.to_f64());
+        let vwap = core
+            .engine
+            .trade_window(symbol, UnixNanos(at_ns - VWAP_WINDOW_NS), to)
+            .filter(|w| w.covered)
+            .and_then(|w| w.vwap());
+        let float = core
+            .context
+            .as_ref()
+            .and_then(|cx| cx.float_shares(symbol))
+            .map(|f| f as f64);
+        drop(core);
+        let regular = market_events::classify(to)
+            .is_some_and(|s| s.kind == market_events::SessionKind::Regular);
+        crate::alerts::spike::Facts {
+            low_60s: low,
+            vwap_5m: vwap,
+            float,
+            regular,
+        }
+    }
+
     /// rw-mp5-1's G9 verdict on a crossing of `symbol` at `price` decided at `a_ns`, and the
     /// day's 04:00 ET (for the ledger's session). Takes the core lock for one lookup (at most
     /// 192 additions), from the alerts task, never from ingest.
@@ -5017,6 +5052,26 @@ impl Market {
             .expect("core lock")
             .rocket
             .set_confidence(alert_id);
+    }
+
+    /// Tests: one print straight into the chart engine (no ingest, no detectors), so the alerts
+    /// task's [`Market::spike_facts`] sees it.
+    #[cfg(test)]
+    pub(crate) fn test_engine_trade(&self, t: market_events::Trade) {
+        let mut core = self.0.core.lock().expect("core lock");
+        core.engine.apply(&MarketEvent::Trade(t));
+    }
+
+    /// A Runners row's latest notice was or was not spiking (`crate::alerts::spike`): the row
+    /// shows (or drops) the "Spiking" chip from the next `rocket.update`. Takes the core lock
+    /// briefly, from the alerts task.
+    pub fn set_runner_spike(&self, alert_id: &str, spiking: bool) {
+        self.0
+            .core
+            .lock()
+            .expect("core lock")
+            .rocket
+            .set_spike(alert_id, spiking);
     }
 
     /// Registers a `pressure.subscribe` (the quotes guard's twin).

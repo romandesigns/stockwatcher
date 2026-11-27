@@ -993,6 +993,11 @@ pub struct RocketBoard {
     /// of the row that was not tagged does not take it back. Display only; not restored after a
     /// restart (the ledger keeps every tag).
     confident: HashSet<String>,
+    /// Rows whose latest judged notice was spiking (`crate::alerts::spike`), shown as the row's
+    /// `spike: true` ("Spiking: likely near the top, wait for a pullback"). Not sticky: the
+    /// row's next notice that is not spiking (the pullback after the collapse) clears it.
+    /// Display only; not restored after a restart (the ledger keeps every verdict).
+    spiking: HashSet<String>,
     scorer: Arc<dyn RocketScorer>,
     policy: Policy,
     date: Option<NaiveDate>,
@@ -1211,6 +1216,7 @@ impl RocketBoard {
             spreads: HashMap::new(),
             no_quote: HashSet::new(),
             confident: HashSet::new(),
+            spiking: HashSet::new(),
             scorer,
             policy,
             date: None,
@@ -1954,6 +1960,16 @@ impl RocketBoard {
         }
     }
 
+    /// Row `alert_id`'s latest notice was (`true`) or was not spiking (`crate::alerts::spike`).
+    /// Same rule as [`RocketBoard::set_confidence`]: an id not on today's board is ignored.
+    /// Returns whether the row changed.
+    pub fn set_spike(&mut self, alert_id: &str, spiking: bool) -> bool {
+        if !spiking {
+            return self.spiking.remove(alert_id);
+        }
+        self.alerts.iter().any(|a| a.id == alert_id) && self.spiking.insert(alert_id.to_owned())
+    }
+
     /// The new flags and breakouts since the last take (module docs, "Phone pushes").
     pub fn take_notices(&mut self) -> Vec<Notice> {
         std::mem::take(&mut self.notices)
@@ -2153,6 +2169,7 @@ impl RocketBoard {
         self.spreads.clear();
         self.no_quote.clear();
         self.confident.clear();
+        self.spiking.clear();
         self.track_symbols.clear();
         self.last_alert.clear();
         // Official open halts can cross dates. Only the pressure board's matching resume ends one.
@@ -3575,6 +3592,7 @@ impl RocketBoard {
                     "spread_bp": self.spreads.get(&a.id),
                     "no_quote": self.no_quote.contains(&a.id).then_some(true),
                     "confidence": self.confident.contains(&a.id).then_some("high"),
+                    "spike": self.spiking.contains(&a.id).then_some(true),
                     "also": a.also.iter().map(|x| json!({
                         "kind": x.kind.as_str(), "at": x.at_ns / 1_000_000,
                     })).collect::<Vec<_>>(),

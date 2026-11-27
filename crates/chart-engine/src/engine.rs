@@ -20,6 +20,25 @@ use std::sync::Arc;
 /// Percent of session volume inside the value area.
 pub const VALUE_AREA_PERCENT: u32 = 70;
 
+/// The retained prints of one symbol in a time window ([`ChartEngine::trade_window`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TradeWindow {
+    /// The lowest OHLC-qualifying print; None when the window has none.
+    pub low: Option<Price>,
+    /// Volume-counted shares and their dollars (price × size): the window's VWAP is the ratio.
+    pub shares: u64,
+    pub dollars: f64,
+    /// The whole window is inside the trade retention, so nothing in it was released.
+    pub covered: bool,
+}
+
+impl TradeWindow {
+    /// The window's volume-weighted price; None with no volume-counted share.
+    pub fn vwap(&self) -> Option<f64> {
+        (self.shares > 0).then(|| self.dollars / self.shares as f64)
+    }
+}
+
 /// What an applied correction or cancel did to the engine's own records, for a consumer that keeps
 /// running totals of the same prints (the server's quote board) and must stay equal to the candles
 /// without re-deriving the rules: which print left, which one (if any) took its place, what each
@@ -2001,6 +2020,44 @@ impl ChartEngine {
     /// Number of trade records currently retained for a symbol (for memory-bound tests/metrics).
     pub fn retained_trades(&self, symbol: &str) -> usize {
         self.symbols.get(symbol).map_or(0, |s| s.trades.len())
+    }
+
+    /// The retained prints of `symbol` executed in `[from, to]` (epoch ns), summarised: the lowest
+    /// OHLC-qualifying price and the volume-counted shares and dollars (for a VWAP), by the same
+    /// condition policy as the candles. `covered` is false when part of the window is older than
+    /// the trade retention (its prints may be gone), so a caller can tell "no print" from "not
+    /// known". Read-only, proportional to the prints in the window (a range on the execution
+    /// time). None for a symbol the engine does not hold.
+    pub fn trade_window(
+        &self,
+        symbol: &str,
+        from: UnixNanos,
+        to: UnixNanos,
+    ) -> Option<TradeWindow> {
+        let st = self.symbols.get(symbol)?;
+        let mut w = TradeWindow {
+            low: None,
+            shares: 0,
+            dollars: 0.0,
+            covered: from.0 >= st.released_through,
+        };
+        if to.0 < from.0 {
+            return Some(w);
+        }
+        let lo = OrderKey::floor(from.0.max(st.released_through));
+        for (k, r) in st.trades.range(lo..) {
+            if k.ts > to.0 {
+                break;
+            }
+            if r.ohlc {
+                w.low = Some(w.low.map_or(r.price, |l: Price| l.min(r.price)));
+            }
+            if r.volume {
+                w.shares += r.size;
+                w.dollars += r.price.to_f64() * r.size as f64;
+            }
+        }
+        Some(w)
     }
 
     /// What the engine holds across every symbol, by structure (the server's `memory` log line).

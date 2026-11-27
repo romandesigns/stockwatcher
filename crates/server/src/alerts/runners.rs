@@ -84,6 +84,12 @@
 //!      $6.60 in 13 minutes and the phone got only the $2.91 breakout. 15 % was picked up front,
 //!      not tuned (research rules: nothing from 2026-10-21 on may tune it).
 //!
+//!   Before all of these, on the phone path only: "Hold alerts on sudden spikes" (`alerts.prefs`
+//!   `holdSpikes`, owner 2026-11-27, **default on**) holds a notice whose price is far above
+//!   where the stock traded moments ago → `spike` (`super::spike`, the rule and its reasons).
+//!   Not marked sent and no memory touched, so the pullback or trigger after the collapse rings
+//!   as a first of its family. The desktop and web decide it as usual and show it labelled.
+//!
 //!   Ledger lines written before 2026-10-30 may also say `symbol_limit` or `merged`; the
 //!   Insights log still words them.
 //!
@@ -174,6 +180,10 @@ pub enum Hold {
     /// "Group repeat alerts" (default on): the same stock's same [`group_family`] was already
     /// sent in this [`session_part`] (module docs, "Limits" 4a). Folded into its card.
     Grouped,
+    /// "Hold alerts on sudden spikes" (default on): the notice's price is far above where the
+    /// stock traded moments ago (`super::spike`). Phones only; the desktop and web show it
+    /// labelled. Not marked sent, so the pullback after the spike rings normally.
+    Spike,
 }
 
 impl Hold {
@@ -188,6 +198,7 @@ impl Hold {
             Hold::Mp5Dedup => "mp5_dedup",
             Hold::Repeat => "repeat",
             Hold::Grouped => "grouped",
+            Hold::Spike => "spike",
         }
     }
 }

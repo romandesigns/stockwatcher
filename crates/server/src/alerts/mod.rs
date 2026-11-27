@@ -77,6 +77,7 @@ pub mod ledger;
 pub mod model;
 pub mod push;
 pub mod runners;
+pub mod spike;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -1189,6 +1190,34 @@ impl Task {
                 .holds(n.kind)
                 .then_some(runners::Hold::SwitchedOff)
         });
+        // The anti-spike guard (spike.rs): judged once for both paths, from the engine's prints up
+        // to the notice's own time. Its verdict goes on both ledger lines (setting on or off), on
+        // the Runners row and on the desk frame; with "Hold alerts on sudden spikes" on (default)
+        // a spiking notice is held from the phones only.
+        let spike = spike::applies(n.kind).then(|| {
+            let f = self.market.spike_facts(&n.symbol, n.at_ns);
+            (spike::judge(n.price, &f), f)
+        });
+        let hold_spikes = self.prefs.hold_spikes;
+        let extra = match &spike {
+            Some((v, f)) => {
+                let mut e = match extra {
+                    Some(Value::Object(m)) => Value::Object(m),
+                    _ => Value::Object(Default::default()),
+                };
+                e["spike"] = spike::ledger_value(v, f, hold_spikes);
+                Some(e)
+            }
+            None => extra,
+        };
+        let spike_verdict = spike.map(|(v, _)| v);
+        if let Some(v) = &spike_verdict {
+            self.market.set_runner_spike(&n.alert_id, v.spiking);
+            if v.spiking {
+                tracing::info!(symbol = %n.symbol, kind = n.kind.as_str(), price = n.price, why = v.why, threshold = v.threshold_pct, held = hold_spikes, "spike guard: spiking notice");
+            }
+        }
+        let spiking = spike_verdict.filter(|v| v.spiking);
         let desks = self.shared.desks_wanting(&n);
         // "Hide repeat alerts" (runners, "Limits" 4; default off): every notice but an exchange
         // halt or resumption counts its stock.
@@ -1199,12 +1228,20 @@ impl Task {
         .then_some(n.symbol.as_str());
         // "Group repeat alerts" (runners, "Limits" 4a; default on): the notice's family.
         let family = runners::group_family(n.kind);
+        // A spiking notice on the desk: shown, but it neither starts a "Group repeat alerts"
+        // family nor a "Hide repeat alerts" window there, so the pullback after the collapse
+        // still rings on the desktop as it does on the phone (spike.rs, "What it does").
+        let (desk_repeat_of, desk_family) = if spiking.is_some() {
+            (None, None)
+        } else {
+            (repeat_of, family)
+        };
         let desk = match pre {
             Some(h) => runners::Decision::Held(h),
             None => self.desk_runners.decide_for(
                 &event_id,
-                repeat_of,
-                family,
+                desk_repeat_of,
+                desk_family,
                 Some(n.price),
                 desks,
                 &self.prefs,
@@ -1228,12 +1265,20 @@ impl Task {
         match desk {
             runners::Decision::Send => {
                 let count = self.desk_runners.count_for(&n.symbol);
-                self.broadcast(runners::desk_frame_counted(&n, count));
+                let frame = runners::desk_frame_counted(&n, count);
+                self.broadcast(match &spiking {
+                    Some(v) => spike::label_frame(frame, v),
+                    None => frame,
+                });
             }
             // Folded into the stock's card: a silent update, never a notification.
             runners::Decision::Held(runners::Hold::Grouped) => {
                 let count = self.desk_runners.count_for(&n.symbol);
-                self.broadcast(runners::grouped_frame(&n, count));
+                let frame = runners::grouped_frame(&n, count);
+                self.broadcast(match &spiking {
+                    Some(v) => spike::label_frame(frame, v),
+                    None => frame,
+                });
             }
             runners::Decision::Held(h) => {
                 tracing::debug!(symbol = %n.symbol, kind = n.kind.as_str(), held = h.code(), "runners desk notice: held back");
@@ -1241,7 +1286,11 @@ impl Task {
         }
         // Every phone that wants this kind (runners, "Every distinct event is delivered").
         let tokens = self.devices.runner_tokens(&n);
-        let phone = match pre {
+        // A spiking notice is held from the phones before their other limits and is not marked
+        // sent (spike.rs, "What it does"): nothing of it reaches the phones' memory.
+        let phone_pre =
+            pre.or_else(|| (hold_spikes && spiking.is_some()).then_some(runners::Hold::Spike));
+        let phone = match phone_pre {
             Some(h) => runners::Decision::Held(h),
             None => self.runners.decide_for(
                 &event_id,
@@ -2453,6 +2502,138 @@ mod tests {
         drop(desk);
         sink.offer_runner(notice(NoticeKind::Fast, "FFF", now_ms()));
         assert!(next_notice(&mut frames).await.is_none());
+    }
+
+    /// The anti-spike guard (spike.rs) through the real task: a POM-like breakout at the top of a
+    /// one-minute spike is held from the phone (`held: "spike"`, both ledger lines carrying the
+    /// verdict) but reaches the desktop labelled "Spiking"; the pullback notice after it rings on
+    /// the phone as a first of its family; with "Hold alerts on sudden spikes" off a spike is
+    /// pushed; a normal breakout is never held.
+    #[tokio::test]
+    async fn spiking_notices_skip_the_phone_but_reach_the_desk_labelled() {
+        use crate::rocket::NoticeKind;
+        let settings = Settings::in_memory();
+        let live = Market::idle(market_providers::ClockMode::Live, "idle", None);
+        let (job_tx, mut jobs) = mpsc::channel(16);
+        let (_res_tx, res_rx) = mpsc::channel(4);
+        let today = et(now_ms()).date_naive();
+        let feed = crate::notices::NoticeFeed::open(None, today);
+        let alerts = Alerts::start_with(
+            settings.clone(),
+            live.clone(),
+            None,
+            job_tx,
+            res_rx,
+            ledger::Ledger::default().with_feed(feed.clone()),
+        );
+        let mut frames = alerts.subscribe();
+        let sink = live.alert_sink().expect("attached").clone();
+        let all_on = RunnersOptIn {
+            breakout: Some(true),
+            ..RunnersOptIn::default()
+        };
+        assert!(alerts.register_device("ExponentPushToken[fold]", "android", "Fold", all_on));
+        let _desk = alerts.desk(DeskKinds {
+            breakout: true,
+            ..DeskKinds::from_opt_in(RunnersOptIn::default())
+        });
+        loop {
+            let f = tokio::time::timeout(Duration::from_secs(5), frames.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if f.starts_with("{\"type\":\"alerts.status\"") {
+                break;
+            }
+        }
+        let next_notice = async |frames: &mut broadcast::Receiver<Arc<str>>| loop {
+            match tokio::time::timeout(Duration::from_millis(400), frames.recv()).await {
+                Ok(Ok(f)) if f.contains("\"runners.notice\"") => {
+                    break Some(serde_json::from_str::<Value>(&f).unwrap());
+                }
+                Ok(Ok(_)) => continue,
+                _ => break None,
+            }
+        };
+        let print = |sym: &str, ns: i64, px: f64, seq: u64| {
+            live.test_engine_trade(market_events::Trade::new(
+                sym,
+                market_events::UnixNanos(ns),
+                market_events::Price::from_micros((px * 1e6).round() as i64),
+                1_000,
+                seq,
+            ));
+        };
+        let now = now_ms();
+        let ns = now * 1_000_000;
+        // POM-like: $3.21 forty seconds ago, then prints up to $38.
+        print("POMX", ns - 40_000_000_000, 3.21, 1);
+        print("POMX", ns - 20_000_000_000, 12.0, 2);
+        print("POMX", ns - 1_000_000_000, 38.0, 3);
+        let mut top = notice(NoticeKind::Breakout, "POMX", now);
+        top.price = 25.0;
+        sink.offer_runner(top.clone());
+        let f = next_notice(&mut frames)
+            .await
+            .expect("the desk still gets it");
+        assert_eq!(f["spike"], true, "{f}");
+        assert!(f["body"].as_str().unwrap().ends_with(spike::LABEL), "{f}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(jobs.try_recv().is_err(), "held from the phone");
+        let (items, _, _) = feed.items(today);
+        let held = items
+            .iter()
+            .find(|i| i["symbol"] == "POMX")
+            .expect("the held breakout is in the log");
+        assert_eq!(held["phone"]["held"], "spike", "{held}");
+        assert_eq!(held["desk"]["decision"], "sent", "{held}");
+        // The pullback after the collapse: an ordinary price, pushed (the held breakout started
+        // no "Group repeat alerts" family on the phone).
+        let mut pb = notice(NoticeKind::Breakout, "POMX", now + 2_000);
+        pb.alert_id = "2026-10-22-POMX-2".into();
+        pb.price = 3.3;
+        print("POMX", ns + 1_500_000_000, 3.25, 4);
+        sink.offer_runner(pb);
+        let j = tokio::time::timeout(Duration::from_secs(5), jobs.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(j.data["symbol"], "POMX");
+        let f = next_notice(&mut frames).await.expect("desk");
+        assert!(f.get("spike").is_none(), "{f}");
+        // A normal breakout (+10 % in the minute) is never held.
+        print("NORM", ns - 30_000_000_000, 4.0, 5);
+        let mut ok = notice(NoticeKind::Breakout, "NORM", now);
+        ok.price = 4.4;
+        sink.offer_runner(ok);
+        let j = tokio::time::timeout(Duration::from_secs(5), jobs.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(j.data["symbol"], "NORM");
+        // The setting off: a spike is pushed like any other notice.
+        settings
+            .apply(
+                PREFS_NS,
+                "p1",
+                SettingsOp::Set {
+                    value: json!({"holdSpikes": false}),
+                    if_absent: false,
+                },
+            )
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        print("UFGX", ns - 50_000_000_000, 2.21, 6);
+        let mut ufg = notice(NoticeKind::FollowUp, "UFGX", now);
+        // +58 %: spiking in any session, so the push is the setting's doing.
+        ufg.price = 3.5;
+        sink.offer_runner(ufg);
+        let j = tokio::time::timeout(Duration::from_secs(5), jobs.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(j.data["symbol"], "UFGX", "setting off: pushed");
     }
 
     /// rw-mp5-1 (`crate::mp5_gate`) through the real task: a B0 kind goes out at once, a Signals

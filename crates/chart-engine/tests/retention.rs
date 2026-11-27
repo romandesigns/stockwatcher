@@ -229,3 +229,51 @@ fn the_earlier_date_goes_a_few_symbols_per_advance_and_for_every_symbol() {
         "and a few advances later every symbol's is gone"
     );
 }
+
+/// `trade_window` (the server's anti-spike guard reads it): the lowest OHLC print and the VWAP
+/// of the prints executed inside `[from, to]`, both ends included, nothing after `to`; a window
+/// reaching before the retention says it is not covered.
+#[test]
+fn trade_window_summarises_the_prints_inside_it() {
+    let mut e = ChartEngine::default();
+    apply_all(
+        &mut e,
+        &[
+            ev(trade(at(7, 1, 0, 0), "3.21", 1_000, 1)),
+            ev(trade(at(7, 1, 30, 0), "6.00", 1_000, 2)),
+            ev(trade(at(7, 2, 0, 0), "25.00", 2_000, 3)),
+            ev(trade(at(7, 2, 30, 0), "3.80", 1_000, 4)),
+        ],
+    );
+    let w = e
+        .trade_window(SYM, at(7, 1, 0, 0), at(7, 2, 0, 0))
+        .expect("held symbol");
+    assert_eq!(w.low, Some(px("3.21")));
+    assert_eq!(w.shares, 4_000);
+    let vwap = w.vwap().unwrap();
+    assert!((vwap - (3.21 + 6.0 + 50.0) / 4.0).abs() < 1e-9, "{vwap}");
+    assert!(w.covered);
+    // Nothing after `to`, nothing before `from`.
+    let late = e
+        .trade_window(SYM, at(7, 1, 1, 0), at(7, 1, 59, 0))
+        .unwrap();
+    assert_eq!(late.low, Some(px("6.00")));
+    assert_eq!(late.shares, 1_000);
+    // An empty window, and an unknown symbol.
+    let none = e
+        .trade_window(SYM, at(6, 0, 0, 0), at(6, 30, 0, 0))
+        .unwrap();
+    assert_eq!((none.low, none.vwap()), (None, None));
+    assert!(
+        e.trade_window("NOPE", at(7, 0, 0, 0), at(8, 0, 0, 0))
+            .is_none()
+    );
+    // Hours later the early prints are past the retention: that window is not covered.
+    e.apply(&ev(trade(at(9, 0, 0, 0), "3.90", 100, 5)));
+    e.advance_clock(at(9, 30, 0, 0));
+    assert!(
+        !e.trade_window(SYM, at(7, 1, 0, 0), at(7, 2, 0, 0))
+            .unwrap()
+            .covered
+    );
+}
