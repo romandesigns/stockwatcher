@@ -25,59 +25,19 @@
 //! still does not prove the chart verdict; that distinction remains explicit after restoration.
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use market_archive::{Archive, ArchiveConfig};
 use market_events::{MarketEvent, UnixNanos};
 use market_providers::recorder::receive_time;
 use market_providers::{
     ChannelFeed, LiveOptions, LiveProvider, MarketDataProvider, RecorderConfig,
 };
-use market_replay::{ArchiveDaySource, EventSource as _, Merger};
 use serde_json::Value;
 use stockwatcher_server::Market;
 use tokio::sync::mpsc;
 
-fn day() -> chrono::NaiveDate {
-    chrono::NaiveDate::from_ymd_opt(2026, 10, 15).expect("valid")
-}
-
-fn et(h: u32, m: u32) -> UnixNanos {
-    market_events::session::et(day(), h, m, 0, 0).expect("valid")
-}
-
-const SYMS: [&str; 2] = ["SMPL", "FXMD"];
-
-fn archive(root: &Path) -> Archive {
-    Archive::new(ArchiveConfig {
-        root: root.to_path_buf(),
-        retention_days: 0,
-        min_free_bytes: 0,
-    })
-}
-
-/// The fixture day in delivery order, stamped with the delivery time as the receive time, as the
-/// live provider stamps them.
-fn fixture_events(scratch: &Path) -> Vec<MarketEvent> {
-    let a = archive(scratch);
-    let syms: Vec<String> = SYMS.iter().map(|s| s.to_string()).collect();
-    market_archive::fixture::write_fixture_day(&a, day(), &syms, 7).expect("fixture");
-    let source = ArchiveDaySource::new(a, day()).expect("source");
-    let mut m = Merger::new(source.open().expect("open"));
-    let mut out = Vec::new();
-    while let Some((d, mut e)) = m.pop() {
-        let r = Some(UnixNanos(d));
-        match &mut e {
-            MarketEvent::Trade(t) => t.receive_ts = r,
-            MarketEvent::Quote(q) => q.receive_ts = r,
-            MarketEvent::Correction(c) => c.receive_ts = r,
-            MarketEvent::Cancel(c) => c.receive_ts = r,
-            MarketEvent::Status(s) => s.receive_ts = r,
-        }
-        out.push(e);
-    }
-    out
-}
+mod support;
+use support::{SYMS, archive, day, et, fixture_events, recorded_in, until};
 
 fn live(root: &Path, now: UnixNanos, preload: bool) -> (Market, mpsc::Sender<MarketEvent>) {
     let (tx, rx) = mpsc::channel(4096);
@@ -127,46 +87,6 @@ fn reader_only(root: &Path, now: UnixNanos) -> (Market, mpsc::Sender<MarketEvent
     )
 }
 
-/// How long a wait may take before it fails. Every test in this file plays a whole fixture day
-/// through a live market, and cargo runs them at once: on a two-core CI runner the nine share
-/// the cores, and a run that takes 40 s on a good day needed more than its 30 s step budget
-/// twice in a row on 2026-11-27 (reproduced here pinned to one core, on 72a662a4 as on main).
-/// The waits are liveness, not timing claims: a wider bound proves the same thing, and a
-/// recorder that really dropped events still fails, only later.
-const WAIT: Duration = Duration::from_secs(120);
-
-async fn until(what: &str, f: impl Fn() -> bool) {
-    let deadline = Instant::now() + WAIT;
-    while !f() {
-        assert!(Instant::now() < deadline, "never: {what}");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-
-/// Waits until `root`'s recording holds `n` events of the symbols, for at most [`WAIT`] like
-/// [`until`]. Bounded by time, not by polls: each poll decodes the whole recording, and on a slow
-/// runner 2,000 of them took the whole job's 20 minutes (2026-11-23) before saying anything.
-async fn recorded_in(root: &Path, n: usize) {
-    let a = archive(root);
-    let deadline = Instant::now() + WAIT;
-    let mut have = 0;
-    while Instant::now() < deadline {
-        have = SYMS
-            .iter()
-            .map(|s| {
-                a.live_reader(day(), s, None)
-                    .map(|r| r.map_while(Result::ok).count())
-                    .unwrap_or(0)
-            })
-            .sum();
-        if have >= n {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("the recording never reached {n} events (it holds {have}): did the recorder drop?");
-}
-
 fn volume(m: &Market, symbol: &str) -> Value {
     let d: Value = serde_json::from_str(&m.context_decision(symbol)).expect("decision json");
     d["decision"]["volume"].clone()
@@ -181,7 +101,7 @@ fn volume(m: &Market, symbol: &str) -> Value {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restart_recovers_the_days_facts_and_labels_what_it_cannot_prove() {
     let tmp = tempfile::tempdir().expect("tmp");
-    let events = fixture_events(&tmp.path().join("scratch"));
+    let events = fixture_events();
     let split = events
         .iter()
         .position(|e| receive_time(e) >= et(11, 0))
@@ -195,11 +115,11 @@ async fn a_restart_recovers_the_days_facts_and_labels_what_it_cannot_prove() {
         tx.send(e.clone()).await.expect("send");
     }
     drop(tx);
-    until("the unbroken run ended", || {
+    until("the unbroken run ended", &unbroken, || {
         unbroken.state_json()["status"]["state"] == "stopped"
     })
     .await;
-    until("the unbroken run loaded its symbols", || {
+    until("the unbroken run loaded its symbols", &unbroken, || {
         unbroken.state_json()["history"]["pending"] == 0
     })
     .await;
@@ -222,7 +142,7 @@ async fn a_restart_recovers_the_days_facts_and_labels_what_it_cannot_prove() {
         tx.send(e.clone()).await.expect("send");
     }
     drop(tx);
-    until("the first run ended", || {
+    until("the first run ended", &before, || {
         before.state_json()["status"]["state"] == "stopped"
     })
     .await;
@@ -241,7 +161,7 @@ async fn a_restart_recovers_the_days_facts_and_labels_what_it_cannot_prove() {
     for e in &events[split..cut] {
         tx.send(e.clone()).await.expect("send");
     }
-    until("the afternoon was ingested", || {
+    until("the afternoon was ingested", &after, || {
         after.state_json()["seq"].as_u64().unwrap_or(0) >= (cut - split) as u64
     })
     .await;
@@ -283,7 +203,7 @@ async fn a_restart_recovers_the_days_facts_and_labels_what_it_cannot_prove() {
         tx.send(e.clone()).await.expect("send");
     }
     drop(tx);
-    until("the run ended", || {
+    until("the run ended", &after, || {
         after.state_json()["status"]["state"] == "stopped"
     })
     .await;
@@ -340,7 +260,7 @@ async fn a_restart_recovers_the_days_facts_and_labels_what_it_cannot_prove() {
 #[tokio::test(flavor = "multi_thread")]
 async fn detection_requests_pending_history_without_preload_or_any_chart() {
     let tmp = tempfile::tempdir().expect("tmp");
-    let events = fixture_events(&tmp.path().join("scratch"));
+    let events = fixture_events();
     let split = events
         .iter()
         .position(|e| receive_time(e) >= et(11, 0))
@@ -351,7 +271,7 @@ async fn detection_requests_pending_history_without_preload_or_any_chart() {
         tx.send(e.clone()).await.unwrap();
     }
     drop(tx);
-    until("recording run ended", || {
+    until("recording run ended", &before, || {
         before.state_json()["status"]["state"] == "stopped"
     })
     .await;
@@ -365,6 +285,7 @@ async fn detection_requests_pending_history_without_preload_or_any_chart() {
     }
     until(
         "detector independently requested and loaded both histories",
+        &after,
         || after.state_json()["history"]["pending"] == 0,
     )
     .await;
@@ -391,7 +312,7 @@ async fn detection_requests_pending_history_without_preload_or_any_chart() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restored_symbol_publishes_no_episode_it_did_not_observe() {
     let tmp = tempfile::tempdir().expect("tmp");
-    let events = fixture_events(&tmp.path().join("scratch"));
+    let events = fixture_events();
     let split = events
         .iter()
         .position(|e| receive_time(e) >= et(11, 0))
@@ -404,7 +325,7 @@ async fn a_restored_symbol_publishes_no_episode_it_did_not_observe() {
         tx.send(e.clone()).await.expect("send");
     }
     drop(tx);
-    until("the first run ended", || {
+    until("the first run ended", &before, || {
         before.state_json()["status"]["state"] == "stopped"
     })
     .await;
@@ -417,7 +338,7 @@ async fn a_restored_symbol_publishes_no_episode_it_did_not_observe() {
         tx.send(e.clone()).await.expect("send");
     }
     drop(tx);
-    until("the afternoon was ingested", || {
+    until("the afternoon was ingested", &after, || {
         after.state_json()["status"]["state"] == "stopped"
     })
     .await;
@@ -465,7 +386,7 @@ async fn a_restored_symbol_publishes_no_episode_it_did_not_observe() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_load_with_a_live_tail_under_it_completes_off_the_lock() {
     let tmp = tempfile::tempdir().expect("tmp");
-    let events = fixture_events(&tmp.path().join("scratch"));
+    let events = fixture_events();
     let split = events
         .iter()
         .position(|e| receive_time(e) >= et(11, 0))
@@ -477,7 +398,7 @@ async fn a_load_with_a_live_tail_under_it_completes_off_the_lock() {
         tx.send(e.clone()).await.expect("send");
     }
     drop(tx);
-    until("the first run ended", || {
+    until("the first run ended", &before, || {
         before.state_json()["status"]["state"] == "stopped"
     })
     .await;
@@ -498,9 +419,11 @@ async fn a_load_with_a_live_tail_under_it_completes_off_the_lock() {
         })
     };
     // Loads run against a moving tail; a deferred one is retried, which is the contract.
-    let mut loaded = 0;
-    for _ in 0..200 {
-        loaded = SYMS
+    // Bounded by a stall, not a count of tries: a starved runner retries fewer times in the
+    // same wall time, and the tail keeps moving while it does.
+    let mut stall = support::Stall::new("every symbol loaded while the tail ran");
+    loop {
+        let loaded = SYMS
             .iter()
             .filter(|s| {
                 after.state_json()["history"]["pending"] == 0 || after.load_history(s).is_some()
@@ -509,11 +432,11 @@ async fn a_load_with_a_live_tail_under_it_completes_off_the_lock() {
         if loaded == SYMS.len() {
             break;
         }
+        stall.check((support::progress(&after), loaded));
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert_eq!(loaded, SYMS.len(), "every symbol loaded while the tail ran");
     streaming.await.expect("the stream task");
-    until("the afternoon was ingested", || {
+    until("the afternoon was ingested", &after, || {
         after.state_json()["status"]["state"] == "stopped"
     })
     .await;
@@ -538,7 +461,7 @@ async fn a_load_with_a_live_tail_under_it_completes_off_the_lock() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_background_loader_finishes_every_symbol_under_a_moving_tail() {
     let tmp = tempfile::tempdir().expect("tmp");
-    let events = fixture_events(&tmp.path().join("scratch"));
+    let events = fixture_events();
     let split = events
         .iter()
         .position(|e| receive_time(e) >= et(11, 0))
@@ -550,7 +473,7 @@ async fn the_background_loader_finishes_every_symbol_under_a_moving_tail() {
         tx.send(e.clone()).await.expect("send");
     }
     drop(tx);
-    until("the first run ended", || {
+    until("the first run ended", &before, || {
         before.state_json()["status"]["state"] == "stopped"
     })
     .await;
@@ -567,7 +490,7 @@ async fn the_background_loader_finishes_every_symbol_under_a_moving_tail() {
             }
         }
     });
-    until("the background loader loaded every symbol", || {
+    until("the background loader loaded every symbol", &after, || {
         after.state_json()["history"]["pending"] == 0
     })
     .await;
@@ -583,14 +506,14 @@ async fn the_background_loader_finishes_every_symbol_under_a_moving_tail() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_truncated_recording_is_partial_and_not_an_empty_day() {
     let tmp = tempfile::tempdir().expect("tmp");
-    let events = fixture_events(&tmp.path().join("scratch"));
+    let events = fixture_events();
     let root = tmp.path().join("run");
     let (before, tx) = live(&root, et(4, 0), true);
     for e in &events {
         tx.send(e.clone()).await.expect("send");
     }
     drop(tx);
-    until("the first run ended", || {
+    until("the first run ended", &before, || {
         before.state_json()["status"]["state"] == "stopped"
     })
     .await;
@@ -643,7 +566,7 @@ async fn a_truncated_recording_is_partial_and_not_an_empty_day() {
         tx.send(e.clone()).await.expect("send");
     }
     drop(tx);
-    until("the trailing events were ingested", || {
+    until("the trailing events were ingested", &after, || {
         after.state_json()["status"]["state"] == "stopped"
     })
     .await;
@@ -680,7 +603,7 @@ async fn a_truncated_recording_is_partial_and_not_an_empty_day() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shutdown_waits_for_the_journal_and_claims_no_clean_stop() {
     let tmp = tempfile::tempdir().expect("tmp");
-    let events = fixture_events(&tmp.path().join("scratch"));
+    let events = fixture_events();
     let root = tmp.path().join("run");
     let (market, tx) = live(&root, et(4, 0), true);
     market.set_stock_context(true);
@@ -690,7 +613,7 @@ async fn a_shutdown_waits_for_the_journal_and_claims_no_clean_stop() {
     for e in &events[..bulk] {
         tx.send(e.clone()).await.expect("send");
     }
-    until("the market took the bulk", || {
+    until("the market took the bulk", &market, || {
         market.state_json()["seq"].as_u64().unwrap_or(0) >= (bulk / 2) as u64
     })
     .await;
@@ -769,7 +692,7 @@ async fn a_shutdown_waits_for_the_journal_and_claims_no_clean_stop() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_shadow_captures_through_the_market_and_reports_insufficient_data() {
     let tmp = tempfile::tempdir().expect("tmp");
-    let events = fixture_events(&tmp.path().join("scratch"));
+    let events = fixture_events();
     let root = tmp.path().join("run");
     let (market, tx) = live(&root, et(4, 0), true);
     market.set_stock_context(true);
@@ -789,12 +712,17 @@ async fn the_shadow_captures_through_the_market_and_reports_insufficient_data() 
         tx.send(e.clone()).await.expect("send");
     }
     drop(tx);
-    until("the market finished", || {
+    until("the market finished", &market, || {
         market.state_json()["status"]["state"] == "stopped"
     })
     .await;
-    until(
+    support::wait_for(
         "the capture's own thread folded and wrote what it saw",
+        || {
+            market
+                .shadow_report()
+                .map(|r| (r.absorbed, r.captured, r.persisted))
+        },
         || {
             market.shadow_report().is_some_and(|r| {
                 r.absorbed > 0 && r.absorbed == r.captured && r.persisted == r.absorbed
@@ -912,7 +840,7 @@ async fn the_shadow_captures_through_the_market_and_reports_insufficient_data() 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_capture_with_nowhere_to_write_still_runs_and_reports_nothing() {
     let tmp = tempfile::tempdir().expect("tmp");
-    let events = fixture_events(&tmp.path().join("scratch"));
+    let events = fixture_events();
     let root = tmp.path().join("run");
     // A file where the shadow directory belongs, so no segment can be reserved and no append can
     // land.
@@ -926,7 +854,7 @@ async fn a_capture_with_nowhere_to_write_still_runs_and_reports_nothing() {
     }
     drop(tx);
     // The market finishes normally: nothing waits on the capture.
-    until("the market finished", || {
+    until("the market finished", &market, || {
         market.state_json()["status"]["state"] == "stopped"
     })
     .await;

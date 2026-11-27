@@ -7,61 +7,22 @@ use std::time::{Duration, Instant};
 
 use chart_engine::{ChartEngine, Timeframe};
 use futures_util::{SinkExt, StreamExt};
-use market_archive::{Archive, ArchiveConfig, LiveWriter};
+use market_archive::{Archive, LiveWriter};
 use market_events::{MarketEvent, Price, Source as EventSource, Trade, UnixNanos};
 use market_providers::recorder::receive_time;
 use market_providers::{
     ChannelFeed, LiveOptions, LiveProvider, MarketDataProvider, RecorderConfig,
 };
-use market_replay::{ArchiveDaySource, EventSource as _, Merger};
 use serde_json::{Value, json};
 use stockwatcher_server::{AppState, Market, router};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
+mod support;
+use support::{SYMS, archive, day, et, fixture_events, recorded_in, until, wait_for};
+
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
-fn day() -> chrono::NaiveDate {
-    chrono::NaiveDate::from_ymd_opt(2026, 10, 15).unwrap()
-}
-
-fn et(h: u32, m: u32) -> UnixNanos {
-    market_events::session::et(day(), h, m, 0, 0).unwrap()
-}
-
-const SYMS: [&str; 2] = ["SMPL", "FXMD"];
-
-fn archive(root: &Path) -> Archive {
-    Archive::new(ArchiveConfig {
-        root: root.to_path_buf(),
-        retention_days: 0,
-        min_free_bytes: 0,
-    })
-}
-
-/// The fixture day (from a scratch archive) in delivery order, stamped with the delivery time as
-/// the receive time, as the live provider stamps them.
-fn fixture_events(scratch: &Path) -> Vec<MarketEvent> {
-    let a = archive(scratch);
-    let syms: Vec<String> = SYMS.iter().map(|s| s.to_string()).collect();
-    market_archive::fixture::write_fixture_day(&a, day(), &syms, 7).unwrap();
-    let source = ArchiveDaySource::new(a, day()).unwrap();
-    let mut m = Merger::new(source.open().unwrap());
-    let mut out = Vec::new();
-    while let Some((d, mut e)) = m.pop() {
-        let r = Some(UnixNanos(d));
-        match &mut e {
-            MarketEvent::Trade(t) => t.receive_ts = r,
-            MarketEvent::Quote(q) => q.receive_ts = r,
-            MarketEvent::Correction(c) => c.receive_ts = r,
-            MarketEvent::Cancel(c) => c.receive_ts = r,
-            MarketEvent::Status(s) => s.receive_ts = r,
-        }
-        out.push(e);
-    }
-    out
-}
 
 /// A live market recording into `root`, as if started at `now`. The sender is the stream.
 fn live(root: &Path, now: UnixNanos, preload: bool) -> (Market, mpsc::Sender<MarketEvent>) {
@@ -86,34 +47,6 @@ fn live(root: &Path, now: UnixNanos, preload: bool) -> (Market, mpsc::Sender<Mar
         Market::from_live_session(session, archive(root), now, preload),
         tx,
     )
-}
-
-/// Waits until the recording holds `n` events of the symbols.
-async fn recorded(root: &Path, n: usize) {
-    let a = archive(root);
-    for _ in 0..1000 {
-        let have: usize = SYMS
-            .iter()
-            .map(|s| {
-                a.live_reader(day(), s, None)
-                    .map(|r| r.map_while(Result::ok).count())
-                    .unwrap_or(0)
-            })
-            .sum();
-        if have == n {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("the recording never reached {n} events");
-}
-
-async fn until(what: &str, f: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !f() {
-        assert!(Instant::now() < deadline, "never: {what}");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
 }
 
 async fn serve(market: Market) -> (String, tempfile::TempDir) {
@@ -183,7 +116,7 @@ fn candles(snap: &Value) -> Value {
 async fn after_a_restart_a_chart_loads_its_day_from_the_archive_and_matches_an_unbroken_run() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("archive");
-    let events = fixture_events(&tmp.path().join("scratch"));
+    let events = fixture_events();
     let split = events
         .iter()
         .position(|e| receive_time(e) >= et(11, 0))
@@ -199,17 +132,23 @@ async fn after_a_restart_a_chart_loads_its_day_from_the_archive_and_matches_an_u
         tx.send(e.clone()).await.unwrap();
     }
     drop(tx);
-    until("the first run ended", || {
+    until("the first run ended", &before, || {
         before.state_json()["status"]["state"] == "stopped"
     })
     .await;
     before.checkpoint_quotes();
     drop(before);
-    recorded(&root, split).await;
+    assert_eq!(
+        recorded_in(&root, split).await,
+        split,
+        "the recording holds exactly the events sent"
+    );
     let a = archive(&root);
-    until("the quote rows were saved", || {
-        a.read_live_quotes(day()).ok().flatten().is_some()
-    })
+    wait_for(
+        "the quote rows were saved",
+        || (),
+        || a.read_live_quotes(day()).ok().flatten().is_some(),
+    )
     .await;
 
     // The restart at 11:00, no background preload: only what a chart asks for loads.
@@ -230,7 +169,7 @@ async fn after_a_restart_a_chart_loads_its_day_from_the_archive_and_matches_an_u
     for e in &events[split..cut] {
         tx.send(e.clone()).await.unwrap();
     }
-    until("the afternoon was ingested", || {
+    until("the afternoon was ingested", &after, || {
         after.state_json()["seq"].as_u64() >= Some(1 + (cut - split) as u64)
     })
     .await;
@@ -268,7 +207,7 @@ async fn after_a_restart_a_chart_loads_its_day_from_the_archive_and_matches_an_u
         tx.send(e.clone()).await.unwrap();
     }
     drop(tx);
-    until("the rest was ingested", || {
+    until("the rest was ingested", &after, || {
         after.state_json()["status"]["state"] == "stopped"
     })
     .await;
@@ -294,7 +233,7 @@ async fn after_a_restart_a_chart_loads_its_day_from_the_archive_and_matches_an_u
 async fn after_a_restart_bursts_get_each_printing_symbols_day_back() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("archive");
-    let events = fixture_events(&tmp.path().join("scratch"));
+    let events = fixture_events();
     let split = events
         .iter()
         .position(|e| receive_time(e) >= et(11, 0))
@@ -308,12 +247,16 @@ async fn after_a_restart_bursts_get_each_printing_symbols_day_back() {
         tx.send(e.clone()).await.unwrap();
     }
     drop(tx);
-    until("the first run ended", || {
+    until("the first run ended", &before, || {
         before.state_json()["status"]["state"] == "stopped"
     })
     .await;
     drop(before);
-    recorded(&root, split).await;
+    assert_eq!(
+        recorded_in(&root, split).await,
+        split,
+        "the recording holds exactly the events sent"
+    );
 
     let (after, tx) = live(&root, et(11, 0), false);
     after.set_rocket_watch(true, stockwatcher_server::rocket::Policy::default());
@@ -327,7 +270,7 @@ async fn after_a_restart_bursts_get_each_printing_symbols_day_back() {
         tx.send(e.clone()).await.unwrap();
     }
     // Without bursts nothing asks for these loads (the test above: only a chart does).
-    until("both symbols' days were rebuilt", || {
+    until("both symbols' days were rebuilt", &after, || {
         after.burst_symbols() == Some((2, 0)) && after.state_json()["history"]["pending"] == 0
     })
     .await;
@@ -339,7 +282,7 @@ async fn after_a_restart_bursts_get_each_printing_symbols_day_back() {
 async fn the_background_preload_loads_every_symbol_to_the_same_charts() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("archive");
-    let events = fixture_events(&tmp.path().join("scratch"));
+    let events = fixture_events();
     let split = events
         .iter()
         .position(|e| receive_time(e) >= et(11, 0))
@@ -349,15 +292,19 @@ async fn the_background_preload_loads_every_symbol_to_the_same_charts() {
         tx.send(e.clone()).await.unwrap();
     }
     drop(tx);
-    until("the first run ended", || {
+    until("the first run ended", &before, || {
         before.state_json()["status"]["state"] == "stopped"
     })
     .await;
     drop(before);
-    recorded(&root, split).await;
+    assert_eq!(
+        recorded_in(&root, split).await,
+        split,
+        "the recording holds exactly the events sent"
+    );
 
     let (after, _tx) = live(&root, et(11, 0), true);
-    until("every symbol loaded", || {
+    until("every symbol loaded", &after, || {
         after.state_json()["history"]["pending"] == 0
     })
     .await;
@@ -421,7 +368,7 @@ async fn a_closed_market_shows_the_last_session_labelled_with_its_date() {
     )
     .unwrap();
     let (m, _tx) = live(&root, sunday_noon, true);
-    until("Thursday loaded", || {
+    until("Thursday loaded", &m, || {
         m.state_json()["history"]["pending"] == 0
     })
     .await;
@@ -454,7 +401,7 @@ async fn a_closed_market_shows_the_last_session_labelled_with_its_date() {
     w.append(&MarketEvent::Trade(tr)).unwrap();
     w.finish().unwrap();
     let (m2, _tx2) = live(&root2, sunday_noon, true);
-    until("loaded", || m2.state_json()["history"]["pending"] == 0).await;
+    until("loaded", &m2, || m2.state_json()["history"]["pending"] == 0).await;
     assert_eq!(
         m2.symbols_json()["session"],
         json!({"day": "2026-10-16", "current": false, "provisional": true})
