@@ -631,6 +631,12 @@ pub(crate) struct Core {
     pub(crate) engine: ChartEngine,
     pub(crate) seq: u64,
     pub(crate) tape: HashMap<String, VecDeque<String>>,
+    /// How many chart slots (any connection) show each symbol ([`ChartWatch`]). A chart
+    /// increment of a symbol no slot shows is never serialized or broadcast: every connection
+    /// dropped it unread, and ~7 such frames per print (one per timeframe, plus the tape row)
+    /// were most of the event path's serialization and all of the broadcast's chart traffic.
+    /// The tape row is still serialized for [`Core::tape`]. Survives a rebuild, like the slots.
+    pub(crate) chart_watch: HashMap<String, u32>,
     /// Latest price-qualifying trade per symbol at the engine clock; drives the price band.
     pub(crate) last_price: HashMap<String, Price>,
     /// Last / open / volume per symbol for the ticker search (`quotes.*`).
@@ -731,6 +737,7 @@ impl Core {
             engine,
             seq: 0,
             tape: HashMap::new(),
+            chart_watch: HashMap::new(),
             last_price: HashMap::new(),
             quotes: QuoteBoard::with_closes(closes),
             pressure: PressureBoard::new(),
@@ -3814,10 +3821,12 @@ impl Market {
                     // So are the HOD scanner's (live only too).
                     let hod = std::mem::take(&mut core.hod);
                     let pending = std::mem::take(&mut core.pending);
+                    let chart_watch = std::mem::take(&mut core.chart_watch);
                     *core = Core::new(closes, self.luld_inputs());
                     core.mp5 = mp5;
                     core.hod = hod;
                     core.pending = pending;
+                    core.chart_watch = chart_watch;
                     core.indicators = indicators;
                     core.chart_context = chart_context;
                     core.context = board;
@@ -4014,23 +4023,33 @@ impl Market {
         Vec::new()
     }
 
-    /// Serializes increments once and records tape rows in the per-symbol history.
+    /// Serializes increments once and records tape rows in the per-symbol history. Only the
+    /// increments of a symbol some chart slot shows ([`Core::chart_watch`]) are broadcast; every
+    /// other one is dropped here, unserialized, except that a tape row still goes to the history.
     fn serialize(core: &mut Core, ups: Vec<ChartUpdate>) -> Vec<OutKind> {
         ups.into_iter()
-            .map(|u| {
+            .filter_map(|u| {
+                let watched = core.chart_watch.contains_key(u.symbol());
+                if !watched && !matches!(u, ChartUpdate::Tape(_)) {
+                    return None;
+                }
                 let json = serde_json::to_string(&u).expect("wire types serialize");
                 if let ChartUpdate::Tape(t) = &u {
+                    if !watched {
+                        core.record_tape(&t.symbol, json);
+                        return None;
+                    }
                     core.record_tape(&t.symbol, json.clone());
                 }
                 // Tape rows, `chart.halt` and `chart.luld` have no timeframe, so every
                 // subscriber of the symbol gets them whatever timeframe it watches.
                 let (symbol, timeframe) = (u.symbol().to_string(), u.timeframe());
-                OutKind::Chart {
+                Some(OutKind::Chart {
                     symbol,
                     timeframe,
                     update: Box::new(u),
                     json,
-                }
+                })
             })
             .collect()
     }
@@ -4237,6 +4256,25 @@ impl Market {
                 .unwrap_or_default(),
             indicators,
         })
+    }
+
+    /// Counts a chart slot on `symbol` until the lease is dropped (the slot changes symbol,
+    /// unsubscribes, or the connection ends, however it ends): while any is held, the symbol's
+    /// chart increments are serialized and broadcast ([`Core::chart_watch`]). Taken before the
+    /// slot's snapshot, so every increment after the snapshot's seq is broadcast.
+    pub fn chart_watch(&self, symbol: &str) -> ChartWatch {
+        *self
+            .0
+            .core
+            .lock()
+            .expect("core lock")
+            .chart_watch
+            .entry(symbol.to_string())
+            .or_default() += 1;
+        ChartWatch {
+            inner: self.0.clone(),
+            symbol: symbol.to_string(),
+        }
     }
 
     /// Counts a slot's `studies` in the indicator registry's demand until the lease is dropped
@@ -5977,6 +6015,27 @@ impl Drop for IndicatorLease {
     fn drop(&mut self) {
         if let Ok(mut core) = self.inner.core.lock() {
             core.indicators.release(&self.studies);
+        }
+    }
+}
+
+/// A chart slot's hold on its symbol's broadcast increments ([`Market::chart_watch`]): released
+/// when dropped. Takes the core lock in `drop`, like [`IndicatorLease`], so it must never be
+/// dropped under that lock.
+pub struct ChartWatch {
+    inner: Arc<Inner>,
+    symbol: String,
+}
+
+impl Drop for ChartWatch {
+    fn drop(&mut self) {
+        if let Ok(mut core) = self.inner.core.lock()
+            && let Some(n) = core.chart_watch.get_mut(&self.symbol)
+        {
+            *n -= 1;
+            if *n == 0 {
+                core.chart_watch.remove(&self.symbol);
+            }
         }
     }
 }

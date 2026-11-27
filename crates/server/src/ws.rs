@@ -1092,6 +1092,9 @@ struct Sub {
     /// another slot after it.
     lvl_seq: u64,
     zone_seq: u64,
+    /// Keeps this symbol's chart increments broadcast while the slot exists
+    /// ([`crate::market::Market::chart_watch`]). Taken before the snapshot.
+    _watch: crate::market::ChartWatch,
 }
 
 impl Sub {
@@ -2071,8 +2074,12 @@ async fn session(mut socket: WebSocket, state: AppState) {
                         } else {
                             match api::parse_bin(profile_bin, market.default_bin()) {
                                 Ok(bin) => {
+                                    // Before the snapshot: increments after its seq must be
+                                    // broadcast for this symbol.
+                                    let watch = market.chart_watch(&symbol);
                                     let mut s = Sub {
                                         id,
+                                        _watch: watch,
                                         symbol: symbol.clone(),
                                         timeframe,
                                         bin,
