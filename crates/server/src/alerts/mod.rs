@@ -29,6 +29,18 @@
 //! And it turns the exchange's halts and resumptions of covered stocks into notices ([`halts`]),
 //! from the same inputs, delivered exactly like the Runners ones.
 //!
+//! # Order
+//!
+//! The task's loop is a `biased` select: a halt or resumption from the status lane first
+//! ([`AlertSink::offer_status_first`], copied straight from the stream reader, ahead of the
+//! market's ordered backlog), then the Runners notices, then the clock tick, settings, phones and
+//! push results, and the market's prints (a batch of up to 512) last. Every branch but the prints
+//! is a handful of items a second, so none can starve them; the prints, which at the open never
+//! stop coming, can no longer make a notice or a halt wait for their batch. A notice's
+//! decided -> queued leg is this task alone (`board_to_queue` in `runners push: latency`, which
+//! also logs `ingest_lag_ms`, how far the market's ingest ran behind the wall then: a decision
+//! made at a lagging market clock is late before it reaches this task).
+//!
 //! # Detector switches (no restart)
 //!
 //! The research detectors shipped live by the owner's 2026-11-22 decision carry a runtime switch
@@ -97,6 +109,8 @@ pub use detectors::NS as DETECTORS_NS;
 pub const INPUT_CAPACITY: usize = 8192;
 /// Runners notices waiting for the task (a handful a day; a full queue drops and counts).
 pub const RUNNERS_CAPACITY: usize = 64;
+/// The status lane's halts and resumptions ([`AlertSink::offer_status_first`]).
+pub const FIRST_CAPACITY: usize = 1024;
 /// Expiry, re-arming by the clock and the dropped-input report.
 /// Expiry, snooze and cooling flips are decided on this tick (crate::alerts::eval `tick`) and
 /// shown by the clients as written, so it is the latency of those flips on every screen.
@@ -106,6 +120,9 @@ const TICK: Duration = Duration::from_secs(1);
 pub struct AlertSink {
     tx: mpsc::Sender<Input>,
     dropped: AtomicU64,
+    /// Halts and resumptions from the status lane ([`AlertSink::offer_status_first`]): read by
+    /// the task before anything else, for the halt notices only.
+    first: mpsc::Sender<Input>,
     /// The Runners board's new flags and breakouts ([`runners`]).
     runners: mpsc::Sender<crate::rocket::Notice>,
     runners_dropped: AtomicU64,
@@ -149,6 +166,16 @@ impl AlertSink {
         self.dropped.load(Ordering::Relaxed)
     }
 
+    /// A halt or resumption from the status lane (`crate::market::status_lane`), ahead of the
+    /// ordered inputs: the task reads these first and feeds them to the halt notices only (the
+    /// price alerts take the ordered copy, so a halt rule cannot fire twice). Never blocks; a
+    /// full channel drops the copy and the ordered one still comes.
+    pub fn offer_status_first(&self, input: Input) {
+        if self.first.try_send(input).is_err() {
+            tracing::debug!("alerts: status lane full; the ordered copy still comes");
+        }
+    }
+
     /// A Runners notice for the phone push. Never blocks: a full or closed channel drops it
     /// (counted, logged) and the board carries on.
     pub fn offer_runner(&self, notice: crate::rocket::Notice) {
@@ -177,6 +204,7 @@ impl AlertSink {
         let sink = Arc::new(AlertSink {
             tx,
             dropped: AtomicU64::new(0),
+            first: mpsc::channel(1).0,
             runners: rtx,
             runners_dropped: AtomicU64::new(0),
             pressure_watch: Mutex::new(Arc::from(Vec::new())),
@@ -671,6 +699,7 @@ impl Alerts {
             .map(|d| RunnersDelivery::open_file(d, runners::DESK_FILE))
             .unwrap_or_else(RunnersDelivery::in_memory);
         let (in_tx, in_rx) = mpsc::channel(INPUT_CAPACITY);
+        let (first_tx, first_rx) = mpsc::channel(FIRST_CAPACITY);
         let (run_tx, run_rx) = mpsc::channel(RUNNERS_CAPACITY);
         // With a quote source the market's end of the Runners channel feeds the spread stage,
         // which hands each notice on, priced, through a second channel of the same size.
@@ -689,6 +718,7 @@ impl Alerts {
         let sink = Arc::new(AlertSink {
             tx: in_tx,
             dropped: AtomicU64::new(0),
+            first: first_tx,
             runners: run_tx,
             runners_dropped: AtomicU64::new(0),
             pressure_watch: Mutex::new(Arc::from(Vec::new())),
@@ -727,7 +757,10 @@ impl Alerts {
             dropped_logged: 0,
         };
         task.rebuild_snapshot();
-        tokio::spawn(async move { task.run(in_rx, cmd_rx, res_rx, run_rx, conf_rx).await });
+        tokio::spawn(async move {
+            task.run(in_rx, first_rx, cmd_rx, res_rx, run_rx, conf_rx)
+                .await
+        });
         alerts
     }
 }
@@ -879,6 +912,7 @@ impl Task {
     async fn run(
         mut self,
         mut inputs: mpsc::Receiver<Input>,
+        mut first: mpsc::Receiver<Input>,
         mut cmds: mpsc::Receiver<Command>,
         mut results: mpsc::Receiver<PushResult>,
         mut runner_notices: mpsc::Receiver<crate::rocket::Notice>,
@@ -919,27 +953,16 @@ impl Task {
         loop {
             let mut changed = false;
             tokio::select! {
-                input = inputs.recv() => {
-                    let Some(first) = input else { break };
-                    // Drain what is already queued: one state write and one snapshot per batch.
-                    let mut batch = vec![first];
-                    while batch.len() < 512 && let Ok(i) = inputs.try_recv() {
-                        batch.push(i);
-                    }
-                    let market = self.market.clone();
-                    for i in batch {
-                        let now = now_ms();
-                        // Before the evaluator, which keeps only the symbols its rules watch.
-                        let halt_notices = self.halt_input(&i, now);
-                        for o in self.eval.on_input(i, now, &market) {
-                            self.handle(o, now);
-                            changed = true;
-                        }
-                        for n in halt_notices {
-                            self.runner(n, now);
-                        }
+                // Halts first, then Runners notices, the market's prints last (module docs,
+                // "Order"): whatever else is ready, a halt never waits for a batch of prints.
+                biased;
+                Some(i) = first.recv() => {
+                    let now = now_ms();
+                    for n in self.halt_input(&i, now) {
+                        self.runner(n, now);
                     }
                 }
+                Some(n) = runner_notices.recv() => self.runner(n, now_ms()),
                 frame = settings_feed.recv() => match frame {
                     Ok(f) => {
                         // Only our namespaces; the prefix test avoids parsing every drawing change.
@@ -989,23 +1012,23 @@ impl Task {
                         changed |= self.history.prune(now);
                     }
                 }
-                cmd = cmds.recv() => {
+                // `Some` patterns: a closed channel disables its branch instead of being always
+                // ready, which under `biased` would starve the prints below it.
+                Some(cmd) = cmds.recv() => {
                     match cmd {
-                        Some(Command::Register { token, platform, name, runners }) => {
+                        Command::Register { token, platform, name, runners } => {
                             self.devices.register(&token, &platform, &name, now_ms(), runners);
                         }
-                        Some(Command::Unregister { token }) => {
+                        Command::Unregister { token } => {
                             self.devices.remove(&token);
                         }
-                        None => {}
                     }
                     self.broadcast(status_frame(self.status()));
                     changed = true;
                 }
-                Some(n) = runner_notices.recv() => self.runner(n, now_ms()),
                 Some(c) = confidence.recv() => self.confidence(c, now_ms()),
-                r = results.recv() => match r {
-                    Some(PushResult::Failed { event_id, detail }) => {
+                Some(r) = results.recv() => match r {
+                    PushResult::Failed { event_id, detail } => {
                         tracing::warn!(event = %event_id, detail, "alerts: phone notification failed");
                         self.ledger.failed(&event_id, &detail, now_ms());
                         if let Some(e) = self.history.update(&event_id, |e| {
@@ -1017,13 +1040,34 @@ impl Task {
                             changed = true;
                         }
                     }
-                    Some(PushResult::Unregistered { token }) if self.devices.remove(&token) => {
+                    PushResult::Unregistered { token } if self.devices.remove(&token) => {
                         tracing::info!("alerts: a phone's push token is no longer registered; removed");
                         self.broadcast(status_frame(self.status()));
                         changed = true;
                     }
-                    Some(PushResult::Unregistered { .. }) | None => {}
+                    PushResult::Unregistered { .. } => {}
                 },
+                input = inputs.recv() => {
+                    let Some(head) = input else { break };
+                    // Drain what is already queued: one state write and one snapshot per batch.
+                    let mut batch = vec![head];
+                    while batch.len() < 512 && let Ok(i) = inputs.try_recv() {
+                        batch.push(i);
+                    }
+                    let market = self.market.clone();
+                    for i in batch {
+                        let now = now_ms();
+                        // Before the evaluator, which keeps only the symbols its rules watch.
+                        let halt_notices = self.halt_input(&i, now);
+                        for o in self.eval.on_input(i, now, &market) {
+                            self.handle(o, now);
+                            changed = true;
+                        }
+                        for n in halt_notices {
+                            self.runner(n, now);
+                        }
+                    }
+                }
             }
             self.persist_states().await;
             if changed {
@@ -1228,6 +1272,7 @@ impl Task {
             tracing::info!(symbol = %n.symbol, kind, held = h.code(), "runners push: held back");
             return;
         }
+        let ingest_lag_ms = self.market.ingest_lag_ms();
         let job = |tokens: Vec<String>,
                    data: Value,
                    channel: Option<&'static str>,
@@ -1246,6 +1291,7 @@ impl Task {
                 exec_ns: n.exec_ns,
                 decided_ns: n.at_ns,
                 queued_ns: now.saturating_mul(1_000_000),
+                ingest_lag_ms,
             }),
             channel,
             sound,
@@ -1950,6 +1996,132 @@ mod tests {
         assert!(
             rule.to_string().contains("quiet_hours"),
             "held for quiet hours: {rule}"
+        );
+        drop(charts);
+    }
+
+    /// 2026-11-27: from the open every push was 20-35 s late and DCX's halt reached the phone
+    /// 35 s after the exchange's status. A burst like the open's, through the real task: the
+    /// prints channel nearly full, 48 Runners notices queued, then a halt from the status lane.
+    /// The halt is the first push, every notice is queued within the bound of its decision, and
+    /// the halt's ordered copy, arriving behind the prints, is a duplicate (one Halted only),
+    /// with the halt's price then known for the Resumed.
+    #[tokio::test]
+    async fn under_a_burst_a_lane_halt_goes_first_and_every_notice_is_queued_at_once() {
+        use crate::rocket::NoticeKind;
+        const BOUND_MS: f64 = 250.0;
+        let settings = Settings::in_memory();
+        let live = Market::idle(market_providers::ClockMode::Live, "idle", None);
+        let (job_tx, mut jobs) = mpsc::channel(256);
+        let (_res_tx, res_rx) = mpsc::channel(4);
+        let alerts = Alerts::start_with(
+            settings.clone(),
+            live.clone(),
+            None,
+            job_tx,
+            res_rx,
+            ledger::Ledger::default(),
+        );
+        let mut frames = alerts.subscribe();
+        let sink = live.alert_sink().expect("attached").clone();
+        assert!(alerts.register_device(
+            "ExponentPushToken[fold]",
+            "android",
+            "Fold",
+            RunnersOptIn::default()
+        ));
+        loop {
+            let f = tokio::time::timeout(Duration::from_secs(5), frames.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if f.starts_with("{\"type\":\"alerts.status\"") {
+                break;
+            }
+        }
+        let charts = alerts.charts();
+        charts.set(["DCX"]);
+        let now = now_ms();
+        let sess = Some((et(now).date_naive(), market_events::SessionKind::Regular));
+        let status = |halted: bool, ts: i64| Input::Status {
+            symbol: "DCX".into(),
+            halted,
+            ts,
+            session: sess,
+            reason: "LUDP".into(),
+        };
+        // Nothing below runs until this test awaits (one-thread runtime): the task then finds
+        // all of it ready at once, as after a stall at the open.
+        let prints = INPUT_CAPACITY - 64;
+        for i in 0..prints {
+            let symbol = if i % 97 == 0 { "DCX" } else { "BUSY" };
+            sink.offer(Input::Trade {
+                symbol: symbol.into(),
+                price: 0.81,
+                ts: now - 20_000 + (i as i64 % 20_000),
+                session: sess,
+            });
+        }
+        // Its ordered copy is behind every print.
+        sink.offer(status(true, now));
+        for i in 0..48 {
+            sink.offer_runner(notice(NoticeKind::New, &format!("N{i:02}"), now_ms()));
+        }
+        sink.offer_status_first(status(true, now));
+        assert_eq!(sink.dropped(), 0);
+        assert_eq!(sink.runners_dropped(), 0);
+        let mut got = Vec::new();
+        while got.len() < 49 {
+            got.push(
+                tokio::time::timeout(Duration::from_secs(10), jobs.recv())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            );
+        }
+        assert_eq!(got[0].data["kind"], "halt.halted", "the halt goes first");
+        // Pushed before the prints: no price from 20 s ago, no price at all.
+        assert_eq!(got[0].title, "DCX · Halted");
+        let mut lag: Vec<f64> = got
+            .iter()
+            .map(|j| {
+                let r = j.runner.as_ref().expect("a runners push");
+                (r.queued_ns - r.decided_ns) as f64 / 1e6
+            })
+            .collect();
+        lag.sort_by(f64::total_cmp);
+        let p99 = lag[(lag.len() * 99).div_ceil(100) - 1];
+        println!(
+            "decided->queued over {} pushes behind {prints} prints: p50 {:.1} ms, p99 {:.1} ms, max {:.1} ms",
+            lag.len(),
+            lag[lag.len() / 2],
+            p99,
+            lag[lag.len() - 1]
+        );
+        assert!(p99 < BOUND_MS, "p99 {p99:.1} ms: {lag:?}");
+        // The prints and the ordered halt drain; the ordered halt is a duplicate.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(jobs.try_recv().is_err(), "one Halted only");
+        // The resume (first sighting from the lane) waits for its print, which says "from $0.81":
+        // the ordered halt brought the price at the halt.
+        sink.offer_status_first(status(false, now + 300_000));
+        sink.offer(Input::Trade {
+            symbol: "DCX".into(),
+            price: 0.90,
+            ts: now + 300_100,
+            session: sess,
+        });
+        let j = tokio::time::timeout(Duration::from_secs(5), jobs.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(j.data["kind"], "halt.resumed");
+        assert!(j.body.contains("from $0.81"), "{}", j.body);
+        sink.offer(status(false, now + 300_000));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            jobs.try_recv().is_err(),
+            "the ordered resume is a duplicate"
         );
         drop(charts);
     }

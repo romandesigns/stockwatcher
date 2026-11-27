@@ -26,6 +26,15 @@
 //!   with no halt start or price there is nothing true to say about it, and stray resumption
 //!   codes (an IPO opening, a start-of-day status) would ring. Deploys stay outside market hours
 //!   (docs/CONVENTIONS.md "Deploy window"), so this is rare.
+//! - **Two sightings** (2026-11-27): each status reaches the tracker twice, first from the
+//!   stream's status lane (`market_providers::alpaca_stream::client`, "Status lane"; the
+//!   moment it was read) and later in its place in the ordered inputs, which at the open run tens
+//!   of seconds behind. The first decides; a status no newer than the symbol's newest one
+//!   (same time and kind, or older) is the second and changes nothing, except that the ordered
+//!   halt sets the halt's price from the prints just before it. The early one has a price only
+//!   when the ordered prints are within [`CAUGHT_UP_MS`] of the halt's time, so a backlog makes
+//!   the Halted notice say no price rather than a stale one; the Resumed notice's "from $x" uses
+//!   the corrected price. Without a lane (replay, tests) the ordered copy is the first.
 //! - **Sounds:** [`SOUNDS`] are the keys of the built-in library (packages/app-state
 //!   `HALT_SOUNDS`, the score the web plays and apps/mobile/scripts/tones.ts renders). The notice
 //!   carries its event's default key ([`DEFAULT_HALTED_SOUND`], [`DEFAULT_RESUMED_SOUND`]); a
@@ -51,6 +60,11 @@ pub const DEFAULT_RESUMED_SOUND: &str = "chime";
 pub fn sound_key(s: &str) -> Option<&'static str> {
     SOUNDS.iter().copied().find(|k| *k == s)
 }
+
+/// A status lane halt (module docs, "Two sightings") takes the tracker's last price only when
+/// the ordered prints have reached at least this close to the halt's time; otherwise the
+/// Halted notice goes out without a price rather than with one from before the backlog.
+const CAUGHT_UP_MS: i64 = 2_000;
 
 /// How long a Resumed notice waits for the reopening print (module docs).
 pub const RESUME_WAIT_MS: i64 = 15_000;
@@ -125,6 +139,12 @@ pub struct HaltTracker {
     last: HashMap<String, f64>,
     open: HashMap<String, Open>,
     pending: HashMap<String, Pending>,
+    /// Each symbol's newest status (feed time, halted): a status no newer is a second sighting
+    /// (module docs, "Two sightings").
+    seen: HashMap<String, (i64, bool)>,
+    /// The newest eligible print's time (feed clock, ms) of any symbol: how far the ordered
+    /// inputs have come.
+    newest_print_ms: i64,
 }
 
 impl HaltTracker {
@@ -137,6 +157,7 @@ impl HaltTracker {
         if !(price.is_finite() && price > 0.0) {
             return None;
         }
+        self.newest_print_ms = self.newest_print_ms.max(ts);
         match self.last.get_mut(symbol) {
             Some(p) => *p = price,
             None => {
@@ -167,6 +188,22 @@ impl HaltTracker {
         now: i64,
     ) -> Vec<Notice> {
         let mut out = Vec::new();
+        // The second sighting of a status, or one older than the newest (module docs, "Two
+        // sightings"): the ordered halt only brings the price at the halt.
+        if let Some(&(t, h)) = self.seen.get(symbol)
+            && (ts < t || (ts == t && halted == h))
+        {
+            if halted && let Some(&p) = self.last.get(symbol) {
+                let waiting = self.pending.get_mut(symbol).map(|w| &mut w.open);
+                if let Some(o) = self.open.get_mut(symbol).or(waiting)
+                    && o.start_ms == ts
+                {
+                    o.price = Some(p);
+                }
+            }
+            return out;
+        }
+        self.seen.insert(symbol.to_owned(), (ts, halted));
         if halted {
             if self.open.contains_key(symbol) {
                 return out;
@@ -177,9 +214,10 @@ impl HaltTracker {
                     out.push(resumed(symbol, &p, price, true, None));
                 }
             }
+            let caught_up = self.newest_print_ms >= ts - CAUGHT_UP_MS;
             let open = Open {
                 start_ms: ts,
-                price: self.last.get(symbol).copied(),
+                price: self.last.get(symbol).copied().filter(|_| caught_up),
                 reason: reason_label(reason),
             };
             self.open.insert(symbol.to_owned(), open.clone());

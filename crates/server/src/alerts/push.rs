@@ -684,6 +684,10 @@ pub struct RunnerLatency {
     pub decided_ns: i64,
     /// When the alerts task handed it to this task.
     pub queued_ns: i64,
+    /// How far the market's ingest ran behind the stream reader then (`Market::ingest_lag_ms`),
+    /// live only. `decided_ns` is the market clock, so `board_to_queue` includes this lag: a
+    /// board_to_queue close to it was spent in the ingest's backlog, not in the alerts task.
+    pub ingest_lag_ms: Option<f64>,
 }
 
 /// What the push task reports back to the alerts task.
@@ -883,6 +887,7 @@ async fn run(
                         expo_ns = now,
                         trade_to_board_ms = l.exec_ns.map(|e| ms(e, l.decided_ns)),
                         board_to_queue_ms = ms(l.decided_ns, l.queued_ns),
+                        ingest_lag_ms = l.ingest_lag_ms,
                         queue_to_expo_ms = ms(l.queued_ns, now),
                         trade_to_expo_ms = l.exec_ns.map(|e| ms(e, now)),
                         "runners push: latency"
@@ -1405,6 +1410,7 @@ mod tests {
                 exec_ns: None,
                 decided_ns: 0,
                 queued_ns: 0,
+                ingest_lag_ms: None,
             }),
             channel: None,
             sound: None,
@@ -1588,6 +1594,7 @@ mod tests {
                 exec_ns: None,
                 decided_ns: 0,
                 queued_ns: 0,
+                ingest_lag_ms: None,
             }),
             channel: None,
             sound: None,

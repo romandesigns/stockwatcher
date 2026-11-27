@@ -895,6 +895,10 @@ pub(crate) struct Inner {
     /// market's "now" between clock frames. Not a plain running max: a seek resets it, and a
     /// replay print further back than a late arrival is followed down (`Market::wake_rocket`).
     rocket_print_sec: AtomicI64,
+    /// Live: how far behind the wall the newest applied event was when the ingest applied it
+    /// (wall at apply minus the reader's read time, ns; `i64::MIN` before the first).
+    /// [`Market::ingest_lag_ms`].
+    ingest_lag_ns: AtomicI64,
     /// Profile reads and finished candle frames shared by the connections watching a chart
     /// (crate::profile_frames). Locked on its own, never while core is held.
     frame_cache: Mutex<crate::profile_frames::FrameCache>,
@@ -1200,6 +1204,7 @@ impl Market {
             rocket_log: std::sync::OnceLock::new(),
             rocket_wake: Arc::new(tokio::sync::Notify::new()),
             rocket_print_sec: AtomicI64::new(i64::MIN),
+            ingest_lag_ns: AtomicI64::new(i64::MIN),
             frame_cache: Mutex::new(crate::profile_frames::FrameCache::default()),
             clock_set: Mutex::new(None),
             zones_on: AtomicBool::new(true),
@@ -2596,7 +2601,6 @@ impl Market {
         let Some(sink) = self.0.alerts.get() else {
             return;
         };
-        let session = |ts: UnixNanos| market_events::classify(ts).map(|s| (s.date, s.kind));
         match e {
             MarketEvent::Trade(t) if t.effect().updates_ohlc => sink.offer(Input::Trade {
                 symbol: t.symbol.clone(),
@@ -2604,25 +2608,9 @@ impl Market {
                 ts: t.event_ts.millis(),
                 session: t.session.map(|s| (s.date, s.kind)),
             }),
-            MarketEvent::Status(s)
-                if matches!(
-                    s.kind,
-                    market_events::StatusKind::Halt | market_events::StatusKind::Resume
-                ) =>
-            {
-                if let Some(symbol) = &s.symbol {
-                    let reason = if s.reason.trim().is_empty() {
-                        s.code.clone()
-                    } else {
-                        s.reason.clone()
-                    };
-                    sink.offer(Input::Status {
-                        symbol: symbol.clone(),
-                        halted: s.kind == market_events::StatusKind::Halt,
-                        ts: s.event_ts.millis(),
-                        session: session(s.event_ts),
-                        reason,
-                    });
+            MarketEvent::Status(s) => {
+                if let Some(i) = status_input(s) {
+                    sink.offer(i);
                 }
             }
             MarketEvent::Correction(c) => {
@@ -2696,7 +2684,7 @@ impl Market {
         let assets = load_assets(&archive);
         let closes = Arc::new(load_closes(&archive));
         let started = market_providers::from_config(&cfg.provider).and_then(|p| p.start());
-        let session = match started {
+        let mut session = match started {
             Ok(s) => s,
             Err(e) => {
                 let state = match &e {
@@ -2758,6 +2746,9 @@ impl Market {
             },
         );
         market.configure_features(cfg, mode, &archive, session.recorder.clone());
+        if let Some(lane) = session.statuses.take() {
+            tokio::spawn(status_lane(lane, market.clone()));
+        }
         tokio::spawn(ingest(session.items, market.clone(), sim.clone()));
         market.spawn_quotes_task();
         if !cfg.meta_check.is_zero() {
@@ -3123,6 +3114,16 @@ impl Market {
     /// no late prints). Without it the rocket task, woken by that print, would see the second
     /// still open (the Runners tape's newest print counts only in-band symbols) and decide it a
     /// second later.
+    /// Live: how far the market's ingest ran behind the stream reader at the newest applied
+    /// event (ms), `None` in replay or before the first event. Everything decided at the market
+    /// clock (the Runners board, the shelves, the halt watcher) is at least this late in wall
+    /// time: on 2026-11-27 from 09:30 it was ~20-35 s, and every push was that late although the
+    /// alerts task queued each within ~0.1 s of the decision.
+    pub fn ingest_lag_ms(&self) -> Option<f64> {
+        let ns = self.0.ingest_lag_ns.load(Ordering::Relaxed);
+        (ns != i64::MIN).then(|| ns as f64 / 1e6)
+    }
+
     fn decision_now(&self, clock: &ClockState) -> i64 {
         if self.0.mode != ClockMode::Live {
             let printed = self
@@ -3457,6 +3458,14 @@ impl Market {
         });
         match item {
             FeedItem::Event(e) => {
+                if self.0.mode == ClockMode::Live
+                    && let Some(r) = receive_ts(&e)
+                {
+                    self.0.ingest_lag_ns.store(
+                        crate::observe::wall_now().saturating_sub(r.nanos()),
+                        Ordering::Relaxed,
+                    );
+                }
                 // A continuing provider without Link messages has demonstrably delivered a
                 // fresh input again. Close only the error gap, preserve it in history, and let
                 // the core requalify from post-gap windows. A documented link-down requires Up.
@@ -6507,6 +6516,58 @@ pub fn parse_control(action: &str, value: Option<&Value>) -> Result<Command, Str
         },
         other => return Err(format!("unknown replay action {other:?}")),
     })
+}
+
+/// The time the stream reader read the event (`receive_ts`), if stamped.
+fn receive_ts(e: &MarketEvent) -> Option<UnixNanos> {
+    match e {
+        MarketEvent::Trade(t) => t.receive_ts,
+        MarketEvent::Quote(q) => q.receive_ts,
+        MarketEvent::Correction(c) => c.receive_ts,
+        MarketEvent::Cancel(c) => c.receive_ts,
+        MarketEvent::Status(s) => s.receive_ts,
+    }
+}
+
+/// A halt or resumption as the alerts' input, or `None` for any other status (or one with no
+/// symbol). Both the ordered ingest and the status lane build it here, so the two copies of one
+/// status are equal and the halt tracker can tell the second for a duplicate.
+pub(crate) fn status_input(s: &market_events::Status) -> Option<crate::alerts::eval::Input> {
+    if !matches!(
+        s.kind,
+        market_events::StatusKind::Halt | market_events::StatusKind::Resume
+    ) {
+        return None;
+    }
+    let symbol = s.symbol.as_ref()?;
+    let reason = if s.reason.trim().is_empty() {
+        s.code.clone()
+    } else {
+        s.reason.clone()
+    };
+    Some(crate::alerts::eval::Input::Status {
+        symbol: symbol.clone(),
+        halted: s.kind == market_events::StatusKind::Halt,
+        ts: s.event_ts.millis(),
+        session: market_events::classify(s.event_ts).map(|x| (x.date, x.kind)),
+        reason,
+    })
+}
+
+/// The status lane (`market_providers::alpaca_stream::client`, "Status lane"): each halt and
+/// resumption copied straight to the alerts' halt notices the moment the reader read it, so a
+/// halt never waits behind the ordered ingest's backlog (2026-11-27: DCX's halt waited 35 s
+/// behind the open's prints). The market itself (board, charts, the halted flag) still applies
+/// the ordered copy in its place; the halt tracker takes the second sighting as a duplicate.
+async fn status_lane(mut rx: mpsc::Receiver<MarketEvent>, market: Market) {
+    while let Some(e) = rx.recv().await {
+        if let MarketEvent::Status(s) = &e
+            && let Some(i) = status_input(s)
+            && let Some(sink) = market.0.alerts.get()
+        {
+            sink.offer_status_first(i);
+        }
+    }
 }
 
 async fn ingest(mut items: mpsc::Receiver<FeedItem>, market: Market, sim: Option<Sim>) {
