@@ -1,0 +1,273 @@
+{
+ "days": 669,
+ "L": {
+  "n": 171785,
+  "scored": 169355,
+  "good": 35865,
+  "noise": 133490,
+  "precision": 0.21177408402468187,
+  "per_day": 256.77877428998505
+ },
+ "held": {
+  "n": 3126,
+  "scored": 3097,
+  "good": 819,
+  "noise": 2278,
+  "precision": 0.2644494672263481,
+  "per_day": 4.672645739910314,
+  "prec_rvol1.5": 0.26541814659347757,
+  "prec_rvol3": 0.2631578947368421
+ },
+ "kept": {
+  "n": 168659,
+  "scored": 166258,
+  "good": 35046,
+  "noise": 131212,
+  "precision": 0.21079286410278,
+  "per_day": 252.10612855007474,
+  "prec_rvol1.5": 0.21338522056081513,
+  "prec_rvol3": 0.20556003320140986
+ },
+ "L_prec_rvol1.5": 0.21433674825071594,
+ "L_prec_rvol3": 0.20661332703492663,
+ "compare_kept_vs_L": {
+  "precision": 0.21079286410278,
+  "d_prec": -0.0009812199219018658,
+  "d_prec_lb": -0.001377097307957907,
+  "d_prec_ub": -0.0006017659462650074,
+  "recall": 0.3105830970307356,
+  "d_recall": 0.0,
+  "d_recall_lb": 0.0,
+  "d_recall_ub": 0.0,
+  "lead_p50_s": 1198.95,
+  "d_lead_p50_s": 0.0,
+  "caught": 9529,
+  "caught_base": 9529,
+  "alerts_per_day": 252.10612855007474
+ },
+ "folds": [
+  {
+   "d_prec": 3.47411989205515e-05,
+   "d_recall": 0.0
+  },
+  {
+   "d_prec": -0.0003731318582478882,
+   "d_recall": 0.0
+  },
+  {
+   "d_prec": -0.0006256537309361487,
+   "d_recall": 0.0
+  },
+  {
+   "d_prec": -0.002139294878312742,
+   "d_recall": 0.0
+  }
+ ],
+ "runner_windows": {
+  "caught_by_L": 9529,
+  "caught_without_held": 9529,
+  "lost": 0,
+  "lost_per_day": 0.0
+ },
+ "coverage": {
+  "no_px": 270,
+  "no_low60": 1885,
+  "no_vwap5": 851,
+  "res1s": 155080,
+  "res15s": 16705
+ },
+ "held_days": {
+  "days_with_any": 524,
+  "max_per_day": 51
+ },
+ "by": {
+  "leg_low_only": {
+   "n": 3122,
+   "scored": 3093,
+   "good": 818,
+   "noise": 2275,
+   "precision": 0.26446815389589395,
+   "per_day": 4.666666666666667
+  },
+  "leg_vwap_only": {
+   "n": 0,
+   "scored": 0,
+   "good": 0,
+   "noise": 0,
+   "precision": null,
+   "per_day": 0.0
+  },
+  "leg_both": {
+   "n": 4,
+   "scored": 4,
+   "good": 1,
+   "noise": 3,
+   "precision": 0.25,
+   "per_day": 0.005979073243647235
+  },
+  "threshold_25": {
+   "n": 3077,
+   "scored": 3048,
+   "good": 808,
+   "noise": 2240,
+   "precision": 0.2650918635170604,
+   "per_day": 4.599402092675636
+  },
+  "threshold_40": {
+   "n": 49,
+   "scored": 49,
+   "good": 11,
+   "noise": 38,
+   "precision": 0.22448979591836735,
+   "per_day": 0.07324364723467862
+  },
+  "session_pre": {
+   "held": {
+    "n": 2530,
+    "scored": 2506,
+    "good": 689,
+    "noise": 1817,
+    "precision": 0.27494014365522745,
+    "per_day": 3.781763826606876
+   },
+   "kept": {
+    "n": 47847,
+    "scored": 47472,
+    "good": 11152,
+    "noise": 36320,
+    "precision": 0.23491742500842602
+   }
+  },
+  "session_regular": {
+   "held": {
+    "n": 53,
+    "scored": 53,
+    "good": 12,
+    "noise": 41,
+    "precision": 0.22641509433962265,
+    "per_day": 0.07922272047832586
+   },
+   "kept": {
+    "n": 108170,
+    "scored": 106307,
+    "good": 21306,
+    "noise": 85001,
+    "precision": 0.20041953963520748
+   }
+  },
+  "session_after": {
+   "held": {
+    "n": 543,
+    "scored": 538,
+    "good": 118,
+    "noise": 420,
+    "precision": 0.21933085501858737,
+    "per_day": 0.8116591928251121
+   },
+   "kept": {
+    "n": 12642,
+    "scored": 12479,
+    "good": 2588,
+    "noise": 9891,
+    "precision": 0.20738841253305554
+   }
+  }
+ },
+ "by_src": {
+  "burst": {
+   "held": 586,
+   "held_prec": 0.2482638888888889,
+   "kept_prec": 0.27321711568938195
+  },
+  "f1u": {
+   "held": 0,
+   "held_prec": null,
+   "kept_prec": 0.18393460103074463
+  },
+  "fast": {
+   "held": 293,
+   "held_prec": 0.21575342465753425,
+   "kept_prec": 0.17219262963365584
+  },
+  "followup": {
+   "held": 1414,
+   "held_prec": 0.26090064331665475,
+   "kept_prec": 0.23410000931185398
+  },
+  "halt_bull": {
+   "held": 5,
+   "held_prec": 0.0,
+   "kept_prec": 0.16007276034561163
+  },
+  "n1": {
+   "held": 0,
+   "held_prec": null,
+   "kept_prec": 0.1605061605061605
+  },
+  "new": {
+   "held": 9,
+   "held_prec": 0.5555555555555556,
+   "kept_prec": 0.23591087811271297
+  },
+  "pullback": {
+   "held": 38,
+   "held_prec": 0.32432432432432434,
+   "kept_prec": 0.2110662745366254
+  },
+  "pullback_crossing": {
+   "held": 14,
+   "held_prec": 0.38461538461538464,
+   "kept_prec": 0.21957801766437685
+  },
+  "running": {
+   "held": 9,
+   "held_prec": 0.4444444444444444,
+   "kept_prec": 0.17548887390424814
+  },
+  "rw-mp5-1": {
+   "held": 11,
+   "held_prec": 0.5454545454545454,
+   "kept_prec": 0.221119773210489
+  },
+  "rw2-level-1": {
+   "held": 39,
+   "held_prec": 0.38461538461538464,
+   "kept_prec": 0.21293617021276595
+  },
+  "rw2-vwapr-1": {
+   "held": 185,
+   "held_prec": 0.3081081081081081,
+   "kept_prec": 0.21813865924531392
+  },
+  "shelf": {
+   "held": 3,
+   "held_prec": 0.0,
+   "kept_prec": 0.24156626506024095
+  },
+  "x-ctx-1": {
+   "held": 37,
+   "held_prec": 0.21621621621621623,
+   "kept_prec": 0.23204047217537943
+  },
+  "x-float-1": {
+   "held": 52,
+   "held_prec": 0.3333333333333333,
+   "kept_prec": 0.24920562868815252
+  },
+  "x-gap-1": {
+   "held": 429,
+   "held_prec": 0.2773892773892774,
+   "kept_prec": 0.21361657210713814
+  },
+  "x-halt-1": {
+   "held": 2,
+   "held_prec": 0.0,
+   "kept_prec": 0.2522347454333463
+  }
+ },
+ "placebo": {
+  "placebo_precision": 0.21123058973526262,
+  "d_vs_placebo": -0.00043772563248262175,
+  "d_vs_placebo_lb": -0.0008588661555430706
+ }
+}
