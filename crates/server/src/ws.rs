@@ -551,7 +551,11 @@ enum ClientMessage {
     #[serde(rename = "prewatch.unsubscribe")]
     PrewatchUnsubscribe,
     #[serde(rename = "detection.subscribe")]
-    DetectionSubscribe,
+    DetectionSubscribe {
+        /// Delta frames (`detection.delta.v1`): sent only by a client that saw the feature.
+        #[serde(default)]
+        delta: bool,
+    },
     #[serde(rename = "detection.unsubscribe")]
     DetectionUnsubscribe,
     #[serde(rename = "context.get")]
@@ -944,11 +948,50 @@ struct DetectionSub {
     cursor: u64,
     /// When this connection last got a detection frame (coalescing: [`detection_push_interval`]).
     last_sent: Option<Instant>,
-    /// The newest update held back by the coalescing: `(epoch, cursor, frame)`, sent once the
-    /// interval allows. A newer one replaces it, so the client only ever skips cursors, which
-    /// the client documents as valid coalescing (shared detection.ts: each update is a full
-    /// replacement).
-    pending: Option<(String, u64, String)>,
+    /// The newest update held back by the coalescing, sent once the interval allows. A newer
+    /// one replaces it, so the client only ever skips cursors, which the client documents as
+    /// valid coalescing (shared detection.ts: each update is a full replacement).
+    pending: Option<PendingDetection>,
+    /// The client asked for delta frames (`detection.delta.v1`).
+    delta: bool,
+    /// What this connection holds: the last frame it was sent (crate::detection::DeltaBase).
+    base: Option<crate::detection::DeltaBase>,
+}
+
+/// A held detection update: its pieces, and the full frame when the broadcast already made it.
+struct PendingDetection {
+    epoch: String,
+    cursor: u64,
+    parts: std::sync::Arc<crate::detection::FrameParts>,
+    full: Option<String>,
+}
+
+impl DetectionSub {
+    /// The update frame for this connection: a delta against what it holds when it takes
+    /// deltas and holds this epoch, else the full replacement (`full` when already made).
+    /// Records what the connection then holds.
+    fn update_text(
+        &mut self,
+        parts: &crate::detection::FrameParts,
+        full: Option<&String>,
+    ) -> String {
+        let delta = self
+            .delta
+            .then(|| {
+                self.base
+                    .as_ref()
+                    .and_then(|b| parts.delta("detection.update", b))
+            })
+            .flatten();
+        let text = delta.unwrap_or_else(|| {
+            full.cloned()
+                .unwrap_or_else(|| parts.full("detection.update"))
+        });
+        if self.delta {
+            self.base = Some(parts.base());
+        }
+        text
+    }
 }
 
 /// The least time between two `detection.update` frames on one connection (`DETECTION_PUSH_MS`,
@@ -984,7 +1027,17 @@ async fn send_detection_snapshot(
     market: &Market,
     q: &mut DetectionSub,
 ) -> bool {
-    let (epoch, cursor, frame) = market.detection_snapshot();
+    let (epoch, cursor, frame) = match market.detection_parts() {
+        Some(parts) => {
+            let frame = parts.full("detection.snapshot");
+            q.base = q.delta.then(|| parts.base());
+            (parts.epoch, parts.cursor, frame)
+        }
+        None => {
+            q.base = None;
+            market.detection_snapshot()
+        }
+    };
     q.epoch = epoch;
     q.cursor = cursor;
     // The snapshot does not start the interval: the first update after it goes out at once.
@@ -1492,6 +1545,7 @@ async fn session(mut socket: WebSocket, state: AppState) {
             crate::pending::FEATURE,
             crate::prewatch::FEATURE,
             crate::practice::FEATURE,
+            crate::detection::DELTA_FEATURE,
         ],
     };
     // Subscribed before the paper snapshot below, so no change can fall between the two (at
@@ -1581,14 +1635,15 @@ async fn session(mut socket: WebSocket, state: AppState) {
                 if let Some(q) = detection.as_mut() {
                     let now = Instant::now();
                     // Still the current epoch, and still newer than what the client has.
-                    let stale = q.pending.as_ref().is_some_and(|(e, c, _)| !market.detection_epoch_is_current(e) || (*e == q.epoch && *c <= q.cursor));
+                    let stale = q.pending.as_ref().is_some_and(|p| !market.detection_epoch_is_current(&p.epoch) || (p.epoch == q.epoch && p.cursor <= q.cursor));
                     if stale {
                         q.pending = None;
                     } else if q.due(now)
-                        && let Some((epoch, cursor, frame)) = q.pending.take()
+                        && let Some(p) = q.pending.take()
                     {
-                        q.epoch = epoch;
-                        q.cursor = cursor;
+                        let frame = q.update_text(&p.parts, p.full.as_ref());
+                        q.epoch = p.epoch;
+                        q.cursor = p.cursor;
                         q.last_sent = Some(now);
                         if !send_text(&mut socket, frame).await {
                             break;
@@ -1659,7 +1714,7 @@ async fn session(mut socket: WebSocket, state: AppState) {
                             Some(_) => send_text(&mut socket, frame.clone()).await,
                             None => true,
                         },
-                        OutKind::Detection { epoch, cursor, frame } => match detection.as_mut() {
+                        OutKind::Detection { epoch, cursor, frame, parts } => match detection.as_mut() {
                             Some(q) if market.detection_epoch_is_current(epoch)
                                 && (q.epoch != *epoch || *cursor > q.cursor) => {
                                 // A new epoch (a restart or a seek) goes out at once; a newer
@@ -1667,12 +1722,13 @@ async fn session(mut socket: WebSocket, state: AppState) {
                                 // (`detection_push_interval`), the latest one replacing any held.
                                 let now = Instant::now();
                                 if q.epoch != *epoch || q.due(now) {
+                                    let text = q.update_text(parts, Some(frame));
                                     q.epoch = epoch.clone(); q.cursor = *cursor;
                                     q.last_sent = Some(now);
                                     q.pending = None;
-                                    send_text(&mut socket, frame.clone()).await
+                                    send_text(&mut socket, text).await
                                 } else {
-                                    q.pending = Some((epoch.clone(), *cursor, frame.clone()));
+                                    q.pending = Some(PendingDetection { epoch: epoch.clone(), cursor: *cursor, parts: parts.clone(), full: Some(frame.clone()) });
                                     true
                                 }
                             }
@@ -1848,6 +1904,22 @@ async fn session(mut socket: WebSocket, state: AppState) {
                                 None => true,
                             }
                             && match detection.as_mut() {
+                                // Detection frames are whole states keyed by (epoch, cursor), not
+                                // increments: a skipped update loses nothing the next one does not
+                                // carry. Within the epoch the client holds, the current state is
+                                // held as the next coalesced update (sent when the interval
+                                // allows) instead of a full snapshot now: a page that lags once a
+                                // second at 30x was sent a ~5 MB snapshot on every lag, which made
+                                // it lag again. A new epoch still gets its snapshot at once.
+                                Some(q) if !q.epoch.is_empty() && market.detection_epoch_is_current(&q.epoch) => {
+                                    if let Some(parts) = market.detection_parts()
+                                        && parts.epoch == q.epoch
+                                        && parts.cursor > q.cursor
+                                    {
+                                        q.pending = Some(PendingDetection { epoch: parts.epoch.clone(), cursor: parts.cursor, parts: std::sync::Arc::new(parts), full: None });
+                                    }
+                                    true
+                                }
                                 Some(q) => send_detection_snapshot(&mut socket, &market, q).await,
                                 None => true,
                             }
@@ -2479,11 +2551,12 @@ async fn session(mut socket: WebSocket, state: AppState) {
                         prewatch = None;
                         None
                     }
-                    Ok(ClientMessage::DetectionSubscribe) => {
+                    Ok(ClientMessage::DetectionSubscribe { delta }) => {
                         let q = detection.get_or_insert_with(|| DetectionSub {
                             _guard: market.detection_subscribe(), epoch: String::new(), cursor: 0,
-                            last_sent: None, pending: None,
+                            last_sent: None, pending: None, delta, base: None,
                         });
+                        q.delta = delta;
                         if !send_detection_snapshot(&mut socket, &market, q).await { break; }
                         None
                     }

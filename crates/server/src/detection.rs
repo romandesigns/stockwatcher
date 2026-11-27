@@ -11,6 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 pub const HISTORY_CAPACITY: usize = 2048;
+/// In `welcome.features`: `detection.subscribe` takes `delta: true`, and the connection's
+/// `detection.update` frames then carry only what it does not hold yet ([`FrameParts::delta`]).
+pub const DELTA_FEATURE: &str = "detection.delta.v1";
 pub const JOURNAL_QUEUE: usize = 2048;
 const SCHEMA: u16 = 1;
 const DEFINITION: &str = "detection-transition-log-v1";
@@ -127,7 +130,215 @@ enum Record {
     },
 }
 
+/// JSON made once, when its record is accepted, and shared (an `Arc`) by every frame and every
+/// connection that sends it.
+type Json = Arc<str>;
+
+/// One `recent` episode of the snapshot: its id, its JSON and a hash of that JSON. A delta frame
+/// (`detection.delta.v1`, [`FrameParts::delta`]) names an episode the connection already holds
+/// with this JSON instead of sending it again.
 #[derive(Clone)]
+struct Piece {
+    id: Json,
+    json: Json,
+    hash: u64,
+}
+
+/// The snapshot's JSON: split into its `recent` episodes and everything else when it is an
+/// object holding a `recent` array (the schema-1 snapshot), whole otherwise (`null`, a test's
+/// stand-in, a future schema).
+#[derive(Clone)]
+enum SnapJson {
+    Whole(Json),
+    /// `rest` is the object's other `"key":value` pairs, comma-joined, without braces.
+    Split {
+        rest: Json,
+        recent: Arc<Vec<Piece>>,
+    },
+}
+
+fn hash_of(json: &str) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(json, &mut h);
+    std::hash::Hasher::finish(&h)
+}
+
+impl SnapJson {
+    fn of(v: &Value) -> Self {
+        match v {
+            Value::Object(m) if m.get("recent").is_some_and(Value::is_array) => {
+                let mut rest = String::new();
+                for (k, v) in m {
+                    if k == "recent" {
+                        continue;
+                    }
+                    if !rest.is_empty() {
+                        rest.push(',');
+                    }
+                    rest.push_str(&serde_json::to_string(k).expect("key"));
+                    rest.push(':');
+                    rest.push_str(&v.to_string());
+                }
+                let recent = m["recent"]
+                    .as_array()
+                    .expect("recent array")
+                    .iter()
+                    .map(|e| {
+                        let json = e.to_string();
+                        Piece {
+                            id: Arc::from(
+                                e.get("episode_id").and_then(Value::as_str).unwrap_or(""),
+                            ),
+                            hash: hash_of(&json),
+                            json: Arc::from(json),
+                        }
+                    })
+                    .collect();
+                SnapJson::Split {
+                    rest: Arc::from(rest),
+                    recent: Arc::new(recent),
+                }
+            }
+            other => SnapJson::Whole(Arc::from(other.to_string())),
+        }
+    }
+}
+
+/// What a connection that takes delta frames (`detection.delta.v1`) already holds: the frame
+/// it was last sent, as the server sent it. [`FrameParts::delta`] sends only what differs.
+#[derive(Clone, Debug, Default)]
+pub struct DeltaBase {
+    epoch: String,
+    cursor: u64,
+    last_sequence: Option<u64>,
+    recent: HashMap<Json, u64>,
+}
+
+/// One detection frame as pieces of JSON, cut from the runtime state under its lock without
+/// serializing anything big (every piece was made once, at accept). [`FrameParts::full`] is the
+/// replacement frame every client understands; [`FrameParts::delta`] is the same frame against
+/// what one connection already holds.
+pub struct FrameParts {
+    pub epoch: String,
+    pub cursor: u64,
+    /// Every top-level `"key":value` pair but `type`, `snapshot` and `transitions`, without braces.
+    head: String,
+    snapshot: SnapJson,
+    transitions: Vec<(u64, Json)>,
+}
+
+impl std::fmt::Debug for FrameParts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FrameParts")
+            .field("epoch", &self.epoch)
+            .field("cursor", &self.cursor)
+            .field("transitions", &self.transitions.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl FrameParts {
+    /// The complete bounded replacement (the frame of [`Runtime::frame`]).
+    pub fn full(&self, kind: &str) -> String {
+        self.compose(kind, None)
+    }
+
+    /// The frame against `base`, or `None` when `base` is not this epoch (the caller sends
+    /// [`FrameParts::full`] then). The client (shared detection.ts `applyDetectionDelta`) rebuilds
+    /// the full frame from the one it holds: the transitions it has from `history.first_sequence`
+    /// on plus the ones here (all after `delta.after`), and each `recent` entry `{"same": id}`
+    /// replaced by the episode it holds under that id. It checks `delta.baseCursor` and
+    /// `delta.after` against what it holds and asks for a snapshot on any mismatch.
+    pub fn delta(&self, kind: &str, base: &DeltaBase) -> Option<String> {
+        (!base.epoch.is_empty() && base.epoch == self.epoch).then(|| self.compose(kind, Some(base)))
+    }
+
+    /// What a connection holds once it has been sent this frame (full or delta).
+    pub fn base(&self) -> DeltaBase {
+        DeltaBase {
+            epoch: self.epoch.clone(),
+            cursor: self.cursor,
+            last_sequence: self.transitions.last().map(|(q, _)| *q),
+            recent: match &self.snapshot {
+                SnapJson::Split { recent, .. } => {
+                    recent.iter().map(|p| (p.id.clone(), p.hash)).collect()
+                }
+                SnapJson::Whole(_) => HashMap::new(),
+            },
+        }
+    }
+
+    fn compose(&self, kind: &str, base: Option<&DeltaBase>) -> String {
+        let after = base.and_then(|b| b.last_sequence);
+        let sent: Vec<&(u64, Json)> = self
+            .transitions
+            .iter()
+            .filter(|(q, _)| base.is_none() || after.is_none_or(|a| *q > a))
+            .collect();
+        let snapshot_len = match &self.snapshot {
+            SnapJson::Whole(j) => j.len(),
+            SnapJson::Split { rest, recent } => {
+                rest.len() + recent.iter().map(|p| p.json.len() + 1).sum::<usize>()
+            }
+        };
+        let mut out = String::with_capacity(
+            self.head.len()
+                + 128
+                + snapshot_len
+                + sent.iter().map(|(_, j)| j.len() + 1).sum::<usize>(),
+        );
+        out.push_str("{\"type\":");
+        out.push_str(&serde_json::to_string(kind).expect("frame type"));
+        out.push(',');
+        out.push_str(&self.head);
+        if let Some(b) = base {
+            out.push_str(",\"delta\":{\"baseCursor\":");
+            out.push_str(&b.cursor.to_string());
+            out.push_str(",\"after\":");
+            match after {
+                Some(a) => out.push_str(&a.to_string()),
+                None => out.push_str("null"),
+            }
+            out.push('}');
+        }
+        out.push_str(",\"snapshot\":");
+        match &self.snapshot {
+            SnapJson::Whole(j) => out.push_str(j),
+            SnapJson::Split { rest, recent } => {
+                out.push('{');
+                out.push_str(rest);
+                if !rest.is_empty() {
+                    out.push(',');
+                }
+                out.push_str("\"recent\":[");
+                for (i, p) in recent.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    match base {
+                        Some(b) if !p.id.is_empty() && b.recent.get(&p.id) == Some(&p.hash) => {
+                            out.push_str("{\"same\":");
+                            out.push_str(&serde_json::to_string(&*p.id).expect("episode id"));
+                            out.push('}');
+                        }
+                        _ => out.push_str(&p.json),
+                    }
+                }
+                out.push_str("]}");
+            }
+        }
+        out.push_str(",\"transitions\":[");
+        for (i, (_, j)) in sent.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(j);
+        }
+        out.push_str("]}");
+        out
+    }
+}
+
 struct State {
     enabled: bool,
     source: String,
@@ -135,8 +346,11 @@ struct State {
     cursor: u64,
     input_watermark: u64,
     snapshot: Value,
+    /// `snapshot`'s JSON, made when it was accepted.
+    snapshot_json: SnapJson,
     telemetry: Value,
-    transitions: VecDeque<Emission>,
+    /// Each retained transition's sequence and JSON (its `Emission`), made when it was accepted.
+    transitions: VecDeque<(u64, Json)>,
     next_transition: u64,
     history_dropped: u64,
     rebuilding: bool,
@@ -229,6 +443,7 @@ impl Runtime {
                 cursor: 0,
                 input_watermark: 0,
                 snapshot: Value::Null,
+                snapshot_json: SnapJson::of(&Value::Null),
                 telemetry: json!({}),
                 transitions: VecDeque::new(),
                 next_transition: 1,
@@ -269,6 +484,7 @@ impl Runtime {
             cursor: 0,
             input_watermark: 0,
             snapshot: Value::Null,
+            snapshot_json: SnapJson::of(&Value::Null),
             telemetry: json!({}),
             transitions: VecDeque::new(),
             next_transition: 1,
@@ -345,6 +561,7 @@ impl Runtime {
                 }
                 s.health = health;
             }
+            s.snapshot_json = SnapJson::of(&snapshot);
             s.snapshot = snapshot;
             s.context = context;
             s.profile = profile;
@@ -364,7 +581,9 @@ impl Runtime {
                 s.transitions.pop_front();
                 s.history_dropped += 1;
             }
-            s.transitions.push_back(emission.clone());
+            let json: Json =
+                Arc::from(serde_json::to_string(&emission).expect("emission serializes"));
+            s.transitions.push_back((emission.sequence, json));
             if let Some(q) = &self.queue
                 && q.try_send(Record::Transition {
                     journal_sequence: self.journal_sequence.fetch_add(1, Ordering::Relaxed) + 1,
@@ -381,29 +600,40 @@ impl Runtime {
     /// A complete bounded replacement, including all retained significant transitions. Cursor
     /// gaps in these replacement frames do not mean a delta is missing. History coverage does.
     pub fn frame(&self, kind: &str) -> (String, u64, String) {
-        // Serialization can be far slower than copying bounded records. Do not make the
-        // admitted input path wait for a subscriber's JSON construction.
-        let s = self.state.lock().expect("detection state").clone();
-        let frame = frame_with_type(
-            kind,
-            json!({
-                "enabled":s.enabled,"source":s.source,"runEpoch":s.epoch,
-                "cursor":s.cursor,"inputWatermark":s.input_watermark,"snapshot":s.snapshot,
-                "rebuilding":s.rebuilding,"profile":s.profile,"context":s.context,
-                "policyHash":s.policy_hash,
-                "transitions":s.transitions,"experimental":true,"alertsEnabled":false,
-                "replacement":true,
-                "history":{"capacity":HISTORY_CAPACITY,"dropped":s.history_dropped,
-                    "first_sequence":s.transitions.front().map(|e|e.sequence),
-                    "last_sequence":s.transitions.back().map(|e|e.sequence)},
-                "telemetry":{"engine":s.telemetry,"journal_queue_dropped":self.queue_dropped.load(Ordering::Relaxed),
-                    "snapshot_captures":s.snapshot_captures,"capture_batches":s.cursor,"transitions_captured":s.next_transition-1,
-                    "journal_written":self.writes.load(Ordering::Relaxed),"journal_write_errors":self.write_errors.load(Ordering::Relaxed),
-                    "durable_target":self.log.is_some(),"tail":"unverified"},
-                "provenance":self.header,
-            }),
-        );
-        (s.epoch.clone(), s.cursor, frame)
+        let p = self.parts();
+        let frame = p.full(kind);
+        (p.epoch, p.cursor, frame)
+    }
+
+    /// The current frame as pieces ([`FrameParts`]). Under the state lock only the small values
+    /// are serialized (the head); the snapshot and the transitions are shared JSON made at
+    /// accept, so the admitted input path never waits for a subscriber's JSON construction.
+    pub fn parts(&self) -> FrameParts {
+        let s = self.state.lock().expect("detection state");
+        let head = json!({
+            "enabled":s.enabled,"source":s.source,"runEpoch":s.epoch,
+            "cursor":s.cursor,"inputWatermark":s.input_watermark,
+            "rebuilding":s.rebuilding,"profile":s.profile,"context":s.context,
+            "policyHash":s.policy_hash,
+            "experimental":true,"alertsEnabled":false,
+            "replacement":true,
+            "history":{"capacity":HISTORY_CAPACITY,"dropped":s.history_dropped,
+                "first_sequence":s.transitions.front().map(|e|e.0),
+                "last_sequence":s.transitions.back().map(|e|e.0)},
+            "telemetry":{"engine":s.telemetry,"journal_queue_dropped":self.queue_dropped.load(Ordering::Relaxed),
+                "snapshot_captures":s.snapshot_captures,"capture_batches":s.cursor,"transitions_captured":s.next_transition-1,
+                "journal_written":self.writes.load(Ordering::Relaxed),"journal_write_errors":self.write_errors.load(Ordering::Relaxed),
+                "durable_target":self.log.is_some(),"tail":"unverified"},
+            "provenance":self.header,
+        })
+        .to_string();
+        FrameParts {
+            epoch: s.epoch.clone(),
+            cursor: s.cursor,
+            head: head[1..head.len() - 1].to_string(),
+            snapshot: s.snapshot_json.clone(),
+            transitions: s.transitions.iter().cloned().collect(),
+        }
     }
 
     pub fn log_path(&self) -> Option<&Path> {
@@ -772,5 +1002,138 @@ mod tests {
         let frame: Value = serde_json::from_str(&frame).unwrap();
         assert_eq!(frame["telemetry"]["journal_queue_dropped"], 2);
         assert_eq!(frame["transitions"].as_array().unwrap().len(), 3);
+    }
+
+    /// The client's rebuild (shared detection.ts `applyDetectionDelta`), in Rust: the full frame
+    /// from the one held plus a delta.
+    fn rebuild(held: &Value, delta: &Value) -> Option<Value> {
+        let d = &delta["delta"];
+        if held["runEpoch"] != delta["runEpoch"] || held["cursor"] != d["baseCursor"] {
+            return None;
+        }
+        let have = held["transitions"].as_array()?;
+        if have
+            .last()
+            .map(|t| t["sequence"].clone())
+            .unwrap_or(Value::Null)
+            != d["after"]
+        {
+            return None;
+        }
+        let first = delta["history"]["first_sequence"].as_u64();
+        let mut transitions: Vec<Value> = have
+            .iter()
+            .filter(|t| first.is_some_and(|f| t["sequence"].as_u64().unwrap() >= f))
+            .cloned()
+            .collect();
+        transitions.extend(delta["transitions"].as_array()?.iter().cloned());
+        let mut out = delta.clone();
+        let o = out.as_object_mut()?;
+        o.remove("delta");
+        o.insert("transitions".into(), Value::Array(transitions));
+        if let Some(recent) = delta["snapshot"]["recent"].as_array() {
+            let prior = held["snapshot"]["recent"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let mut rebuilt = Vec::new();
+            for e in recent {
+                match e.get("same").and_then(Value::as_str) {
+                    Some(id) if e.as_object().unwrap().len() == 1 => {
+                        rebuilt.push(prior.iter().find(|p| p["episode_id"] == id)?.clone())
+                    }
+                    _ => rebuilt.push(e.clone()),
+                }
+            }
+            o["snapshot"]["recent"] = Value::Array(rebuilt);
+        }
+        Some(out)
+    }
+
+    fn episode(id: &str, v: u64) -> Value {
+        json!({"episode_id": id, "state": "armed", "v": v})
+    }
+
+    #[test]
+    fn delta_frames_rebuild_the_full_replacement_and_carry_only_what_changed() {
+        let r = Runtime::new("fixture", None, "test-policy".into());
+        let epoch = r.reset(true, "fixture");
+        let snap = |recent: Vec<Value>| json!({"schema": 1, "active": [episode("a0", 0)], "recent": recent});
+        accept(
+            &r,
+            &epoch,
+            snap(vec![episode("r1", 1), episode("r2", 1)]),
+            json!({}),
+            (0..5)
+                .map(|n| json!({"transition_id": format!("t{n}")}))
+                .collect(),
+            10,
+            false,
+        );
+        let p0 = r.parts();
+        let full0: Value = serde_json::from_str(&p0.full("detection.snapshot")).unwrap();
+        // `frame` is the full composition of the same pieces.
+        let (_, _, legacy) = r.frame("detection.snapshot");
+        assert_eq!(serde_json::from_str::<Value>(&legacy).unwrap(), full0);
+        assert_eq!(full0["snapshot"]["recent"].as_array().unwrap().len(), 2);
+        let base = p0.base();
+
+        // r1 unchanged, r2 changed, r3 new; two new transitions.
+        accept(
+            &r,
+            &epoch,
+            snap(vec![episode("r1", 1), episode("r2", 2), episode("r3", 1)]),
+            json!({}),
+            vec![
+                json!({"transition_id": "t5"}),
+                json!({"transition_id": "t6"}),
+            ],
+            11,
+            false,
+        );
+        let p1 = r.parts();
+        let delta: Value =
+            serde_json::from_str(&p1.delta("detection.update", &base).unwrap()).unwrap();
+        assert_eq!(delta["transitions"].as_array().unwrap().len(), 2);
+        assert_eq!(delta["snapshot"]["recent"][0], json!({"same": "r1"}));
+        assert_eq!(delta["snapshot"]["recent"][1], episode("r2", 2));
+        let mut want: Value = serde_json::from_str(&p1.full("detection.update")).unwrap();
+        assert_eq!(rebuild(&full0, &delta).unwrap(), want);
+
+        // A base of another epoch gets no delta; a stale base is refused by the rebuild.
+        let other = DeltaBase {
+            epoch: "other".into(),
+            ..base.clone()
+        };
+        assert!(p1.delta("detection.update", &other).is_none());
+        let mut stale = full0.clone();
+        stale["cursor"] = json!(0);
+        assert!(rebuild(&stale, &delta).is_none());
+
+        // Past the history bound: the rebuild drops what the server dropped.
+        let base1 = p1.base();
+        accept(
+            &r,
+            &epoch,
+            snap(vec![episode("r3", 1)]),
+            json!({}),
+            (0..HISTORY_CAPACITY)
+                .map(|n| json!({"transition_id": format!("u{n}")}))
+                .collect(),
+            12,
+            false,
+        );
+        let p2 = r.parts();
+        let delta2: Value =
+            serde_json::from_str(&p2.delta("detection.update", &base1).unwrap()).unwrap();
+        want = serde_json::from_str(&p2.full("detection.update")).unwrap();
+        assert_eq!(
+            rebuild(&rebuild(&full0, &delta).unwrap(), &delta2).unwrap(),
+            want
+        );
+        assert_eq!(
+            want["transitions"].as_array().unwrap().len(),
+            HISTORY_CAPACITY
+        );
     }
 }

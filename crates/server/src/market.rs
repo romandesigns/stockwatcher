@@ -621,6 +621,9 @@ pub enum OutKind {
         epoch: String,
         cursor: u64,
         frame: String,
+        /// The same frame as pieces: a connection that takes delta frames
+        /// (`detection.delta.v1`) sends only what it does not hold yet (crate::detection).
+        parts: Arc<crate::detection::FrameParts>,
     },
 }
 
@@ -5265,6 +5268,13 @@ impl Market {
         }
     }
 
+    /// The current detection frame as pieces (crate::detection::FrameParts), for a connection
+    /// that takes delta frames; `None` without a detection runtime (then
+    /// [`Market::detection_snapshot`] is the disabled frame).
+    pub fn detection_parts(&self) -> Option<crate::detection::FrameParts> {
+        self.0.detection.get().map(|d| d.parts())
+    }
+
     pub fn detection_epoch_is_current(&self, epoch: &str) -> bool {
         self.0.detection.get().is_some_and(|d| d.is_epoch(epoch))
     }
@@ -5370,7 +5380,9 @@ impl Market {
         if published.as_ref() == Some(&signature) {
             return;
         }
-        let (epoch, cursor, frame) = runtime.frame("detection.update");
+        let parts = runtime.parts();
+        let frame = parts.full("detection.update");
+        let (epoch, cursor) = (parts.epoch.clone(), parts.cursor);
         *published = Some((epoch.clone(), cursor));
         let _ = self.0.tx.send(Arc::new(Outbound {
             seq,
@@ -5378,6 +5390,7 @@ impl Market {
                 epoch,
                 cursor,
                 frame,
+                parts: Arc::new(parts),
             },
         }));
     }

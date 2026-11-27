@@ -225,6 +225,50 @@ export function isDetectionMessage(x: unknown): x is DetectionMessage {
   return [...s.active, ...s.recent].every(coreEpisode);
 }
 
+/** In `welcome.features`: `detection.subscribe` takes `delta: true` (server detection.rs
+ * `FrameParts::delta`), and that connection's `detection.update` frames then carry only what it
+ * does not hold yet. [`applyDetectionDelta`] rebuilds the full replacement from them. */
+export const DETECTION_DELTA_FEATURE = "detection.delta.v1";
+
+/**
+ * The full replacement frame from the frame this connection holds (`held`: the last detection
+ * frame it received, as rebuilt) and a delta frame (one with `delta: {baseCursor, after}`):
+ * - `transitions`: the held ones from `history.first_sequence` on, then the delta's (every one
+ *   after `delta.after`);
+ * - `snapshot.recent`: each `{"same": id}` entry is the held `recent` episode with that id.
+ *
+ * Null when the delta is not against `held` (another epoch or cursor, a different last
+ * transition, an episode it does not hold): the caller asks for a snapshot. Why (contest C4,
+ * 2026-11-27): every update was the whole state, 3-5 MB every 3 s, most of it the retained
+ * transitions and recent episodes the page already had.
+ */
+export function applyDetectionDelta(held: DetectionMessage | null, x: Record<string, unknown>): Record<string, unknown> | null {
+  const d = x.delta;
+  if (!held || !object(d) || !Array.isArray(x.transitions) || !object(x.history)) return null;
+  if (held.runEpoch !== x.runEpoch || held.cursor !== d.baseCursor) return null;
+  const last = held.transitions.length ? held.transitions[held.transitions.length - 1]!.sequence : null;
+  if (last !== d.after) return null;
+  const first = x.history.first_sequence;
+  const kept = finite(first) ? held.transitions.filter((t) => t.sequence >= first) : [];
+  const { delta: _delta, ...full } = x;
+  full.transitions = kept.length ? kept.concat(x.transitions as DetectionRecordedTransition[]) : x.transitions;
+  const s = x.snapshot;
+  if (object(s) && Array.isArray(s.recent)) {
+    const prior = new Map<string, DetectionCoreEpisode>();
+    for (const e of held.snapshot?.recent ?? []) prior.set(e.episode_id, e);
+    const recent: unknown[] = [];
+    for (const e of s.recent) {
+      if (object(e) && typeof e.same === "string" && Object.keys(e).length === 1) {
+        const p = prior.get(e.same);
+        if (!p) return null;
+        recent.push(p);
+      } else recent.push(e);
+    }
+    full.snapshot = { ...s, recent };
+  }
+  return full;
+}
+
 function capturedLoss(telemetry: Record<string, unknown>): boolean {
   const engine = object(telemetry.engine) ? telemetry.engine : telemetry;
   // Recent/history retention is a bounded view, not an ingestion or persistence failure.
@@ -337,10 +381,18 @@ export function detectionSnapshotView(m: DetectionMessage): DetectionSnapshot | 
   const s = m.snapshot;
   if (!s) return null;
   const [policyId, shortHash = ""] = s.policy.split("@");
-  const timeline = m.transitions.map(transitionView);
+  // Grouped once (frame order kept within each episode): a filter per episode walked the whole
+  // retained history (up to 2,048 transitions) for each of a few hundred episodes on every frame.
+  const byEpisode = new Map<string, DetectionTransition[]>();
+  for (const r of m.transitions) {
+    const t = transitionView(r);
+    const list = byEpisode.get(t.episode_id);
+    if (list) list.push(t);
+    else byEpisode.set(t.episode_id, [t]);
+  }
   const episodes = [...s.active, ...s.recent].map((e): DetectionEpisode => {
     const levels = levelViews(e);
-    const history = timeline.filter((t) => t.episode_id === e.episode_id);
+    const history = byEpisode.get(e.episode_id)?.slice() ?? [];
     const last = history.at(-1);
     const at = s.cutoff ?? e.last_material_at;
     const evidence: DetectionEvidence[] = e.checks.map((c) => ({ name: c.name, value: c.value, units: c.units, state: c.state, required: c.required ?? true, rule: c.threshold === null ? null : String(c.threshold), reason: c.reason, source: "engine rule", as_of: at, observed_at: at }));

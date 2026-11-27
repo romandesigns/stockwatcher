@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createDetectionChannel, detectionAgo, detectionAttention, detectionBlocked, detectionGain, detectionMatches, detectionOverlays, detectionPrice, detectionRowView, detectionSnapshotView, detectionSummaryNote, groupDetections, type DetectionCoreEpisode, type DetectionMessage } from "./detection.ts";
+import { applyDetectionDelta, createDetectionChannel, DETECTION_DELTA_FEATURE, detectionAgo, detectionAttention, detectionBlocked, detectionGain, detectionMatches, detectionOverlays, detectionPrice, detectionRowView, detectionSnapshotView, detectionSummaryNote, groupDetections, type DetectionCoreEpisode, type DetectionMessage } from "./detection.ts";
 import { parseServerMessage } from "./protocol.ts";
 import { createWsClient, type WebSocketLike } from "./ws.ts";
 
@@ -199,6 +199,69 @@ test("malformed detection delivery is explicit and requests one repair snapshot"
   expect(channel.get().snapshot!.episodes).toHaveLength(1); expect(repairs).toBe(1);
   socket.receive(frame()); expect(channel.get().error).toBeNull();
   client.close();
+});
+
+// Delta frames (detection.delta.v1, contest C4 2026-11-27): the server sends only what the
+// connection does not hold; the client rebuilds the same full replacement.
+const tr = (sequence: number, episodeId = "fixture/MPXA/micro/1") => ({ sequence, emitted_at: 1, input_watermark: sequence, restored: false, transition: { transition_id: `t${sequence}`, episode_id: episodeId, seq: sequence, observed_at: 100, cutoff: 100, bar_end: 98, from: null, to: "armed", event: "arm", reason: "r", certainty: "confirmed", correction_of: null, warmup: false, level: null } }) as unknown as DetectionMessage["transitions"][number];
+const held = (): DetectionMessage => {
+  const f = frame(4);
+  f.snapshot!.recent = [{ ...episode("fixture/R1/micro/1", "R1"), state: "resolved" }, { ...episode("fixture/R2/micro/1", "R2"), state: "resolved" }];
+  f.transitions = [tr(1), tr(2), tr(3)];
+  f.history = { capacity: 2048, dropped: 0, first_sequence: 1, last_sequence: 3 };
+  return f;
+};
+const deltaOf = (h: DetectionMessage, over: Partial<{ baseCursor: number; after: number | null; first: number }> = {}) => {
+  const next = held(); next.type = "detection.update"; next.cursor = 6;
+  next.snapshot!.recent[1] = { ...next.snapshot!.recent[1]!, last_material_at: 999 };
+  next.transitions = [tr(2), tr(3), tr(4), tr(5)];
+  next.history = { capacity: 2048, dropped: 1, first_sequence: over.first ?? 2, last_sequence: 5 };
+  const { snapshot, transitions, ...rest } = next;
+  const delta = { ...rest, delta: { baseCursor: over.baseCursor ?? h.cursor, after: over.after === undefined ? 3 : over.after }, snapshot: { ...snapshot!, recent: [{ same: "fixture/R1/micro/1" }, snapshot!.recent[1]!] }, transitions: transitions.filter((t) => t.sequence > 3) };
+  return { next, delta };
+};
+
+describe("detection delta frames", () => {
+  test("rebuild the server's full replacement from the held frame", () => {
+    const h = held(); const { next, delta } = deltaOf(h);
+    expect(applyDetectionDelta(h, delta as unknown as Record<string, unknown>)).toEqual(next as unknown as Record<string, unknown>);
+  });
+  test("refuse a delta that is not against the held frame", () => {
+    const h = held();
+    expect(applyDetectionDelta(null, deltaOf(h).delta as unknown as Record<string, unknown>)).toBeNull();
+    expect(applyDetectionDelta(h, deltaOf(h, { baseCursor: 3 }).delta as unknown as Record<string, unknown>)).toBeNull();
+    expect(applyDetectionDelta(h, deltaOf(h, { after: 2 }).delta as unknown as Record<string, unknown>)).toBeNull();
+    const other = held(); other.snapshot!.recent = [];
+    expect(applyDetectionDelta(other, deltaOf(h).delta as unknown as Record<string, unknown>)).toBeNull();
+  });
+  test("the WS client asks for deltas only from a server that offers them, applies them, and repairs a bad base with a snapshot", () => {
+    const socket = new Socket();
+    const client = createWsClient({ url: "ws://fixture", createSocket: () => socket, onDetection: (m) => channel.apply(m), onDetectionError: (r) => channel.reject(r) });
+    const channel = createDetectionChannel({ subscribe: () => client.subscribeDetection(), unsubscribe: () => client.unsubscribeDetection(), resync: () => client.subscribeDetection() });
+    channel.subscribe(() => {});
+    socket.open();
+    socket.receive({ type: "welcome", version: "t", commit: "t", heartbeatSecs: 15, features: [DETECTION_DELTA_FEATURE] });
+    expect(socket.sent.filter((x) => x.includes("detection.subscribe"))).toEqual(['{"type":"detection.subscribe","delta":true}']);
+    const h = held(); socket.receive(h);
+    const { next, delta } = deltaOf(h);
+    socket.receive(delta);
+    expect(channel.get().frame).toEqual(next);
+    expect(channel.get().error).toBeNull();
+    // the same delta again is not against what the client now holds: one snapshot request
+    socket.receive(delta);
+    expect(channel.get().error).toBe("detection_delta_base");
+    expect(socket.sent.filter((x) => x.includes("detection.subscribe"))).toHaveLength(2);
+    socket.receive({ ...next, type: "detection.snapshot" }); expect(channel.get().error).toBeNull();
+    client.close();
+  });
+  test("an old server (no feature) gets the plain subscribe", () => {
+    const socket = new Socket();
+    const client = createWsClient({ url: "ws://fixture", createSocket: () => socket });
+    client.subscribeDetection(); socket.open();
+    socket.receive({ type: "welcome", version: "t", commit: "t", heartbeatSecs: 15, features: [] });
+    expect(socket.sent.filter((x) => x.includes("detection.subscribe"))).toEqual(['{"type":"detection.subscribe"}']);
+    client.close();
+  });
 });
 
 describe("Signals rows (design canvas, 2026-10-22)", () => {

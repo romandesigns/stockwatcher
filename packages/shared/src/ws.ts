@@ -1,7 +1,7 @@
 import { isAlertsMessage, parseServerMessage, type AlertsServerMessage, type ClientMessage, type HelloMessage, type MarketSource, type PressureMessage, type QuotesMessage, type RossMessage, type ServerMessage, type WelcomeMessage } from "./protocol.ts";
 import { serverUrl } from "./http.ts";
 import type { SettingsSync } from "./settingsSync.ts";
-import type { DetectionMessage } from "./detection.ts";
+import { applyDetectionDelta, DETECTION_DELTA_FEATURE, isDetectionMessage, type DetectionMessage } from "./detection.ts";
 import type { RocketMessage } from "./rocket.ts";
 import { HOD_FEATURE, type HodMessage } from "./hod.ts";
 import { PENDING_FEATURE, type PendingMessage } from "./pending.ts";
@@ -242,6 +242,36 @@ export function createWsClient(opts: WsClientOptions): WsClient {
   // The current connection's welcome.features (empty before a welcome and for older servers).
   let features: readonly string[] = [];
   let detectionWanted = false;
+  // The last detection frame this connection received (rebuilt when it was a delta): what the
+  // server's delta frames are against (detection.delta.v1). Cleared with each new socket.
+  let detectionHeld: DetectionMessage | null = null;
+  const detectionSubscribe = () => send(features.includes(DETECTION_DELTA_FEATURE) ? { type: "detection.subscribe", delta: true } : { type: "detection.subscribe" });
+  /** A `detection.*` frame: a delta is rebuilt against the held frame first ("base" when it is
+   * not against it), then validated as every detection frame is. */
+  const parseDetection = (raw: string): ServerMessage | null | "base" => {
+    let value: unknown;
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+    let v = value as Record<string, unknown>;
+    if (v.delta !== undefined) {
+      const full = applyDetectionDelta(detectionHeld, v);
+      if (!full) {
+        detectionHeld = null;
+        return "base";
+      }
+      v = full;
+    }
+    if (!isDetectionMessage(v)) {
+      detectionHeld = null;
+      return null;
+    }
+    detectionHeld = v;
+    return v;
+  };
   let hodWanted = false;
   let pendingWanted = false;
   let prewatchWanted = false;
@@ -301,6 +331,7 @@ export function createWsClient(opts: WsClientOptions): WsClient {
     setStatus(attempt === 0 ? "connecting" : "reconnecting");
     const ws = createSocket(opts.url);
     socket = ws;
+    detectionHeld = null;
     let unauthorized = false;
 
     ws.onopen = () => {
@@ -317,7 +348,15 @@ export function createWsClient(opts: WsClientOptions): WsClient {
       if (stopped || socket !== ws) return;
       // Anything at all from the server answers a pending `checkConnection`.
       clearProbe();
-      const msg = parseServerMessage(ev.data);
+      const parsed = typeof ev.data === "string" && ev.data.startsWith('{"type":"detection.') ? parseDetection(ev.data) : parseServerMessage(ev.data);
+      if (parsed === "base") {
+        // A delta against a frame this client does not hold: ask for a snapshot (the channel's
+        // resync), as for any frame it cannot use.
+        armLiveness();
+        if (detectionWanted) opts.onDetectionError?.("detection_delta_base");
+        return;
+      }
+      const msg = parsed;
       if (!msg) {
         if (detectionWanted && typeof ev.data === "string" && /"type"\s*:\s*"detection\.(snapshot|update)"/.test(ev.data)) opts.onDetectionError?.("invalid_detection_frame");
         return;
@@ -341,7 +380,7 @@ export function createWsClient(opts: WsClientOptions): WsClient {
         if (symbolsWanted && features.includes(SYMBOLS_FEATURE)) send({ type: "symbols.subscribe" });
         if (noticesWanted && features.includes(NOTICES_FEATURE)) send({ type: "notices.subscribe" });
         if (tickerWanted) tickerSubscribe(tickerWanted);
-        if (detectionWanted) send({ type: "detection.subscribe" });
+        if (detectionWanted) detectionSubscribe();
         if (hodWanted && features.includes(HOD_FEATURE)) send({ type: "hod.subscribe" });
         if (pendingWanted && features.includes(PENDING_FEATURE)) send({ type: "pending.subscribe" });
         if (prewatchWanted && features.includes(PREWATCH_FEATURE)) send({ type: "prewatch.subscribe" });
@@ -513,7 +552,7 @@ export function createWsClient(opts: WsClientOptions): WsClient {
     },
     subscribeDetection() {
       detectionWanted = true;
-      send({ type: "detection.subscribe" });
+      detectionSubscribe();
     },
     unsubscribeDetection() {
       detectionWanted = false;
