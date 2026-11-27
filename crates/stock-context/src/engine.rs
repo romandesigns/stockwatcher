@@ -1548,12 +1548,15 @@ impl Engine {
     /// barrier passed before it first, so the print can only reach later decisions.
     pub fn apply(&mut self, t: &Trade, verdict: Verdict, admit: UnixNanos) -> Vec<Decision> {
         let out = self.advance_to(admit);
-        let name = t.symbol.clone();
-        let sym = self
-            .syms
-            .entry(name.clone())
-            .or_insert_with(|| Sym::new(&name));
-        self.by_inst.entry(sym.inst.clone()).or_insert(name);
+        // The hottest path of the scanner: one print of the whole market's tape. The symbol's
+        // name and instrument are copied only the first time it prints, not on every print.
+        if !self.syms.contains_key(&t.symbol) {
+            self.syms.insert(t.symbol.clone(), Sym::new(&t.symbol));
+        }
+        let sym = self.syms.get_mut(&t.symbol).expect("inserted above");
+        if !self.by_inst.contains_key(&sym.inst) {
+            self.by_inst.insert(sym.inst.clone(), t.symbol.clone());
+        }
         let exec = t.event_ts.nanos();
         // One identity rule for every path, and one place that decides it. The ledger is never
         // cleared on a date change — doing that after a date's first prints were already queued
@@ -1618,7 +1621,8 @@ impl Engine {
             sym.dirty = true;
             return out;
         }
-        let id = LedgerId::of(&t.id());
+        let tid = t.id();
+        let id = LedgerId::of(&tid);
         let key = identity_key(id, exec);
         if !sym.ids.insert(key) {
             self.revisions.duplicates_dropped += 1;
@@ -1630,7 +1634,7 @@ impl Engine {
         detect::on_print(
             &mut self.detector,
             &mut sym.det,
-            &t.id(),
+            &tid,
             exec,
             admit.nanos(),
             t.price.micros(),
@@ -2100,7 +2104,9 @@ impl Engine {
         let run = self.run.numerator_coverage;
         let keep_from = now - LEDGER_WINDOW_SECS * SEC;
         let mut visited = 0;
-        let mut last: Option<String> = None;
+        // The cursor is the last name visited, copied once per call: `apply` advances the clock
+        // on every print, so a copy per visited symbol was 256 allocations per print.
+        let mut last: Option<String>;
         let start = self.sweep_cursor.take();
         let after = start
             .as_deref()
@@ -2109,16 +2115,21 @@ impl Engine {
             Some(r) => self.syms.range_mut::<str, _>(r),
             None => self.syms.range_mut::<str, _>(..),
         };
-        for (name, s) in first_pass.take(n) {
-            visited += 1;
-            last = Some(name.clone());
-            if s.ledger.front().is_some_and(|a| a.exec < keep_from) {
-                retire(s, &mut self.revisions, run, keep_from, LEDGER_MAX, true);
+        {
+            let mut reached: Option<&String> = None;
+            for (name, s) in first_pass.take(n) {
+                visited += 1;
+                reached = Some(name);
+                if s.ledger.front().is_some_and(|a| a.exec < keep_from) {
+                    retire(s, &mut self.revisions, run, keep_from, LEDGER_MAX, true);
+                }
             }
+            last = reached.cloned();
         }
         // Reached the end: wrap to the start for the rest of this call's share.
         if visited < n && start.is_some() {
             let stop = start.clone().expect("checked");
+            let mut reached: Option<&String> = None;
             for (name, s) in self
                 .syms
                 .range_mut::<str, _>((
@@ -2127,10 +2138,13 @@ impl Engine {
                 ))
                 .take(n - visited)
             {
-                last = Some(name.clone());
+                reached = Some(name);
                 if s.ledger.front().is_some_and(|a| a.exec < keep_from) {
                     retire(s, &mut self.revisions, run, keep_from, LEDGER_MAX, true);
                 }
+            }
+            if let Some(name) = reached {
+                last = Some(name.clone());
             }
         }
         self.sweep_cursor = last;

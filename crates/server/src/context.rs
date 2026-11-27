@@ -39,7 +39,7 @@ use market_events::conditions::trade_effect;
 use market_events::{MarketEvent, Price, Trade, UnixNanos};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use stock_context::{
     Adoption, CloseBasis, CorrectedPrint, Coverage, DayHigh, Decision, Engine, Fidelity,
     InstrumentId, LastPrint, OutputTelemetry, PanelPolicy, PanelSnapshot, PillarId, Policy,
@@ -70,8 +70,11 @@ const SETUP_OUT_MAX: usize = 20_000;
 
 pub(crate) struct ContextBoard {
     engine: Engine,
-    /// Symbols whose previous close was offered to the engine, per trading date.
-    closes_offered: HashSet<(String, NaiveDate)>,
+    /// Symbols whose previous close was offered to the engine, per trading date. Keyed by
+    /// symbol so the check on every print looks the name up without copying it.
+    closes_offered: HashMap<String, Vec<NaiveDate>>,
+    /// The (symbol, date) pairs in `closes_offered`.
+    closes_offered_n: usize,
     /// The panel revision last published (`ross.update` only when it moves).
     published: Option<(u64, i64)>,
     /// The readiness summary last published, by the time it was taken. The panel and the
@@ -318,7 +321,8 @@ impl ContextBoard {
         };
         Some(ContextBoard {
             engine,
-            closes_offered: HashSet::new(),
+            closes_offered: HashMap::new(),
+            closes_offered_n: 0,
             published: None,
             published_readiness: None,
             evidence: None,
@@ -338,7 +342,7 @@ impl ContextBoard {
     pub(crate) fn cost(&self) -> serde_json::Value {
         serde_json::json!({
             "engine": self.engine.cost(),
-            "closes_offered": self.closes_offered.len(),
+            "closes_offered": self.closes_offered_n,
             "setup_out": self.setup_out.len(),
             "runners_watched": self.runners_watched.len(),
             "favorites": self.favorites.len(),
@@ -707,8 +711,11 @@ impl ContextBoard {
 
     pub(crate) fn apply_trade(&mut self, t: &Trade, counted: Counted, closes: &PrevCloses) {
         if let Some(s) = t.session {
-            let key = (t.symbol.clone(), s.date);
-            if !self.closes_offered.contains(&key) {
+            let offered = self
+                .closes_offered
+                .get(t.symbol.as_str())
+                .is_some_and(|d| d.contains(&s.date));
+            if !offered {
                 // Raw on purpose: this record says `CloseBasis::Raw` with no actions check, and the
                 // engine grades the share basis from its own corporate-action evidence
                 // (crate::evidence). The split-adjusted lookup is for the boards, not for this.
@@ -727,7 +734,11 @@ impl ContextBoard {
                         observed_at: 0,
                     });
                 }
-                self.closes_offered.insert(key);
+                self.closes_offered
+                    .entry(t.symbol.clone())
+                    .or_default()
+                    .push(s.date);
+                self.closes_offered_n += 1;
             }
         }
         let admit = t.receive_ts.unwrap_or(t.event_ts);
