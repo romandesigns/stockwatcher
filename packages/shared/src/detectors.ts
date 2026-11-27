@@ -82,6 +82,15 @@ export const GROUP_REPEATS_SWITCH = {
   description: "On by default. A stock rings once per kind of alert in each session part; its later ones only update its card (count and latest, still in the log) unless 15% above the last one that rang. The first alert is never delayed.",
 } as const;
 
+/**
+ * "Hold alerts on sudden spikes" (alerts.prefs `holdSpikes`, default on; crates/server/src/alerts/
+ * spike.rs, owner 2026-11-27 after POM and UFG): the words every client's Settings row uses.
+ */
+export const HOLD_SPIKES_SWITCH = {
+  name: "Hold alerts on sudden spikes",
+  description: "On by default. An alert priced far above where the stock traded a minute ago (+40%, or +25% outside regular hours or under a 1M float, or 2x the 5-min VWAP) is not sent to your phone; the desktop shows it as Spiking. A pullback that sets up again rings as usual.",
+} as const;
+
 /** The entry patch that switches one detector. */
 export function detectorPatch(id: string, on: boolean): Record<string, { on: boolean }> {
   return { [id]: { on } };

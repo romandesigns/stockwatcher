@@ -111,6 +111,12 @@ export interface RunnersNoticeMessage {
    */
   noQuote?: boolean;
   /**
+   * `true` when the server's anti-spike guard found this notice spiking (crates/server/src/alerts/
+   * spike.rs; owner, 2026-11-27), else absent: held from the phones by default, shown here with
+   * the "Spiking" chip (spikeWarning.ts `spikeWarningView`). The body's last line says it too.
+   */
+  spike?: boolean;
+  /**
    * The stock's notices today, this one included (crates/server/src/alerts/runners.rs
    * `desk_frame_counted`): its card's "n alerts today". Absent from older servers.
    */
@@ -307,6 +313,7 @@ export function parseRunnersNotice(v: unknown): RunnersNoticeMessage | null {
   else if (typeof m.spreadBp === "number" && Number.isFinite(m.spreadBp)) out.spreadBp = m.spreadBp;
   // Only an explicit true; the server sends null when there was a quote or the request failed.
   if (m.noQuote === true) out.noQuote = true;
+  if (m.spike === true) out.spike = true;
   if (typeof m.count === "number" && Number.isFinite(m.count) && m.count > 0) out.count = Math.floor(m.count);
   if (m.type === "runners.grouped") out.grouped = true;
   return out;

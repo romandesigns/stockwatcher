@@ -10,6 +10,7 @@ import { Flame, MarksLine, RowLine } from "./RowMarks.tsx";
 import { SpreadChip } from "./SpreadChip.tsx";
 import { ConfidenceChip } from "./ConfidenceChip.tsx";
 import { NoQuoteChip } from "./NoQuoteChip.tsx";
+import { SpikeChip } from "./SpikeChip.tsx";
 import { ZoneNote } from "./ZoneNote.tsx";
 import { AlertCountChip } from "./AlertCountChip.tsx";
 
@@ -262,6 +263,10 @@ const RocketRow = memo(function RocketRow({ row: r, marks, trigger, onPick }: { 
               </span>
             </Tip>
             {r.outcome && <span className={cn("shrink-0 font-sans text-[11px] font-semibold", TONE[r.outcome.tone])}>{r.outcome.label}</span>}
+            {/* The anti-spike guard (owner, 2026-11-27): the row's latest alert fired far above
+                where the stock traded a minute earlier and was held from the phone. First of the
+                chips: it is the one that changes what to do (wait for a pullback). */}
+            <SpikeChip warning={r.spike} />
             {/* What the alert cost to trade when it fired (owner, 2026-11-19): last on the line,
                 so a chip arriving a moment after the row moves nothing before it. */}
             <SpreadChip spread={r.spread} />

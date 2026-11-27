@@ -34,5 +34,6 @@ export * from "./wireTime.ts";
 export * from "./spread.ts";
 export * from "./confidence.ts";
 export * from "./quoteWarning.ts";
+export * from "./spikeWarning.ts";
 export * from "./noticeCounts.ts";
 export * from "./practice.ts";

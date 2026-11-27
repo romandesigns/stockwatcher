@@ -148,6 +148,7 @@ export type IconName =
   | "sortAlpha"
   | "insights"
   | "quoteOff"
+  | "spike"
   | "phone";
 
 export const ICONS: Readonly<Record<IconName, IconDef>> = {
@@ -283,6 +284,9 @@ export const ICONS: Readonly<Record<IconName, IconDef>> = {
   // No live quote (an alert that fired with no bid/ask, packages/shared quoteWarning.ts): the
   // book's bid and ask bars soft, the slash through them crisp.
   quoteOff: icon([S("M3 8.5h4V13H3zM9 3.5h4V13H9z", { paint: "fill" }), P("M2.5 2.5l11 11")]),
+  // Spiking (an alert far above where the stock traded moments ago, packages/shared
+  // spikeWarning.ts): the spike's body soft, the price line up and straight back down crisp.
+  spike: icon([S("M4.5 12.5 7.5 2.5l3 10z", { paint: "fill" }), P("M1.5 12.5h3l3-10 3 10h4")]),
   // A phone, for "sent to the phone" in the notification log: its glass soft, frame and speaker crisp.
   phone: icon([S("M5 2h6v12H5z", { paint: "fill" }), P("M5.5 1.5h5a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1zM7 12.5h2")]),
   // "New": the cross crisp on a soft disc (the alerts header's add button).

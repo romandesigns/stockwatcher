@@ -37,6 +37,7 @@ import { rossLinePaths, type RossLineView } from "./ross.ts";
 import { spreadView, type SpreadView } from "./spread.ts";
 import { confidenceView, type ConfidenceView } from "./confidence.ts";
 import { quoteWarningView, type QuoteWarningView } from "./quoteWarning.ts";
+import { spikeWarningView, type SpikeWarningView } from "./spikeWarning.ts";
 import type { ZoneNoteView, ZonesWire } from "./zones.ts";
 
 /** `pending` until known; `rocketed` = the bake-off's hit; `late` = started 10–30 min after;
@@ -242,6 +243,12 @@ export interface RocketRowWire {
    * restored after a restart). Shown as confidence.ts's chip.
    */
   confidence?: "high" | null;
+  /**
+   * `true` while the row's latest notice was spiking (crates/server/src/alerts/spike.rs: far above
+   * where the stock traded moments ago; held from the phones by default), else null or absent.
+   * Shown as spikeWarning.ts's "Spiking" chip.
+   */
+  spike?: boolean | null;
 }
 
 export interface RocketStrategyWire {
@@ -626,6 +633,8 @@ export interface RocketRowView {
   noQuote: QuoteWarningView | null;
   /** b-good-1's "High confidence" chip (confidence.ts), or null. */
   confidence: ConfidenceView | null;
+  /** The anti-spike guard's "Spiking" warning chip (spikeWarning.ts), or null. */
+  spike: SpikeWarningView | null;
   aria: string;
 }
 
@@ -852,9 +861,10 @@ export function rocketRowView(r: RocketRowWire, nowMs: number, strategyId?: stri
     spread: spreadView(r.spread_bp),
     noQuote: quoteWarningView(r.no_quote),
     confidence: confidenceView(r.confidence),
+    spike: spikeWarningView(r.spike),
     aria: "",
   };
-  const alsoAria = (view.also.length ? `. Then ${view.also.map((a) => `${a.label} ${a.age === "now" ? "just now" : `${a.age} ago`}`).join(", ")}` : "") + (view.setup ? `. ${view.setup.label}` : "") + (breakoutTracking ? `. ${breakoutTracking}` : "") + (r.crossing ? `. ${r.crossing}` : "") + (view.spread ? `. ${view.spread.aria}` : "") + (view.noQuote ? `. ${view.noQuote.aria}` : "") + (view.confidence ? `. ${view.confidence.aria}` : "");
+  const alsoAria = (view.also.length ? `. Then ${view.also.map((a) => `${a.label} ${a.age === "now" ? "just now" : `${a.age} ago`}`).join(", ")}` : "") + (view.setup ? `. ${view.setup.label}` : "") + (breakoutTracking ? `. ${breakoutTracking}` : "") + (r.crossing ? `. ${r.crossing}` : "") + (view.spread ? `. ${view.spread.aria}` : "") + (view.noQuote ? `. ${view.noQuote.aria}` : "") + (view.confidence ? `. ${view.confidence.aria}` : "") + (view.spike ? `. ${view.spike.label}` : "");
   if (view.burst) {
     const bv = view.burst;
     view.aria = `${r.s} ${money(last)}${gain ? ` ${gain} on the day` : ""}. ${bv.headline} alerted ${age === "now" ? "just now" : `${age} ago`}, ${bv.since}, ${bv.move}, ${look.label}${note ? ` ${note}` : ""}${reasons.length ? `: ${reasons.join(", ")}` : ""}${outcome ? `. Outcome ${outcome.label}` : ""}${alsoAria}`;
