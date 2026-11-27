@@ -43,6 +43,12 @@ pub trait LiveFeed: Send {
     fn drop_counter(&self) -> Option<DropCounter> {
         None
     }
+    /// A copy of every trading status (halt, resumption) the moment it is read, ahead of the
+    /// ordered stream (`alpaca_stream::client`, "Status lane"). Taken once, before
+    /// [`LiveFeed::connect`]; the ordered stream still carries each status in its place.
+    fn status_lane(&mut self) -> Option<mpsc::Receiver<MarketEvent>> {
+        None
+    }
     fn connect(self: Box<Self>) -> Result<mpsc::Receiver<MarketEvent>, ProviderError>;
 }
 
@@ -215,6 +221,7 @@ impl MarketDataProvider for LiveProvider {
         };
         let recorder = self.opts.record.as_ref().map(Recorder::start);
         let mut link = feed.link();
+        let statuses = feed.status_lane();
         if let Some(r) = &recorder {
             r.note_subscription(if info.symbols.is_empty() {
                 Subscription::All
@@ -307,6 +314,7 @@ impl MarketDataProvider for LiveProvider {
             clock,
             control: None,
             recorder,
+            statuses,
         })
     }
 }

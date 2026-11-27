@@ -77,6 +77,7 @@ impl MarketDataProvider for ReplayProvider {
             clock: handle.watch(),
             control: Some(handle),
             recorder: None,
+            statuses: None,
         })
     }
 }

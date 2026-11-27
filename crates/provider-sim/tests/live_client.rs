@@ -837,3 +837,86 @@ async fn a_full_reader_queue_drops_frames_and_keeps_reading() {
     assert_eq!(got + stats.snapshot().dropped, n + 1);
     assert_eq!(stats.snapshot().connects, 1);
 }
+
+/// The status lane (`alpaca_stream::client`, "Status lane"; 2026-11-27: DCX's halt waited 35 s
+/// behind the open's prints). A halt sent behind a flood while the consumer is stalled: the lane
+/// has it at once, the ordered stream only once the consumer has taken every print before it,
+/// and both copies are the same status.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_halt_behind_a_flood_reaches_the_status_lane_at_once() {
+    const STALL: Duration = Duration::from_secs(2);
+    let (_tmp, sim, _clock) = small_sim();
+    let upstream = serve(&sim).await;
+    let mut c = AlpacaStreamConfig::new(
+        format!("ws://{upstream}"),
+        StreamFeed::Sip,
+        LiveSymbols::All,
+        sim_creds(),
+    );
+    c.backoff = fast_backoff();
+    c.channel = 16;
+    // Nothing shed: the ordered copy must come, late.
+    c.lag_grace = Duration::from_secs(60);
+    let mut feed = AlpacaStream::new(c);
+    let mut link = market_providers::LiveFeed::link(&mut feed).unwrap();
+    let mut lane = market_providers::LiveFeed::status_lane(&mut feed).expect("a lane");
+    let mut rx = market_providers::LiveFeed::connect(Box::new(feed)).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if link
+                .borrow_and_update()
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("subscribed"))
+            {
+                return;
+            }
+            link.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("subscribed");
+    let n = 50_000;
+    flood(&sim, n).await.unwrap();
+    let halt = MarketEvent::Status(Status {
+        symbol: Some("SMPL".into()),
+        event_ts: at(15, 59, 1),
+        receive_ts: None,
+        source: Source::Fixture,
+        kind: StatusKind::Halt,
+        code: "H".into(),
+        reason: "LUDP".into(),
+        tape: Tape::C,
+    });
+    sim.ingest(&FeedItem::Event(halt));
+    let sent = std::time::Instant::now();
+    // The consumer is stuck; the lane is not.
+    let first = tokio::time::timeout(Duration::from_secs(5), lane.recv())
+        .await
+        .expect("the lane has the halt")
+        .unwrap();
+    let lane_ms = sent.elapsed().as_secs_f64() * 1e3;
+    let MarketEvent::Status(s) = &first else {
+        panic!("only statuses on the lane: {first:?}")
+    };
+    assert_eq!(s.kind, StatusKind::Halt);
+    assert!(s.receive_ts.is_some(), "stamped like the ordered copy");
+    tokio::time::sleep(STALL.saturating_sub(sent.elapsed())).await;
+    let mut prints = 0u64;
+    let ordered = loop {
+        match tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
+            Ok(Some(MarketEvent::Status(s))) => break s,
+            Ok(Some(_)) => prints += 1,
+            other => panic!("the ordered halt never came: {other:?}"),
+        }
+    };
+    let ordered_ms = sent.elapsed().as_secs_f64() * 1e3;
+    println!(
+        "halt behind {prints} prints, consumer stalled {} ms: status lane {lane_ms:.1} ms, ordered stream {ordered_ms:.1} ms",
+        STALL.as_millis()
+    );
+    assert_eq!(prints, n, "the ordered copy is behind every print");
+    assert_eq!(MarketEvent::Status(ordered), first, "the same status twice");
+    assert!(lane_ms < 250.0, "lane {lane_ms:.1} ms");
+    assert!(lane.try_recv().is_err(), "statuses only, once each");
+}

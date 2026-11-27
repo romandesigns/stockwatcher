@@ -57,6 +57,22 @@
 //! the link. The depth is in [`StreamStats`] and in a once-a-minute log line whenever the queue
 //! held more than a trickle.
 //!
+//! # Status lane (halts first)
+//!
+//! A trading-status frame (`{"T":"s",...}`: a halt or a resumption) is also parsed **on the
+//! reader**, the moment it is read, and its statuses are copied onto the status lane
+//! ([`LiveFeed::status_lane`], taken once before connecting) besides going through the queue as
+//! usual. Everything behind the reader (the queue, the parser, the two event channels, the
+//! market's ingest) is ordered and can be tens of seconds behind at the open: on 2026-11-27
+//! DCX's 09:41:37 halt reached the alerts task at 09:42:12, behind ~20 s of the open's prints,
+//! and every Runners decision of that stretch was as late. A halt is news only while it is new,
+//! so the lane skips that backlog. It is a copy, never a replacement: the ordered copy still
+//! reaches the market (board, charts, the recorder) in its place, and the consumer of the lane
+//! (the server's halt notices) must treat the second sighting as a duplicate. Statuses are a
+//! few hundred frames a day, so parsing them twice costs nothing; data frames are only searched
+//! for the type tag. The lane is bounded and never waited on: a full lane drops the copy (the
+//! ordered one still comes).
+//!
 //! # Backpressure (the consumer lags)
 //!
 //! Events go into a bounded channel ([`AlpacaStreamConfig::channel`], `LiveOptions.channel` in
@@ -311,11 +327,17 @@ fn bump(a: &AtomicU64) -> u64 {
     a.fetch_add(1, Ordering::Relaxed) + 1
 }
 
+/// Room on the status lane (module docs, "Status lane"): far more than the statuses of any
+/// second, so only a consumer that stopped reading it loses copies.
+pub const STATUS_LANE: usize = 4096;
+
 /// The Alpaca stream as a [`LiveFeed`].
 pub struct AlpacaStream {
     cfg: AlpacaStreamConfig,
     link: Arc<watch::Sender<Link>>,
     stats: Arc<StreamStats>,
+    /// The status lane's sending end, once [`LiveFeed::status_lane`] was taken.
+    lane: Option<mpsc::Sender<MarketEvent>>,
 }
 
 impl AlpacaStream {
@@ -331,6 +353,7 @@ impl AlpacaStream {
             cfg,
             link,
             stats: Arc::default(),
+            lane: None,
         }
     }
 
@@ -368,13 +391,24 @@ impl LiveFeed for AlpacaStream {
         }))
     }
 
+    fn status_lane(&mut self) -> Option<mpsc::Receiver<MarketEvent>> {
+        let (tx, rx) = mpsc::channel(STATUS_LANE);
+        self.lane = Some(tx);
+        Some(rx)
+    }
+
     fn connect(self: Box<Self>) -> Result<mpsc::Receiver<MarketEvent>, ProviderError> {
         let rt = tokio::runtime::Handle::try_current()
             .map_err(|_| ProviderError::Failed("the live stream needs a tokio runtime".into()))?;
         let connector = tls_connector().map_err(ProviderError::Failed)?;
         let (tx, rx) = mpsc::channel(self.cfg.channel.max(16));
         let (frames_tx, frames_rx) = mpsc::channel(self.cfg.reader_queue.max(16));
-        let AlpacaStream { cfg, link, stats } = *self;
+        let AlpacaStream {
+            cfg,
+            link,
+            stats,
+            lane,
+        } = *self;
         let cfg = Arc::new(cfg);
         // The reader first: if its thread cannot start there is nothing for the parser to do.
         let reader = {
@@ -392,7 +426,7 @@ impl LiveFeed for AlpacaStream {
                             return;
                         }
                     };
-                    rt.block_on(run(cfg, connector, frames_tx, link, stats));
+                    rt.block_on(run(cfg, connector, frames_tx, link, stats, lane));
                 })
         };
         if let Err(e) = reader {
@@ -422,6 +456,33 @@ struct Frame {
 /// a data frame is never parsed twice.
 fn names_control(text: &str) -> bool {
     text.contains("\"success\"") || text.contains("\"subscription\"") || text.contains("\"error\"")
+}
+
+/// Whether a frame may carry a trading status (module docs, "Status lane"). Alpaca writes compact
+/// JSON; the spaced spelling is accepted too so a formatting change cannot silently close the lane.
+fn names_status(text: &str) -> bool {
+    text.contains("\"T\":\"s\"") || text.contains("\"T\": \"s\"")
+}
+
+/// Copies a frame's statuses onto the status lane, stamped with the frame's read time as the
+/// parser would stamp them. Never waits: a full or closed lane drops the copy.
+fn copy_statuses(
+    lane: &mpsc::Sender<MarketEvent>,
+    items: &[Inbound],
+    mode: ReceiveTime,
+    at: UnixNanos,
+) {
+    for item in items {
+        if let Inbound::Event(e @ MarketEvent::Status(_)) = item {
+            let mut e = e.clone();
+            stamp(&mut e, mode, at);
+            if lane.try_send(e).is_err() {
+                tracing::debug!(
+                    "alpaca stream: status lane full or closed; the ordered copy still comes"
+                );
+            }
+        }
+    }
 }
 
 /// The parser: frames from the reader's queue to events for the consumer, on the caller's
@@ -641,6 +702,7 @@ async fn run(
     tx: mpsc::Sender<Frame>,
     link: Arc<watch::Sender<Link>>,
     stats: Arc<StreamStats>,
+    lane: Option<mpsc::Sender<MarketEvent>>,
 ) {
     let cfg = &*cfg;
     let link = &*link;
@@ -654,30 +716,40 @@ async fn run(
             detail: Some(format!("connecting to {url}")),
         });
         let began = Instant::now();
-        let (reason, subscribed, wait_max) =
-            match session(cfg, feed, &url, &connector, &tx, link, &stats).await {
-                SessionEnd::ConsumerGone => {
-                    tracing::info!(
-                        feed = feed.as_str(),
-                        "alpaca stream stopped (consumer gone)"
-                    );
-                    return;
-                }
-                SessionEnd::Switch { from, to } => {
-                    tracing::info!(
-                        from = from.as_str(),
-                        to = to.as_str(),
-                        "alpaca stream: session changed, switching feed"
-                    );
-                    delay = cfg.backoff.initial;
-                    continue;
-                }
-                SessionEnd::Ended {
-                    reason,
-                    subscribed,
-                    wait_max,
-                } => (reason, subscribed, wait_max),
-            };
+        let (reason, subscribed, wait_max) = match session(
+            cfg,
+            feed,
+            &url,
+            &connector,
+            &tx,
+            link,
+            &stats,
+            lane.as_ref(),
+        )
+        .await
+        {
+            SessionEnd::ConsumerGone => {
+                tracing::info!(
+                    feed = feed.as_str(),
+                    "alpaca stream stopped (consumer gone)"
+                );
+                return;
+            }
+            SessionEnd::Switch { from, to } => {
+                tracing::info!(
+                    from = from.as_str(),
+                    to = to.as_str(),
+                    "alpaca stream: session changed, switching feed"
+                );
+                delay = cfg.backoff.initial;
+                continue;
+            }
+            SessionEnd::Ended {
+                reason,
+                subscribed,
+                wait_max,
+            } => (reason, subscribed, wait_max),
+        };
         if subscribed && began.elapsed() >= cfg.backoff.stable_after {
             delay = cfg.backoff.initial;
         }
@@ -863,6 +935,7 @@ fn stamp(e: &mut MarketEvent, mode: ReceiveTime, now: UnixNanos) {
 const QUEUE_LOG_EVERY: Duration = Duration::from_secs(60);
 const QUEUE_LOG_BYTES: u64 = 1 << 20;
 
+#[allow(clippy::too_many_arguments)]
 async fn session(
     cfg: &AlpacaStreamConfig,
     feed: StreamFeed,
@@ -871,6 +944,7 @@ async fn session(
     tx: &mpsc::Sender<Frame>,
     link: &watch::Sender<Link>,
     stats: &StreamStats,
+    lane: Option<&mpsc::Sender<MarketEvent>>,
 ) -> SessionEnd {
     let mut subscribed = false;
     let end = |reason: String, subscribed: bool, wait_max: bool| SessionEnd::Ended {
@@ -1010,6 +1084,18 @@ async fn session(
         } else {
             Vec::new()
         };
+        // Halts skip the queue (module docs, "Status lane"): parsed here only when the frame
+        // names a status, and only the statuses are copied.
+        if let Some(lane) = lane
+            && phase == Phase::Streaming
+            && names_status(text.as_str())
+        {
+            if control {
+                copy_statuses(lane, &items, cfg.receive_time, now);
+            } else if let Ok(parsed) = parse_frame(text.as_str(), source) {
+                copy_statuses(lane, &parsed, cfg.receive_time, now);
+            }
+        }
         let frame = Frame {
             text,
             at: now,

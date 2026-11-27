@@ -100,6 +100,9 @@ pub struct ProviderSession {
     pub control: Option<ReplayHandle>,
     /// `Some` only in live mode with recording on: where the events go, for barriers.
     pub recorder: Option<Recorder>,
+    /// `Some` only from a live feed that has one: each trading status copied ahead of `items`
+    /// (`alpaca_stream::client`, "Status lane"). `items` still carries it in order.
+    pub statuses: Option<mpsc::Receiver<market_events::MarketEvent>>,
 }
 
 /// A market-data provider: starts and hands over its session. Object-safe so the server can pick
