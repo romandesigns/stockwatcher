@@ -76,6 +76,21 @@ const MoversPanelView = memo(MoversPanelViewRaw);
 const RocketPanelView = memo(RocketPanelViewRaw);
 const RossPanelView = memo(RossPanelViewRaw);
 
+// The panel views, memoized. Their props are store snapshots (useSyncExternalStore: the same
+// object until the channel changes) and the page's stable callbacks, so a re-render of the page
+// around them (the Practice page renders on every chart clock, tape print and candle frame, and
+// passes the chart in as `children`) no longer re-renders every panel and its rows; a panel still
+// renders when its own channel changes.
+const FavoritesPanelM = memo(FavoritesPanelView);
+const DetectionPanelM = memo(DetectionPanelView);
+const MoversPanelM = memo(MoversPanelView);
+const RossPanelM = memo(RossPanelView);
+const PendingPanelM = memo(PendingPanelView);
+const WatchPanelM = memo(WatchPanelView);
+const HodPanelM = memo(HodPanelView);
+const RocketPanelM = memo(RocketPanelView);
+const HaltWatcherM = memo(HaltWatcherView);
+
 /** How long the layout waits for every channel's first word before deciding anyway. */
 export const SETTLE_MS = 1500;
 /** How long a panel or group takes to open or close (the transitions below). */
@@ -274,27 +289,27 @@ export function DashboardPanels({
 
   const content = (p: DashboardPanel): ReactNode =>
     p === "favorites" ? (
-      <FavoritesPanelView
+      <FavoritesPanelM
         list={favoriteList}
         state={favoritesState}
         onPick={onPick}
         runners={runners}
       />
     ) : p === "signals" ? (
-      <DetectionPanelView
+      <DetectionPanelM
         state={detected}
         onPick={onEpisodePick}
         onClear={onEpisodeClear}
       />
     ) : p === "gainers" ? (
-      <MoversPanelView
+      <MoversPanelM
         kind="gainers"
         state={moversState}
         runners={runners}
         onPick={onPick}
       />
     ) : p === "ross" ? (
-      <RossPanelView
+      <RossPanelM
         state={rossState}
         detection={detection}
         onPick={onPick}
@@ -302,21 +317,21 @@ export function DashboardPanels({
         runners={runners}
       />
     ) : p === "pending" ? (
-      <PendingPanelView state={pendingState} onPick={onPick} />
+      <PendingPanelM state={pendingState} onPick={onPick} />
     ) : p === "watch" ? (
-      <WatchPanelView state={prewatchState} onPick={onPick} />
+      <WatchPanelM state={prewatchState} onPick={onPick} />
     ) : p === "hod" ? (
-      <HodPanelView state={hodState} onPick={onPick} />
+      <HodPanelM state={hodState} onPick={onPick} />
     ) : p === "rocket" ? (
-      <RocketPanelView state={rocketState} onPick={onPick} />
+      <RocketPanelM state={rocketState} onPick={onPick} />
     ) : p === "halt" ? (
-      <HaltWatcherView
+      <HaltWatcherM
         board={pressureBoard}
         status={pressureStatus}
         onPick={onPick}
       />
     ) : (
-      <MoversPanelView
+      <MoversPanelM
         kind="hot"
         state={moversState}
         runners={runners}
