@@ -350,7 +350,10 @@ function MoverList({
               row={r}
               list={list}
               runner={byRunner.get(r.symbol)}
-              nowMs={nowMs}
+              // Only a row joined to a Runners row has marks that age (its flame and path,
+              // moverRowMarks); the others read the same at any clock, so a clock frame need not
+              // re-render them (memo).
+              nowMs={byRunner.has(r.symbol) ? nowMs : 0}
               onPick={onPick}
             />
             {/* Beside the row, not in it (a button cannot hold a button). */}
