@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Icon } from "@stockwatcher/chart-web";
 import { cn, Tip, TOUCH_HIT } from "@stockwatcher/chart-web/ui";
 import { getAppStore } from "../state/store.ts";
@@ -8,8 +9,12 @@ import { useFavoriteList } from "./useFavoriteList.ts";
  * synced `favorites` setting, so the star turns on every device at once. On, it spends the accent
  * (an active state, and a small one); off, it is a quiet outline. Never inside another button:
  * hosts put it beside a row, not in it.
+ *
+ * Memoized (contest C4, 2026-11-27): its props are a symbol and two flags, and it reads the
+ * favorites list itself, so a panel row re-rendering with a price tick need not re-render its
+ * star and the star's tooltip (the Practice page re-rendered ~600 stars a second).
  */
-export function StarButton({ symbol, className, quiet = false }: { symbol: string; className?: string; quiet?: boolean }) {
+export const StarButton = memo(function StarButton({ symbol, className, quiet = false }: { symbol: string; className?: string; quiet?: boolean }) {
   const on = useFavoriteList().includes(symbol);
   const label = on ? `Remove ${symbol} from favorites` : `Add ${symbol} to favorites`;
   return (
@@ -36,4 +41,4 @@ export function StarButton({ symbol, className, quiet = false }: { symbol: strin
       </button>
     </Tip>
   );
-}
+});

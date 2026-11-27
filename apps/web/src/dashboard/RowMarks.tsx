@@ -1,6 +1,6 @@
 import { Icon } from "@stockwatcher/chart-web";
 import { cn, Tip } from "@stockwatcher/chart-web/ui";
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { rossLinePaths, rowLineOverlay, type FlameMark, type PathKind, type RossLineView, type RossTone, type RowMarks, type StageMark, type TailMark } from "@stockwatcher/shared";
 
 // The lighter rows' marks on the web (owner, 2026-10-26, approved design canvas "StockWatcher
@@ -134,7 +134,7 @@ const TAIL_TONE: Record<TailMark["tone"], string> = { good: "text-good", critica
  * setup's trigger as a dotted level, and the last minute as a thick tail coloured by its direction.
  * `stretch` fills its box's width (the Favorites column) with strokes that keep their weight.
  */
-export function RowLine({ line, tail, trigger, w = 104, h = 28, tone, className, stretch = false, label }: { line: RossLineView | null; tail: TailMark | null; trigger?: number | null; w?: number; h?: number; tone: string; className?: string; stretch?: boolean; label?: string }) {
+export const RowLine = memo(function RowLine({ line, tail, trigger, w = 104, h = 28, tone, className, stretch = false, label }: { line: RossLineView | null; tail: TailMark | null; trigger?: number | null; w?: number; h?: number; tone: string; className?: string; stretch?: boolean; label?: string }) {
   if (!line) return <span className={cn("block", className)} style={{ height: h }} aria-hidden />;
   const p = rossLinePaths(line, w, h);
   const o = rowLineOverlay(line, w, h, trigger);
@@ -151,4 +151,4 @@ export function RowLine({ line, tail, trigger, w = 104, h = 28, tone, className,
     </svg>
   );
   return tip ? <Tip label={tip}>{svg}</Tip> : svg;
-}
+});
