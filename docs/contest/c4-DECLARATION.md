@@ -60,4 +60,12 @@ Each change is scored with the referee. None of them may change what the pages l
 
 ## Amendments
 
-None yet. Any amendment is dated and added here before the amended item is scored.
+Each amendment is dated and added here before the amended item is scored.
+
+### A1 (2026-11-27, ~09:40 ET, before any score of it)
+
+The first referee client pass of d796a136 (2026-11-27) is reported as is in CLAIM.md. Its paused frame did not seek (seeked=false, the PC was out of memory), and the phone viewport got busier: the page no longer lags, so it now takes every tape and candle frame, and each one re-renders the Practice page (PracticeApp), which re-renders every dashboard panel. A local render-origin count confirms it: PracticeApp and DashboardPanels are the only update roots on Practice.
+
+- **CL4b. Panel views memoized.** DashboardPanels draws each panel view (Favorites, Signals, Top Gainers, Ross, News pending, Watch, HOD, Runners, Halt watcher, Hot stocks) through React.memo. Their props are store snapshots and stable callbacks, so a Practice re-render for the chart clock, a tape print or a candle no longer re-renders the panels; a panel still re-renders when its own channel changes. Output and DOM are unchanged.
+- No other change is added. No detector, alert or threshold change.
+
