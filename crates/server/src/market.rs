@@ -972,6 +972,9 @@ pub(crate) struct Inner {
     /// Live: the price alerts' input channel (`crate::alerts`), set once at start. Offered every
     /// eligible print, halt, resume and LULD change with `try_send`, never awaited.
     alerts: std::sync::OnceLock<Arc<crate::alerts::AlertSink>>,
+    /// The alerts task's status lane (B1, [`Market::offer_status_first`]). Beside the sink, not
+    /// in it: `AlertSink`'s field list is the contest referee's frozen hook contract.
+    status_first: std::sync::OnceLock<tokio::sync::mpsc::Sender<crate::alerts::eval::Input>>,
 }
 
 /// What the market reads from the archive besides the replayed day itself: the root's optional
@@ -1235,6 +1238,7 @@ impl Market {
             history: std::sync::OnceLock::new(),
             evidence: std::sync::OnceLock::new(),
             alerts: std::sync::OnceLock::new(),
+            status_first: std::sync::OnceLock::new(),
         }));
         let board = market.new_context_board();
         let rocket = market.new_rocket_board();
@@ -2573,6 +2577,23 @@ impl Market {
     /// alerts watch the live market only. A second call is ignored.
     pub fn attach_alerts(&self, sink: Arc<crate::alerts::AlertSink>) {
         let _ = self.0.alerts.set(sink);
+    }
+
+    /// The alerts task's end of the status lane (set once, beside [`Market::attach_alerts`]).
+    pub fn attach_status_lane(&self, tx: tokio::sync::mpsc::Sender<crate::alerts::eval::Input>) {
+        let _ = self.0.status_first.set(tx);
+    }
+
+    /// A halt or resumption from the status lane ([`status_lane`]), ahead of the ordered inputs:
+    /// the alerts task reads these first and feeds them to the halt notices only (the price
+    /// alerts take the ordered copy, so a halt rule cannot fire twice). Never blocks; a full or
+    /// missing lane drops the copy and the ordered one still comes.
+    pub fn offer_status_first(&self, input: crate::alerts::eval::Input) {
+        if let Some(tx) = self.0.status_first.get()
+            && tx.try_send(input).is_err()
+        {
+            tracing::debug!("alerts: status lane full; the ordered copy still comes");
+        }
     }
 
     pub fn alert_sink(&self) -> Option<&Arc<crate::alerts::AlertSink>> {
@@ -6639,9 +6660,8 @@ async fn status_lane(mut rx: mpsc::Receiver<MarketEvent>, market: Market) {
     while let Some(e) = rx.recv().await {
         if let MarketEvent::Status(s) = &e
             && let Some(i) = status_input(s)
-            && let Some(sink) = market.0.alerts.get()
         {
-            sink.offer_status_first(i);
+            market.offer_status_first(i);
         }
     }
 }

@@ -32,7 +32,7 @@
 //! # Order
 //!
 //! The task's loop is a `biased` select: a halt or resumption from the status lane first
-//! ([`AlertSink::offer_status_first`], copied straight from the stream reader, ahead of the
+//! (`crate::market::Market::offer_status_first`, copied straight from the stream reader, ahead of the
 //! market's ordered backlog), then the Runners notices, then the clock tick, settings, phones and
 //! push results, and the market's prints (a batch of up to 512) last. Every branch but the prints
 //! is a handful of items a second, so none can starve them; the prints, which at the open never
@@ -110,7 +110,7 @@ pub use detectors::NS as DETECTORS_NS;
 pub const INPUT_CAPACITY: usize = 8192;
 /// Runners notices waiting for the task (a handful a day; a full queue drops and counts).
 pub const RUNNERS_CAPACITY: usize = 64;
-/// The status lane's halts and resumptions ([`AlertSink::offer_status_first`]).
+/// The status lane's halts and resumptions (`crate::market::Market::offer_status_first`).
 pub const FIRST_CAPACITY: usize = 1024;
 /// Expiry, re-arming by the clock and the dropped-input report.
 /// Expiry, snooze and cooling flips are decided on this tick (crate::alerts::eval `tick`) and
@@ -121,9 +121,10 @@ const TICK: Duration = Duration::from_secs(1);
 pub struct AlertSink {
     tx: mpsc::Sender<Input>,
     dropped: AtomicU64,
-    /// Halts and resumptions from the status lane ([`AlertSink::offer_status_first`]): read by
-    /// the task before anything else, for the halt notices only.
-    first: mpsc::Sender<Input>,
+    // The status lane's sender (B1) is deliberately NOT a field here: the contest referee's
+    // frozen hook builds an `AlertSink` by struct literal with exactly these fields, so an extra
+    // one stops the server building under it. The market holds it instead
+    // (`crate::market::Market::attach_status_lane`).
     /// The Runners board's new flags and breakouts ([`runners`]).
     runners: mpsc::Sender<crate::rocket::Notice>,
     runners_dropped: AtomicU64,
@@ -167,16 +168,6 @@ impl AlertSink {
         self.dropped.load(Ordering::Relaxed)
     }
 
-    /// A halt or resumption from the status lane (`crate::market::status_lane`), ahead of the
-    /// ordered inputs: the task reads these first and feeds them to the halt notices only (the
-    /// price alerts take the ordered copy, so a halt rule cannot fire twice). Never blocks; a
-    /// full channel drops the copy and the ordered one still comes.
-    pub fn offer_status_first(&self, input: Input) {
-        if self.first.try_send(input).is_err() {
-            tracing::debug!("alerts: status lane full; the ordered copy still comes");
-        }
-    }
-
     /// A Runners notice for the phone push. Never blocks: a full or closed channel drops it
     /// (counted, logged) and the board carries on.
     pub fn offer_runner(&self, notice: crate::rocket::Notice) {
@@ -205,7 +196,6 @@ impl AlertSink {
         let sink = Arc::new(AlertSink {
             tx,
             dropped: AtomicU64::new(0),
-            first: mpsc::channel(1).0,
             runners: rtx,
             runners_dropped: AtomicU64::new(0),
             pressure_watch: Mutex::new(Arc::from(Vec::new())),
@@ -719,7 +709,6 @@ impl Alerts {
         let sink = Arc::new(AlertSink {
             tx: in_tx,
             dropped: AtomicU64::new(0),
-            first: first_tx,
             runners: run_tx,
             runners_dropped: AtomicU64::new(0),
             pressure_watch: Mutex::new(Arc::from(Vec::new())),
@@ -727,6 +716,7 @@ impl Alerts {
             tags_dropped: AtomicU64::new(0),
         });
         live.attach_alerts(sink.clone());
+        live.attach_status_lane(first_tx);
         let (cmd_tx, cmd_rx) = mpsc::channel(32);
         let alerts = Alerts(Arc::new(Shared {
             frames: broadcast::channel(256).0,
@@ -2121,7 +2111,7 @@ mod tests {
         for i in 0..48 {
             sink.offer_runner(notice(NoticeKind::New, &format!("N{i:02}"), now_ms()));
         }
-        sink.offer_status_first(status(true, now));
+        live.offer_status_first(status(true, now));
         assert_eq!(sink.dropped(), 0);
         assert_eq!(sink.runners_dropped(), 0);
         let mut got = Vec::new();
@@ -2158,7 +2148,7 @@ mod tests {
         assert!(jobs.try_recv().is_err(), "one Halted only");
         // The resume (first sighting from the lane) waits for its print, which says "from $0.81":
         // the ordered halt brought the price at the halt.
-        sink.offer_status_first(status(false, now + 300_000));
+        live.offer_status_first(status(false, now + 300_000));
         sink.offer(Input::Trade {
             symbol: "DCX".into(),
             price: 0.90,
