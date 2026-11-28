@@ -56,7 +56,7 @@ describe("alert model", () => {
       sound: { on: true, volume: 0.6 },
       hideRepeats: false,
       groupRepeats: true,
-      holdSpikes: true,
+      warnSpikes: true,
     });
     expect(parseAlertPrefs({ sound: { on: false, volume: 3 } }).sound).toEqual({ on: false, volume: 1 });
     // "Hide repeat alerts": off by default, on only from an explicit true (the server's rule).
@@ -67,11 +67,11 @@ describe("alert model", () => {
     expect(DEFAULT_ALERT_PREFS.groupRepeats).toBe(true);
     expect(parseAlertPrefs({ groupRepeats: false }).groupRepeats).toBe(false);
     expect(parseAlertPrefs({ groupRepeats: "no" }).groupRepeats).toBe(true);
-    // "Hold alerts on sudden spikes": on by default, off only from an explicit false (spike.rs).
-    expect(DEFAULT_ALERT_PREFS.holdSpikes).toBe(true);
-    expect(parseAlertPrefs({ holdSpikes: false }).holdSpikes).toBe(false);
-    expect(parseAlertPrefs({ holdSpikes: "no" }).holdSpikes).toBe(true);
-    expect(parseAlertPrefs({}).holdSpikes).toBe(true);
+    // "Warn on sudden spikes": on by default, off only from an explicit false (spike.rs).
+    expect(DEFAULT_ALERT_PREFS.warnSpikes).toBe(true);
+    expect(parseAlertPrefs({ warnSpikes: false }).warnSpikes).toBe(false);
+    expect(parseAlertPrefs({ warnSpikes: "no" }).warnSpikes).toBe(true);
+    expect(parseAlertPrefs({}).warnSpikes).toBe(true);
   });
 
   test("drawing alerts: parse, defaults, text, orphaned, sounds", () => {

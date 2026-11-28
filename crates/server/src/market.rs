@@ -778,6 +778,12 @@ pub struct ProviderStatus {
 }
 
 pub(crate) struct Inner {
+    /// Tests only: what [`Market::spike_facts`] returns for a symbol instead of reading the
+    /// engine. The engine keeps no print outside a session, and the alerts task judges a notice's
+    /// age by the wall clock, so an end-to-end test that printed at "now" passed only on weekdays
+    /// 04:00-20:00 ET (B3's first test failed on Saturday 2026-11-28).
+    #[cfg(test)]
+    spike_facts_for_tests: Mutex<HashMap<String, crate::alerts::spike::Facts>>,
     mode: ClockMode,
     /// What is being replayed. Behind a lock because a day switch replaces it (on
     /// [`FeedItem::Source`]); readers clone the `Arc` out and never hold this lock while taking
@@ -1152,6 +1158,8 @@ impl Market {
         let assets = Arc::new(assets);
         let luld = LuldMeta::shared(assets.clone(), closes.clone());
         let market = Market(Arc::new(Inner {
+            #[cfg(test)]
+            spike_facts_for_tests: Mutex::new(HashMap::new()),
             mode,
             info: Mutex::new(info.map(Arc::new)),
             days,
@@ -1762,6 +1770,16 @@ impl Market {
     /// five minutes of one stock's prints, from the alerts task, never from ingest.
     pub fn spike_facts(&self, symbol: &str, at_ns: i64) -> crate::alerts::spike::Facts {
         use crate::alerts::spike::{LOW_WINDOW_NS, VWAP_WINDOW_NS};
+        #[cfg(test)]
+        if let Some(f) = self
+            .0
+            .spike_facts_for_tests
+            .lock()
+            .expect("test facts")
+            .get(symbol)
+        {
+            return *f;
+        }
         let to = UnixNanos(at_ns);
         let core = self.0.core.lock().expect("core lock");
         let low = core
@@ -5054,12 +5072,15 @@ impl Market {
             .set_confidence(alert_id);
     }
 
-    /// Tests: one print straight into the chart engine (no ingest, no detectors), so the alerts
-    /// task's [`Market::spike_facts`] sees it.
+    /// Tests only: [`Market::spike_facts`] answers `facts` for `symbol` from now on (see
+    /// `Inner::spike_facts_for_tests` for why the alerts test does not print into the engine).
     #[cfg(test)]
-    pub(crate) fn test_engine_trade(&self, t: market_events::Trade) {
-        let mut core = self.0.core.lock().expect("core lock");
-        core.engine.apply(&MarketEvent::Trade(t));
+    pub(crate) fn test_spike_facts(&self, symbol: &str, facts: crate::alerts::spike::Facts) {
+        self.0
+            .spike_facts_for_tests
+            .lock()
+            .expect("test facts")
+            .insert(symbol.to_owned(), facts);
     }
 
     /// A Runners row's latest notice was or was not spiking (`crate::alerts::spike`): the row

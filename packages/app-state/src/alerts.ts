@@ -125,17 +125,17 @@ export interface AlertPrefs {
    */
   groupRepeats: boolean;
   /**
-   * "Hold alerts on sudden spikes" (owner, 2026-11-27, after POM and UFG), **default on**: the
-   * server does not push an alert to the phones when its price is far above where the stock traded
+   * "Warn on sudden spikes" (owner, 2026-11-27 after POM and UFG; a warning, not a phone hold,
+   * since 2026-11-28), **default on**: an alert whose price is far above where the stock traded
    * moments ago (+40 % over the last minute's low, +25 % pre-market, after hours or under a 1M
-   * float, or 2x the 5-minute VWAP; crates/server/src/alerts/spike.rs, held `spike`). The desktop
-   * and web still show it, labelled "Spiking". A pullback that sets up again is alerted as usual.
+   * float, or 2x the 5-minute VWAP; crates/server/src/alerts/spike.rs) is still delivered
+   * everywhere as usual, marked "Spiking" (push text, notice, Runners row). Off: unmarked.
    */
-  holdSpikes: boolean;
+  warnSpikes: boolean;
 }
 
 export const DEFAULT_SOUND_VOLUME = 0.6;
-export const DEFAULT_ALERT_PREFS: AlertPrefs = { phoneBudget: DEFAULT_PHONE_BUDGET, quietHours: { on: false, start: "22:00", end: "07:00" }, sessions: [...DEFAULT_ALERT_SESSIONS], sound: { on: true, volume: DEFAULT_SOUND_VOLUME }, hideRepeats: false, groupRepeats: true, holdSpikes: true };
+export const DEFAULT_ALERT_PREFS: AlertPrefs = { phoneBudget: DEFAULT_PHONE_BUDGET, quietHours: { on: false, start: "22:00", end: "07:00" }, sessions: [...DEFAULT_ALERT_SESSIONS], sound: { on: true, volume: DEFAULT_SOUND_VOLUME }, hideRepeats: false, groupRepeats: true, warnSpikes: true };
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -256,8 +256,8 @@ export function parseAlertPrefs(raw: unknown): AlertPrefs {
     hideRepeats: raw.hideRepeats === true,
     // Only an explicit false (model.rs parse_prefs): absent is on.
     groupRepeats: raw.groupRepeats !== false,
-    // The same: only an explicit false (model.rs parse_prefs `holdSpikes`).
-    holdSpikes: raw.holdSpikes !== false,
+    // The same: only an explicit false (model.rs parse_prefs `warnSpikes`).
+    warnSpikes: raw.warnSpikes !== false,
   };
 }
 

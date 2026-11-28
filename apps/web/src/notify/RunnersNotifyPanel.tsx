@@ -1,4 +1,4 @@
-import { DETECTOR_SWITCHES, GROUP_REPEATS_SWITCH, HIDE_REPEATS_SWITCH, HOLD_SPIKES_SWITCH, ROSS_REQUIRE_NEWS, type AlertSwitch, type DetectorSwitch, type RunnersNotifyKinds } from "@stockwatcher/shared";
+import { DETECTOR_SWITCHES, GROUP_REPEATS_SWITCH, HIDE_REPEATS_SWITCH, ROSS_REQUIRE_NEWS, WARN_SPIKES_SWITCH, type AlertSwitch, type DetectorSwitch, type RunnersNotifyKinds } from "@stockwatcher/shared";
 import { Icon } from "@stockwatcher/chart-web";
 import type { IconName } from "@stockwatcher/chart-core";
 import { Button, Switch, cn } from "@stockwatcher/chart-web/ui";
@@ -97,18 +97,18 @@ export function RunnersNotifyPanel({ notifier }: { notifier: RunnersNotifier }) 
           </span>
           <Switch checked={alertPrefs.groupRepeats} onCheckedChange={(v) => setAlertPrefs({ ...alertPrefs, groupRepeats: v })} aria-label={GROUP_REPEATS_SWITCH.name} aria-describedby={groupId} />
         </label>
-        {/* "Hold alerts on sudden spikes" (owner, 2026-11-27; default on): synced prefs the server reads. */}
+        {/* "Warn on sudden spikes" (owner, 2026-11-27, a warning since 11-28; default on): synced prefs the server reads. */}
         <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg px-2 py-1.5 transition-colors hover:bg-bg-row">
-          <span className={cn("grid size-8 shrink-0 place-items-center rounded-lg bg-bg-row transition-[opacity,color] duration-150 [&_svg]:size-4", alertPrefs.holdSpikes ? "text-foreground" : "text-muted-foreground opacity-50")}>
+          <span className={cn("grid size-8 shrink-0 place-items-center rounded-lg bg-bg-row transition-[opacity,color] duration-150 [&_svg]:size-4", alertPrefs.warnSpikes ? "text-foreground" : "text-muted-foreground opacity-50")}>
             <Icon name="spike" />
           </span>
           <span className="flex min-w-0 flex-1 flex-col">
-            <span className={cn("text-[13px] transition-colors", alertPrefs.holdSpikes ? "text-foreground" : "text-foreground/70")}>{HOLD_SPIKES_SWITCH.name}</span>
+            <span className={cn("text-[13px] transition-colors", alertPrefs.warnSpikes ? "text-foreground" : "text-foreground/70")}>{WARN_SPIKES_SWITCH.name}</span>
             <span id={spikesId} className="text-[11px] text-text-faint">
-              {HOLD_SPIKES_SWITCH.description}
+              {WARN_SPIKES_SWITCH.description}
             </span>
           </span>
-          <Switch checked={alertPrefs.holdSpikes} onCheckedChange={(v) => setAlertPrefs({ ...alertPrefs, holdSpikes: v })} aria-label={HOLD_SPIKES_SWITCH.name} aria-describedby={spikesId} />
+          <Switch checked={alertPrefs.warnSpikes} onCheckedChange={(v) => setAlertPrefs({ ...alertPrefs, warnSpikes: v })} aria-label={WARN_SPIKES_SWITCH.name} aria-describedby={spikesId} />
         </label>
         {/* "Hide repeat alerts" (owner, 2026-11-22; default off): synced prefs the server reads. */}
         <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg px-2 py-1.5 transition-colors hover:bg-bg-row">

@@ -83,12 +83,13 @@ export const GROUP_REPEATS_SWITCH = {
 } as const;
 
 /**
- * "Hold alerts on sudden spikes" (alerts.prefs `holdSpikes`, default on; crates/server/src/alerts/
- * spike.rs, owner 2026-11-27 after POM and UFG): the words every client's Settings row uses.
+ * "Warn on sudden spikes" (alerts.prefs `warnSpikes`, default on; crates/server/src/alerts/
+ * spike.rs, owner 2026-11-27 after POM and UFG, a warning instead of a phone hold since
+ * 2026-11-28): the words every client's Settings row uses.
  */
-export const HOLD_SPIKES_SWITCH = {
-  name: "Hold alerts on sudden spikes",
-  description: "On by default. An alert priced far above where the stock traded a minute ago (+40%, or +25% outside regular hours or under a 1M float, or 2x the 5-min VWAP) is not sent to your phone; the desktop shows it as Spiking. A pullback that sets up again rings as usual.",
+export const WARN_SPIKES_SWITCH = {
+  name: "Warn on sudden spikes",
+  description: "On by default. An alert priced far above where the stock traded a minute ago (+40%, or +25% outside regular hours or under a 1M float, or 2x the 5-min VWAP) is still sent, marked Spiking: it likely fired near the top, so wait for a pullback. Off sends it unmarked.",
 } as const;
 
 /** The entry patch that switches one detector. */

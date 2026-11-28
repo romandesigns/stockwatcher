@@ -11,10 +11,10 @@
 //!   and web clients (`path: "desk"`) and once for the phones (`path: "phone"`). `notice` is the
 //!   data kind the clients see (`runners.burst`, `ross.crossing`, …), `decision` `sent` | `held`,
 //!   `held` the limit's code (`no_device`, `quiet_hours`, `stale`, `duplicate`,
-//!   `switched_off`, `repeat`, `grouped`, `spike` (phone only)) or `null`. Since 2026-11-27
-//!   every line of a judged kind also has `spike` (`super::spike::ledger_value`: `spiking`,
-//!   `why`, `hold`, `setting`, `threshold_pct`, `above_low_pct`, `vwap_multiple`, `low_60s`,
-//!   `vwap_5m`, `float`, `session`), held or not, so the anti-spike rule can be scored later;
+//!   `switched_off`, `repeat`, `grouped`) or `null`. Since 2026-11-28 every line of a judged
+//!   kind also has `spike` (`super::spike::ledger_value`: `spiking`, `why`, `warned`,
+//!   `setting`, `threshold_pct`, `above_low_pct`, `vwap_multiple`, `low_60s`, `vwap_5m`,
+//!   `float`, `session`), so the anti-spike rule can be scored later (it only marks, never holds);
 //!   `devices` how many devices or open clients wanted the kind, `spread_bp` the fire-time
 //!   bid-ask spread in bp of the mid (`crate::spread`; `null` when no market quote qualified or
 //!   on lines before 2026-11-19), `no_quote` `true` when the quote request was answered and no

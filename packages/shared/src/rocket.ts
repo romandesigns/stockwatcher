@@ -245,7 +245,7 @@ export interface RocketRowWire {
   confidence?: "high" | null;
   /**
    * `true` while the row's latest notice was spiking (crates/server/src/alerts/spike.rs: far above
-   * where the stock traded moments ago; held from the phones by default), else null or absent.
+   * where the stock traded moments ago; delivered as usual, only marked), else null or absent.
    * Shown as spikeWarning.ts's "Spiking" chip.
    */
   spike?: boolean | null;

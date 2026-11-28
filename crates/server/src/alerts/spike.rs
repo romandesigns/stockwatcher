@@ -36,15 +36,20 @@
 //!
 //! # What it does
 //!
-//! With "Hold alerts on sudden spikes" on (`alerts.prefs` `holdSpikes`, **default on**,
-//! `super::model::Prefs::hold_spikes`), a spiking notice is **not pushed to the phones**: the
-//! phone line of the ledger is `held: "spike"` ([`super::runners::Hold::Spike`]), decided before
-//! the phones' other limits and **not** marked sent, so it neither starts a "Group repeat alerts"
-//! family nor a "Hide repeat alerts" window: the pullback or trigger that comes after the collapse
-//! rings as usual. The desktop and web still get it (their own limits), with the label
-//! [`LABEL`] on the notice and on its Runners row (`spike: true`), so the owner sees it but is
-//! told to wait. Both ledger lines carry the facts (`spike`: the verdict, the numbers and the
-//! threshold), whether the setting is on or off, so the rule can be scored on the ledger later.
+//! **It warns; it never holds** (owner, 2026-11-28). A first version held a spiking notice from
+//! the phones; it was never shipped, because on Train the alerts it would have held reached
+//! good-v1 *more* often than the rest (26.4 % against 21.1 %, though 11 % of them also fell 40 %
+//! or more): a spike-top price is a warning sign, not proof the alert is worthless.
+//!
+//! With "Warn on sudden spikes" on (`alerts.prefs` `warnSpikes`, **default on**,
+//! `super::model::Prefs::warn_spikes`), a spiking notice is delivered exactly as it would be
+//! without the guard (every limit on both paths decides it as before, so no alert is added or
+//! removed anywhere) and marked as fired just after a spike: [`LABEL`] as the last line of the
+//! push body and of the desktop / web notice ([`label_body`], [`label_frame`]), `spike: true` on
+//! the desk frame, the push data and its Runners row (cleared by the row's next notice that is
+//! not spiking). With it off nothing is marked. Both ledger lines carry the facts (`spike`: the
+//! verdict, the numbers, the threshold and whether it was `warned`), whether the setting is on or
+//! off, so the rule can be scored on the ledger later.
 //!
 //! Exchange halts and resumptions and the Halt watcher's gauge are never judged ([`applies`]):
 //! they report a trading state or warn of one, they are not entries.
@@ -181,13 +186,13 @@ fn round(x: Option<f64>, places: i32) -> Value {
 }
 
 /// The ledger's `spike` field (both decision lines): the verdict, its inputs and whether the
-/// setting held it, so the rule can be scored from the ledger alone.
-pub fn ledger_value(v: &Verdict, f: &Facts, hold_on: bool) -> Value {
+/// notice was marked (`warned`), so the rule can be scored from the ledger alone.
+pub fn ledger_value(v: &Verdict, f: &Facts, warn_on: bool) -> Value {
     json!({
         "spiking": v.spiking,
         "why": v.why,
-        "hold": hold_on && v.spiking,
-        "setting": if hold_on { "on" } else { "off" },
+        "warned": warn_on && v.spiking,
+        "setting": if warn_on { "on" } else { "off" },
         "threshold_pct": v.threshold_pct,
         "above_low_pct": round(v.above_low_pct, 2),
         "vwap_multiple": round(v.vwap_multiple, 3),
@@ -198,8 +203,19 @@ pub fn ledger_value(v: &Verdict, f: &Facts, hold_on: bool) -> Value {
     })
 }
 
+/// A notice body with the [`LABEL`] as its last line: the phone push's text (the system
+/// notification is all a locked phone shows) and the desk frame's.
+pub fn label_body(body: &str) -> String {
+    if body.is_empty() {
+        LABEL.to_owned()
+    } else {
+        format!("{body}\n{LABEL}")
+    }
+}
+
 /// A desktop and web frame for a spiking notice: `spike: true` and the [`LABEL`] as its body's
-/// last line, so the system notification says it too. Any other frame is returned unchanged.
+/// last line ([`label_body`]), so the system notification says it too. Any other frame is
+/// returned unchanged.
 pub fn label_frame(frame: String, v: &Verdict) -> String {
     if !v.spiking {
         return frame;
@@ -209,11 +225,7 @@ pub fn label_frame(frame: String, v: &Verdict) -> String {
     };
     f["spike"] = Value::from(true);
     let body = f["body"].as_str().unwrap_or_default().to_owned();
-    f["body"] = Value::from(if body.is_empty() {
-        LABEL.to_owned()
-    } else {
-        format!("{body}\n{LABEL}")
-    });
+    f["body"] = Value::from(label_body(&body));
     f.to_string()
 }
 
@@ -351,14 +363,14 @@ mod tests {
     fn the_setting_is_on_unless_explicitly_false() {
         use crate::alerts::model::{Prefs, parse_prefs};
         assert!(
-            Prefs::default().hold_spikes,
-            "default on (owner, 2026-11-27)"
+            Prefs::default().warn_spikes,
+            "default on (owner, 2026-11-27 / 11-28)"
         );
-        assert!(parse_prefs(None).hold_spikes);
-        assert!(parse_prefs(Some(&json!({}))).hold_spikes, "older clients");
-        assert!(parse_prefs(Some(&json!({"holdSpikes": "no"}))).hold_spikes);
-        assert!(!parse_prefs(Some(&json!({"holdSpikes": false}))).hold_spikes);
-        assert!(parse_prefs(Some(&json!({"holdSpikes": true}))).hold_spikes);
+        assert!(parse_prefs(None).warn_spikes);
+        assert!(parse_prefs(Some(&json!({}))).warn_spikes, "older clients");
+        assert!(parse_prefs(Some(&json!({"warnSpikes": "no"}))).warn_spikes);
+        assert!(!parse_prefs(Some(&json!({"warnSpikes": false}))).warn_spikes);
+        assert!(parse_prefs(Some(&json!({"warnSpikes": true}))).warn_spikes);
     }
 
     #[test]
@@ -387,6 +399,8 @@ mod tests {
         assert_eq!(out["body"], format!("+30% in 45 s\n{LABEL}"));
         let no = judge(3.1, &regular(Some(3.0), None, None));
         assert_eq!(label_frame(frame.clone(), &no), frame);
+        assert_eq!(label_body(""), LABEL);
+        assert_eq!(label_body("$25.00"), format!("$25.00\n{LABEL}"));
     }
 
     #[test]
@@ -399,13 +413,13 @@ mod tests {
         };
         let v = judge(2.83, &f);
         let on = ledger_value(&v, &f, true);
-        assert_eq!(on["hold"], true);
+        assert_eq!(on["warned"], true);
         assert_eq!(on["why"], "low");
         assert_eq!(on["threshold_pct"], 25.0);
         assert_eq!(on["above_low_pct"], 28.05);
         assert_eq!(on["session"], "extended");
         let off = ledger_value(&v, &f, false);
-        assert_eq!(off["hold"], false);
+        assert_eq!(off["warned"], false);
         assert_eq!(off["setting"], "off");
         assert_eq!(off["spiking"], true);
     }

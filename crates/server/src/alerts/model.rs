@@ -397,12 +397,12 @@ pub struct Prefs {
     /// still ahead) was the first regular-session breakout, which this keeps. `false` restores the
     /// 2026-10-30 rule (every distinct event pushed).
     pub group_repeats: bool,
-    /// "Hold alerts on sudden spikes" (`holdSpikes`, owner 2026-11-27 after POM and UFG,
-    /// **default on**): a Runners-pipeline notice whose price is far above where the stock traded
-    /// moments ago ([`super::spike`]) is not pushed to the phones; the desktop and web still show
-    /// it, labelled "Spiking", and both ledger lines carry the verdict (the phone's `held:
-    /// "spike"`). `false` pushes it like any other notice (the verdict is still ledgered).
-    pub hold_spikes: bool,
+    /// "Warn on sudden spikes" (`warnSpikes`, owner 2026-11-27 after POM and UFG, made a warning
+    /// instead of a phone hold on 2026-11-28; **default on**): a Runners-pipeline notice whose
+    /// price is far above where the stock traded moments ago ([`super::spike`]) is delivered as
+    /// usual but marked "Spiking" (push body, desk frame, Runners row). `false` sends it unmarked.
+    /// Both ledger lines carry the verdict either way.
+    pub warn_spikes: bool,
 }
 
 impl Default for Prefs {
@@ -413,7 +413,7 @@ impl Default for Prefs {
             sound_on: true,
             hide_repeats: false,
             group_repeats: true,
-            hold_spikes: true,
+            warn_spikes: true,
         }
     }
 }
@@ -454,15 +454,15 @@ pub fn parse_prefs(v: Option<&Value>) -> Prefs {
     let hide_repeats = o.get("hideRepeats").and_then(Value::as_bool) == Some(true);
     // Only an explicit `false` turns it off (absent, from every client before 2026-11-25: on).
     let group_repeats = o.get("groupRepeats").and_then(Value::as_bool) != Some(false);
-    // The same: only an explicit `false` (absent, from every client before 2026-11-27: on).
-    let hold_spikes = o.get("holdSpikes").and_then(Value::as_bool) != Some(false);
+    // The same: only an explicit `false` (absent, from every client before 2026-11-28: on).
+    let warn_spikes = o.get("warnSpikes").and_then(Value::as_bool) != Some(false);
     Prefs {
         phone_budget,
         quiet,
         sound_on,
         hide_repeats,
         group_repeats,
-        hold_spikes,
+        warn_spikes,
     }
 }
 

@@ -279,9 +279,6 @@ const HELD: Record<string, string> = {
   repeat: "repeat: same stock sent less than 5 min earlier",
   // "Group repeat alerts" (alerts.prefs groupRepeats, default on; runners.rs "Limits" 4a).
   grouped: "grouped into the stock's card (already rang this session)",
-  // "Hold alerts on sudden spikes" (alerts.prefs holdSpikes, default on; crates/server/src/alerts/
-  // spike.rs; the server's notices.rs held_text says the same).
-  spike: "spiking: likely near the top (held from the phone)",
 };
 
 /**

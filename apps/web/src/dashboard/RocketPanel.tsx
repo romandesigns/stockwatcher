@@ -264,7 +264,7 @@ const RocketRow = memo(function RocketRow({ row: r, marks, trigger, onPick }: { 
             </Tip>
             {r.outcome && <span className={cn("shrink-0 font-sans text-[11px] font-semibold", TONE[r.outcome.tone])}>{r.outcome.label}</span>}
             {/* The anti-spike guard (owner, 2026-11-27): the row's latest alert fired far above
-                where the stock traded a minute earlier and was held from the phone. First of the
+                where the stock traded a minute earlier (still sent, only marked). First of the
                 chips: it is the one that changes what to do (wait for a pullback). */}
             <SpikeChip warning={r.spike} />
             {/* What the alert cost to trade when it fired (owner, 2026-11-19): last on the line,

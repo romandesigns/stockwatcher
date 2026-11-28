@@ -1,6 +1,6 @@
 import type { SettingsSheetSection } from "@stockwatcher/chart-native";
 import { Icon, playHaptic, UI } from "@stockwatcher/chart-native";
-import { ALERT_SWITCH_SECTIONS, DETECTOR_SWITCHES, GROUP_REPEATS_SWITCH, HIDE_REPEATS_SWITCH, HOLD_SPIKES_SWITCH, ROSS_REQUIRE_NEWS, type AlertSwitch } from "@stockwatcher/shared";
+import { ALERT_SWITCH_SECTIONS, DETECTOR_SWITCHES, GROUP_REPEATS_SWITCH, HIDE_REPEATS_SWITCH, ROSS_REQUIRE_NEWS, WARN_SPIKES_SWITCH, type AlertSwitch } from "@stockwatcher/shared";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { AccessibilityInfo, Animated, Easing, Pressable, StyleSheet, Text, View } from "react-native";
 
@@ -78,14 +78,14 @@ function RunnersPushPanel() {
             setAlertPrefs({ ...alertPrefs, groupRepeats: !alertPrefs.groupRepeats });
           }}
         />
-        {/* "Hold alerts on sudden spikes" (owner, 2026-11-27; default on): synced prefs the server reads. */}
+        {/* "Warn on sudden spikes" (owner, 2026-11-27, a warning since 11-28; default on): synced prefs the server reads. */}
         <Switch
-          item={{ icon: "bell", name: HOLD_SPIKES_SWITCH.name, description: HOLD_SPIKES_SWITCH.description }}
-          on={alertPrefs.holdSpikes}
+          item={{ icon: "bell", name: WARN_SPIKES_SWITCH.name, description: WARN_SPIKES_SWITCH.description }}
+          on={alertPrefs.warnSpikes}
           busy={false}
           onPress={() => {
             playHaptic("selection");
-            setAlertPrefs({ ...alertPrefs, holdSpikes: !alertPrefs.holdSpikes });
+            setAlertPrefs({ ...alertPrefs, warnSpikes: !alertPrefs.warnSpikes });
           }}
         />
         {/* "Hide repeat alerts" (owner, 2026-11-22; default off): synced prefs the server reads. */}

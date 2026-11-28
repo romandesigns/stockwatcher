@@ -6,8 +6,8 @@ import { Reveal } from "./Reveal.tsx";
 /**
  * "Spiking: likely near the top, wait for a pullback" (owner, 2026-11-27, after POM and UFG;
  * packages/shared spikeWarning.ts, crates/server/src/alerts/spike.rs): the row's latest alert
- * fired far above where the stock traded a minute earlier, so the server held it from the phone
- * and shows it here instead. The server can set or clear it on any notice of the row, so the chip
+ * fired far above where the stock traded a minute earlier: it was still sent (a warning, never a
+ * hold, owner 2026-11-28) and the chip says to wait. The server can set or clear it on any notice of the row, so the chip
  * opens and closes by animating its width and opacity (Reveal), never pushing neighbours in a jump.
  *
  * A caution, so the warning status tint and the two-tone `spike` mark, never the accent

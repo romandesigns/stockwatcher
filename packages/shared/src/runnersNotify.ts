@@ -112,7 +112,7 @@ export interface RunnersNoticeMessage {
   noQuote?: boolean;
   /**
    * `true` when the server's anti-spike guard found this notice spiking (crates/server/src/alerts/
-   * spike.rs; owner, 2026-11-27), else absent: held from the phones by default, shown here with
+   * spike.rs; owner, 2026-11-27, a warning only since 2026-11-28), else absent: shown here with
    * the "Spiking" chip (spikeWarning.ts `spikeWarningView`). The body's last line says it too.
    */
   spike?: boolean;
