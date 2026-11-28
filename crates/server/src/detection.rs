@@ -8,7 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 pub const HISTORY_CAPACITY: usize = 2048;
 /// In `welcome.features`: `detection.subscribe` takes `delta: true`, and the connection's
@@ -130,8 +130,8 @@ enum Record {
     },
 }
 
-/// JSON made once, when its record is accepted, and shared (an `Arc`) by every frame and every
-/// connection that sends it.
+/// JSON made once per value (by the first frame that needs it, see [`Lazy`]) and shared (an
+/// `Arc`) by every later frame and every connection that sends it.
 type Json = Arc<str>;
 
 /// One `recent` episode of the snapshot: its id, its JSON and a hash of that JSON. A delta frame
@@ -214,8 +214,9 @@ pub struct DeltaBase {
     recent: HashMap<Json, u64>,
 }
 
-/// One detection frame as pieces of JSON, cut from the runtime state under its lock without
-/// serializing anything big (every piece was made once, at accept). [`FrameParts::full`] is the
+/// One detection frame as pieces of JSON, taken from the runtime state without serializing
+/// anything big under its lock (each piece is made at most once per value, see [`Lazy`] and
+/// [`Runtime::parts`]). [`FrameParts::full`] is the
 /// replacement frame every client understands; [`FrameParts::delta`] is the same frame against
 /// what one connection already holds.
 pub struct FrameParts {
@@ -339,26 +340,96 @@ impl FrameParts {
     }
 }
 
+/// A value and its JSON, made **lazily**: by the first frame that needs it, never at accept.
+///
+/// Why lazy (merge of contest C1 + C4, 2026-11-28): both contestants moved the frame's
+/// serialization from every publish to every accept. That cut the publish with a subscriber
+/// (~70-90 ms a second down to ~12-16 ms on a busy day), but a market whose detection panel
+/// nobody has open (`detection_subs == 0`, so no frame is ever built) then paid for JSON nobody
+/// read: the C1 judge measured the detect step 1.4-2x slower with no subscriber. Made here on
+/// demand and cached until the value changes, the JSON is built at most once per change (as
+/// with eager serialization) when a client watches, and never when none does. The `Arc` lets a
+/// frame take the value under the state lock without a deep clone and serialize it after
+/// releasing that lock.
+#[derive(Clone)]
+struct Lazy<J> {
+    value: Arc<Value>,
+    json: Option<J>,
+}
+
+impl<J> Lazy<J> {
+    fn new(value: Value) -> Self {
+        Lazy {
+            value: Arc::new(value),
+            json: None,
+        }
+    }
+}
+
+/// One retained transition. Its JSON is made by the first frame that sends it (see [`Lazy`])
+/// and then shared by every later frame through the `OnceLock`.
+struct Retained {
+    emission: Emission,
+    json: OnceLock<Json>,
+}
+
+impl Retained {
+    fn json(&self) -> Json {
+        self.json
+            .get_or_init(|| {
+                Arc::from(serde_json::to_string(&self.emission).expect("emission serializes"))
+            })
+            .clone()
+    }
+}
+
 struct State {
     enabled: bool,
     source: String,
     epoch: String,
     cursor: u64,
     input_watermark: u64,
-    snapshot: Value,
-    /// `snapshot`'s JSON, made when it was accepted.
-    snapshot_json: SnapJson,
+    snapshot: Lazy<SnapJson>,
     telemetry: Value,
-    /// Each retained transition's sequence and JSON (its `Emission`), made when it was accepted.
-    transitions: VecDeque<(u64, Json)>,
+    transitions: VecDeque<Arc<Retained>>,
     next_transition: u64,
     history_dropped: u64,
     rebuilding: bool,
-    context: Value,
-    profile: Value,
+    context: Lazy<Json>,
+    profile: Lazy<Json>,
     health: Value,
     policy_hash: Option<String>,
     snapshot_captures: u64,
+}
+
+impl State {
+    fn fresh(
+        enabled: bool,
+        source: &str,
+        epoch: String,
+        context: Value,
+        profile: Lazy<Json>,
+        policy_hash: Option<String>,
+    ) -> Self {
+        State {
+            enabled,
+            source: source.into(),
+            epoch,
+            cursor: 0,
+            input_watermark: 0,
+            snapshot: Lazy::new(Value::Null),
+            telemetry: json!({}),
+            transitions: VecDeque::new(),
+            next_transition: 1,
+            history_dropped: 0,
+            rebuilding: false,
+            context: Lazy::new(context),
+            profile,
+            health: Value::Null,
+            policy_hash,
+            snapshot_captures: 0,
+        }
+    }
 }
 
 /// A market has one cache and one bounded journal writer. It never subscribes to charts.
@@ -371,7 +442,11 @@ pub struct Runtime {
     journal_sequence: AtomicU64,
     writes: Arc<AtomicU64>,
     write_errors: Arc<AtomicU64>,
+    /// Read by the tests; the frame carries its JSON (`provenance`).
+    #[cfg(test)]
     header: JournalHeader,
+    /// `header`'s JSON, the frame's `provenance`. It never changes, so it is made once.
+    provenance: Json,
     log: Option<PathBuf>,
 }
 
@@ -435,26 +510,20 @@ impl Runtime {
         } else {
             (None, None)
         };
+        let provenance: Json = Arc::from(
+            serde_json::to_value(&header)
+                .expect("header serializes")
+                .to_string(),
+        );
         Self {
-            state: Mutex::new(State {
-                enabled: false,
-                source: source.into(),
-                epoch: String::new(),
-                cursor: 0,
-                input_watermark: 0,
-                snapshot: Value::Null,
-                snapshot_json: SnapJson::of(&Value::Null),
-                telemetry: json!({}),
-                transitions: VecDeque::new(),
-                next_transition: 1,
-                history_dropped: 0,
-                rebuilding: false,
-                context: Value::Null,
-                profile: Value::Null,
-                health: Value::Null,
-                policy_hash: None,
-                snapshot_captures: 0,
-            }),
+            state: Mutex::new(State::fresh(
+                false,
+                source,
+                String::new(),
+                Value::Null,
+                Lazy::new(Value::Null),
+                None,
+            )),
             boot,
             next_epoch: AtomicU64::new(0),
             queue,
@@ -462,7 +531,9 @@ impl Runtime {
             journal_sequence: AtomicU64::new(0),
             writes,
             write_errors,
+            #[cfg(test)]
             header,
+            provenance,
             log,
         }
     }
@@ -475,27 +546,18 @@ impl Runtime {
             self.next_epoch.fetch_add(1, Ordering::Relaxed) + 1
         );
         let mut s = self.state.lock().expect("detection state");
+        // The profile and policy survive a reset (the detector did not change); the profile's
+        // made JSON, if any, with it.
         let profile = s.profile.clone();
-        let policy_hash = s.policy_hash.clone();
-        *s = State {
+        let policy_hash = s.policy_hash.take();
+        *s = State::fresh(
             enabled,
-            source: source.into(),
-            epoch: epoch.clone(),
-            cursor: 0,
-            input_watermark: 0,
-            snapshot: Value::Null,
-            snapshot_json: SnapJson::of(&Value::Null),
-            telemetry: json!({}),
-            transitions: VecDeque::new(),
-            next_transition: 1,
-            history_dropped: 0,
-            rebuilding: false,
-            context: json!({}),
+            source,
+            epoch.clone(),
+            json!({}),
             profile,
-            health: Value::Null,
             policy_hash,
-            snapshot_captures: 0,
-        };
+        );
         epoch
     }
 
@@ -521,10 +583,10 @@ impl Runtime {
             s.snapshot_captures += 1;
         }
         if transitions.is_empty()
-            && snapshot.as_ref().is_some_and(|v| *v == s.snapshot)
+            && snapshot.as_ref().is_some_and(|v| *v == *s.snapshot.value)
             && telemetry == s.telemetry
-            && context == s.context
-            && profile == s.profile
+            && context == *s.context.value
+            && profile == *s.profile.value
             && rebuilding == s.rebuilding
             && input_watermark == s.input_watermark
         {
@@ -561,10 +623,15 @@ impl Runtime {
                 }
                 s.health = health;
             }
-            s.snapshot_json = SnapJson::of(&snapshot);
-            s.snapshot = snapshot;
-            s.context = context;
-            s.profile = profile;
+            // No JSON here (see [`Lazy`]): the next frame makes it, if any client asks for one.
+            // An unchanged context or profile keeps the JSON already made for it.
+            s.snapshot = Lazy::new(snapshot);
+            if context != *s.context.value {
+                s.context = Lazy::new(context);
+            }
+            if profile != *s.profile.value {
+                s.profile = Lazy::new(profile);
+            }
             s.policy_hash = policy_hash;
         }
         for transition in transitions {
@@ -581,9 +648,10 @@ impl Runtime {
                 s.transitions.pop_front();
                 s.history_dropped += 1;
             }
-            let json: Json =
-                Arc::from(serde_json::to_string(&emission).expect("emission serializes"));
-            s.transitions.push_back((emission.sequence, json));
+            s.transitions.push_back(Arc::new(Retained {
+                emission: emission.clone(),
+                json: OnceLock::new(),
+            }));
             if let Some(q) = &self.queue
                 && q.try_send(Record::Transition {
                     journal_sequence: self.journal_sequence.fetch_add(1, Ordering::Relaxed) + 1,
@@ -605,34 +673,91 @@ impl Runtime {
         (p.epoch, p.cursor, frame)
     }
 
-    /// The current frame as pieces ([`FrameParts`]). Under the state lock only the small values
-    /// are serialized (the head); the snapshot and the transitions are shared JSON made at
-    /// accept, so the admitted input path never waits for a subscriber's JSON construction.
+    /// The current frame as pieces ([`FrameParts`]).
+    ///
+    /// Under the state lock only small values are read and the big ones are taken as `Arc`
+    /// clones (the snapshot, context, profile and the ~2,048 retained transitions), so the
+    /// admitted input path (`accept`) never waits for a subscriber's JSON construction. The JSON
+    /// is made after the lock is released, only for what has none yet ([`Lazy`]): each transition
+    /// once in its life, the snapshot / context / profile once per change. The made pieces are
+    /// then stored back, unless an `accept` replaced the value meanwhile.
     pub fn parts(&self) -> FrameParts {
-        let s = self.state.lock().expect("detection state");
-        let head = json!({
-            "enabled":s.enabled,"source":s.source,"runEpoch":s.epoch,
-            "cursor":s.cursor,"inputWatermark":s.input_watermark,
-            "rebuilding":s.rebuilding,"profile":s.profile,"context":s.context,
-            "policyHash":s.policy_hash,
-            "experimental":true,"alertsEnabled":false,
-            "replacement":true,
-            "history":{"capacity":HISTORY_CAPACITY,"dropped":s.history_dropped,
-                "first_sequence":s.transitions.front().map(|e|e.0),
-                "last_sequence":s.transitions.back().map(|e|e.0)},
-            "telemetry":{"engine":s.telemetry,"journal_queue_dropped":self.queue_dropped.load(Ordering::Relaxed),
-                "snapshot_captures":s.snapshot_captures,"capture_batches":s.cursor,"transitions_captured":s.next_transition-1,
-                "journal_written":self.writes.load(Ordering::Relaxed),"journal_write_errors":self.write_errors.load(Ordering::Relaxed),
-                "durable_target":self.log.is_some(),"tail":"unverified"},
-            "provenance":self.header,
-        })
-        .to_string();
+        let (epoch, cursor, small, snapshot, context, profile, retained) = {
+            let s = self.state.lock().expect("detection state");
+            let small = json!({
+                "enabled":s.enabled,"source":s.source,"runEpoch":s.epoch,
+                "cursor":s.cursor,"inputWatermark":s.input_watermark,
+                "rebuilding":s.rebuilding,
+                "policyHash":s.policy_hash,
+                "experimental":true,"alertsEnabled":false,
+                "replacement":true,
+                "history":{"capacity":HISTORY_CAPACITY,"dropped":s.history_dropped,
+                    "first_sequence":s.transitions.front().map(|e|e.emission.sequence),
+                    "last_sequence":s.transitions.back().map(|e|e.emission.sequence)},
+                "telemetry":{"engine":s.telemetry,"journal_queue_dropped":self.queue_dropped.load(Ordering::Relaxed),
+                    "snapshot_captures":s.snapshot_captures,"capture_batches":s.cursor,"transitions_captured":s.next_transition-1,
+                    "journal_written":self.writes.load(Ordering::Relaxed),"journal_write_errors":self.write_errors.load(Ordering::Relaxed),
+                    "durable_target":self.log.is_some(),"tail":"unverified"},
+            });
+            (
+                s.epoch.clone(),
+                s.cursor,
+                small,
+                s.snapshot.clone(),
+                s.context.clone(),
+                s.profile.clone(),
+                s.transitions.iter().cloned().collect::<Vec<_>>(),
+            )
+        };
+        let snapshot_json = snapshot
+            .json
+            .clone()
+            .unwrap_or_else(|| SnapJson::of(&snapshot.value));
+        let made = |l: &Lazy<Json>| {
+            l.json
+                .clone()
+                .unwrap_or_else(|| Arc::from(l.value.to_string()))
+        };
+        let (context_json, profile_json) = (made(&context), made(&profile));
+        if snapshot.json.is_none() || context.json.is_none() || profile.json.is_none() {
+            let mut s = self.state.lock().expect("detection state");
+            if s.snapshot.json.is_none() && Arc::ptr_eq(&s.snapshot.value, &snapshot.value) {
+                s.snapshot.json = Some(snapshot_json.clone());
+            }
+            if s.context.json.is_none() && Arc::ptr_eq(&s.context.value, &context.value) {
+                s.context.json = Some(context_json.clone());
+            }
+            if s.profile.json.is_none() && Arc::ptr_eq(&s.profile.value, &profile.value) {
+                s.profile.json = Some(profile_json.clone());
+            }
+        }
+        // The head: every top-level pair but `type`, `snapshot` and `transitions`. JSON object
+        // order carries no meaning for any client (each parses the frame), so the made pieces
+        // are appended after the small ones rather than merged into serde's sorted order.
+        let small = small.to_string();
+        let mut head = String::with_capacity(
+            small.len() + context_json.len() + profile_json.len() + self.provenance.len() + 48,
+        );
+        head.push_str(&small[1..small.len() - 1]);
+        for (k, j) in [
+            ("context", &context_json),
+            ("profile", &profile_json),
+            ("provenance", &self.provenance),
+        ] {
+            head.push_str(",\"");
+            head.push_str(k);
+            head.push_str("\":");
+            head.push_str(j);
+        }
         FrameParts {
-            epoch: s.epoch.clone(),
-            cursor: s.cursor,
-            head: head[1..head.len() - 1].to_string(),
-            snapshot: s.snapshot_json.clone(),
-            transitions: s.transitions.iter().cloned().collect(),
+            epoch,
+            cursor,
+            head,
+            snapshot: snapshot_json,
+            transitions: retained
+                .iter()
+                .map(|r| (r.emission.sequence, r.json()))
+                .collect(),
         }
     }
 
@@ -1135,5 +1260,176 @@ mod tests {
             want["transitions"].as_array().unwrap().len(),
             HISTORY_CAPACITY
         );
+    }
+
+    /// The frame as it was built before any made-JSON pieces (the baseline, 4c7cc928): the whole
+    /// state as `Value`s through `json!` and `frame_with_type`. From contest C1's byte-identity
+    /// test; compared as parsed JSON here, because C4's pieces put `snapshot` and `transitions`
+    /// after the head instead of in serde's sorted key order (no client depends on key order).
+    fn reference_frame(r: &Runtime, kind: &str) -> Value {
+        let s = r.state.lock().unwrap();
+        let transitions: Vec<&Emission> = s.transitions.iter().map(|t| &t.emission).collect();
+        let frame = frame_with_type(
+            kind,
+            json!({
+                "enabled":s.enabled,"source":s.source,"runEpoch":s.epoch,
+                "cursor":s.cursor,"inputWatermark":s.input_watermark,"snapshot":*s.snapshot.value,
+                "rebuilding":s.rebuilding,"profile":*s.profile.value,"context":*s.context.value,
+                "policyHash":s.policy_hash,
+                "transitions":transitions,"experimental":true,"alertsEnabled":false,
+                "replacement":true,
+                "history":{"capacity":HISTORY_CAPACITY,"dropped":s.history_dropped,
+                    "first_sequence":s.transitions.front().map(|e|e.emission.sequence),
+                    "last_sequence":s.transitions.back().map(|e|e.emission.sequence)},
+                "telemetry":{"engine":s.telemetry,"journal_queue_dropped":r.queue_dropped.load(Ordering::Relaxed),
+                    "snapshot_captures":s.snapshot_captures,"capture_batches":s.cursor,"transitions_captured":s.next_transition-1,
+                    "journal_written":r.writes.load(Ordering::Relaxed),"journal_write_errors":r.write_errors.load(Ordering::Relaxed),
+                    "durable_target":r.log.is_some(),"tail":"unverified"},
+                "provenance":r.header,
+            }),
+        );
+        serde_json::from_str(&frame).unwrap()
+    }
+
+    fn frame_value(r: &Runtime, kind: &str) -> Value {
+        let (_, _, frame) = r.frame(kind);
+        assert!(frame.starts_with(&format!("{{\"type\":\"{kind}\"")));
+        serde_json::from_str(&frame).unwrap()
+    }
+
+    #[test]
+    fn the_assembled_frame_equals_the_json_built_one() {
+        let r = Runtime::new("fixture", None, "test-policy \"q\" é".into());
+        // Before any reset and before any capture.
+        assert_eq!(
+            frame_value(&r, "detection.snapshot"),
+            reference_frame(&r, "detection.snapshot")
+        );
+        let epoch = r.reset(true, "fixture");
+        assert_eq!(
+            frame_value(&r, "detection.update"),
+            reference_frame(&r, "detection.update")
+        );
+        for round in 0..(HISTORY_CAPACITY / 500 + 3) as u64 {
+            let transitions = (0..500)
+                .map(|n| {
+                    json!({"transition_id": format!("ep{round}:t{n}"), "symbol": "ÄBC\u{1F680}",
+                        "features": {"z": -0.0, "a": 1.5e-7, "m": [1, -2, 3.25], "n": null},
+                        "checks": [{"pass": true, "why": "line\nbreak \"quoted\""}]})
+                })
+                .collect();
+            r.accept(Capture {
+                epoch: epoch.clone(),
+                snapshot: Some(
+                    json!({"active": [{"symbol": "X", "price": 1.25 + round as f64}],
+                    "recent": [{"episode_id": format!("e{round}"), "v": round}],
+                    "data_status": {"ok": round % 2 == 0}, "as_of": round, "policy": "p"}),
+                ),
+                telemetry: json!({"transitions_taken": round, "max": u64::MAX}),
+                transitions,
+                input_watermark: 10 + round,
+                restored: round % 3 == 0,
+                rebuilding: false,
+                // The context changes every other round, the profile never: a frame must not
+                // reuse JSON made for a value an accept has since replaced.
+                context: json!({"X": {"catalyst": "none", "gain_bp": -12 - (round / 2) as i64}}),
+                profile: json!({"price_min_micros": 100_000, "price_max_micros": 25_000_000}),
+                policy_hash: Some(format!("h{round}")),
+            });
+            for kind in ["detection.snapshot", "detection.update"] {
+                assert_eq!(
+                    frame_value(&r, kind),
+                    reference_frame(&r, kind),
+                    "round {round}"
+                );
+            }
+        }
+        // An unchanged capture is still not a new cursor, and keeps the made JSON.
+        let (_, before, frame_before) = r.frame("detection.update");
+        let s = r.state.lock().unwrap();
+        let (snapshot, telemetry, context, profile, watermark) = (
+            (*s.snapshot.value).clone(),
+            s.telemetry.clone(),
+            (*s.context.value).clone(),
+            (*s.profile.value).clone(),
+            s.input_watermark,
+        );
+        drop(s);
+        r.accept(Capture {
+            epoch: epoch.clone(),
+            snapshot: Some(snapshot),
+            telemetry,
+            input_watermark: watermark,
+            context,
+            profile,
+            ..Capture::default()
+        });
+        // (`telemetry.snapshot_captures` still counts it, as in the baseline.)
+        let (_, after, frame_after) = r.frame("detection.update");
+        assert_eq!(after, before);
+        let (b, a): (Value, Value) = (
+            serde_json::from_str(&frame_before).unwrap(),
+            serde_json::from_str(&frame_after).unwrap(),
+        );
+        for k in ["snapshot", "transitions", "context", "profile", "history"] {
+            assert_eq!(a[k], b[k], "{k}");
+        }
+        assert_eq!(
+            frame_value(&r, "detection.update"),
+            reference_frame(&r, "detection.update")
+        );
+    }
+
+    /// The merge fix for the trade-off the C1 judge found: with no detection subscriber no frame
+    /// is built, so `accept` must not make any JSON (a busy market accepts every second).
+    #[test]
+    fn accept_makes_no_json_until_a_frame_asks_for_it() {
+        let r = Runtime::new("fixture", None, "test-policy".into());
+        let epoch = r.reset(true, "fixture");
+        let snap = |v: u64| json!({"schema": 1, "recent": [episode("r1", v)], "active": []});
+        for v in 0..3 {
+            r.accept(Capture {
+                epoch: epoch.clone(),
+                snapshot: Some(snap(v)),
+                transitions: vec![json!({"transition_id": format!("t{v}")})],
+                input_watermark: 10 + v,
+                context: json!({"v": v}),
+                profile: json!({"p": 1}),
+                ..Capture::default()
+            });
+        }
+        let unmade = |r: &Runtime| {
+            let s = r.state.lock().unwrap();
+            (
+                s.snapshot.json.is_none(),
+                s.context.json.is_none(),
+                s.profile.json.is_none(),
+                s.transitions
+                    .iter()
+                    .filter(|t| t.json.get().is_none())
+                    .count(),
+            )
+        };
+        assert_eq!(unmade(&r), (true, true, true, 3));
+        // The first frame makes everything once and stores it back.
+        let first = r.frame("detection.update").2;
+        assert_eq!(unmade(&r), (false, false, false, 0));
+        assert_eq!(r.frame("detection.update").2, first);
+        // A new snapshot, context and transition: only those are unmade; the profile keeps its
+        // JSON.
+        r.accept(Capture {
+            epoch: epoch.clone(),
+            snapshot: Some(snap(9)),
+            transitions: vec![json!({"transition_id": "t9"})],
+            input_watermark: 20,
+            context: json!({"v": 9}),
+            profile: json!({"p": 1}),
+            ..Capture::default()
+        });
+        assert_eq!(unmade(&r), (true, true, false, 1));
+        let next: Value = serde_json::from_str(&r.frame("detection.update").2).unwrap();
+        assert_eq!(next["snapshot"]["recent"][0], episode("r1", 9));
+        assert_eq!(next["transitions"].as_array().unwrap().len(), 4);
+        assert_eq!(next, reference_frame(&r, "detection.update"));
     }
 }
