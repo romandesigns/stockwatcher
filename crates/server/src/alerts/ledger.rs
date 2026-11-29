@@ -293,6 +293,15 @@ fn decision_line(
         line["margin"] = json!(b.margin);
         line["nth"] = json!(b.nth);
     }
+    if let Some(crate::rocket::NoticeDetail::LStack(b)) = &n.detail {
+        line["detector"] = json!(crate::lstack::ID);
+        line["detector_version"] = json!(b.version);
+        line["lane"] = json!(b.lane.to_string());
+        line["source"] = json!(b.source.as_str());
+        line["score"] = json!(b.prob);
+        line["margin"] = json!(b.margin);
+        line["nth"] = json!(b.nth);
+    }
     if let Some(crate::rocket::NoticeDetail::Pullback(p)) = &n.detail {
         // Persist the frozen observation even when delivery was held. None remains unknown.
         line["mp5_wick"] = json!(p.wick);

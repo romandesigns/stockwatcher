@@ -58,6 +58,8 @@
 //! - **`rw2-vwapr-1`**, **`rw2-level-1`** ([`RW2_VWAPR_1`], [`RW2_LEVEL_1`]): the rework-2
 //!   finalists "VWAP reclaim" and "20-day high break" (`crate::rw2_live`), their own kinds
 //!   (`v2.vwapr`, `v2.level`), on by default.
+//! - **`l-stack-1`** ([`L_STACK_1`]): contest round 2's learned stacker (`crate::lstack`), model
+//!   picks from the stack's own unsent notices (`model.pick`, its own kind), on by default.
 
 use serde_json::Value;
 
@@ -170,7 +172,16 @@ pub const RW2_LEVEL_1: Detector = Detector {
     default_on: true,
 };
 
-pub const ALL: [Detector; 10] = [
+/// Contest round 2 (D3) l-stack-1, model picks from the stack's own unsent notices
+/// ([`NoticeKind::LStack`], `crate::lstack`).
+pub const L_STACK_1: Detector = Detector {
+    id: crate::lstack::ID,
+    version: crate::lstack::VERSION,
+    kinds: &[NoticeKind::LStack],
+    default_on: true,
+};
+
+pub const ALL: [Detector; 11] = [
     RUN,
     X_HALT_1,
     X_FLOAT_1,
@@ -181,6 +192,7 @@ pub const ALL: [Detector; 10] = [
     B_GOOD_2,
     RW2_VWAPR_1,
     RW2_LEVEL_1,
+    L_STACK_1,
 ];
 
 /// The detector that sends `kind`, if it is switchable.
@@ -248,6 +260,7 @@ mod tests {
             NoticeKind::BGood,
             NoticeKind::VwapReclaim,
             NoticeKind::LevelBreak,
+            NoticeKind::LStack,
         ];
         // Only the listed kinds are switchable: the follow-up a Run path makes is not held, and
         // a Signals crossing is gated by rw-mp5-1 in the alerts task, not here.

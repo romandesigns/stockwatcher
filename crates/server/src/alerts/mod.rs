@@ -407,6 +407,8 @@ impl DeskKinds {
             K::BGood => self.model_pick,
             K::VwapReclaim => self.vwap_reclaim,
             K::LevelBreak => self.level_break,
+            // l-stack-1 (`crate::lstack`) is a model pick too: the same device switch.
+            K::LStack => self.model_pick,
         }
     }
 }

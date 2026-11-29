@@ -1025,6 +1025,9 @@ pub(crate) struct Inner {
     /// The alerts task's status lane (B1, [`Market::offer_status_first`]). Beside the sink, not
     /// in it: `AlertSink`'s field list is the contest referee's frozen hook contract.
     status_first: std::sync::OnceLock<tokio::sync::mpsc::Sender<crate::alerts::eval::Input>>,
+    /// l-stack-1's day state (`crate::lstack`): every offered notice, in offer order. Its own
+    /// small lock, taken only in [`Market::offer_notices`], never with the core's.
+    lstack: Mutex<crate::lstack::LStack>,
 }
 
 /// What the market reads from the archive besides the replayed day itself: the root's optional
@@ -1325,6 +1328,7 @@ impl Market {
             evidence: std::sync::OnceLock::new(),
             alerts: std::sync::OnceLock::new(),
             status_first: std::sync::OnceLock::new(),
+            lstack: Mutex::new(crate::lstack::LStack::new()),
         }));
         let board = market.new_context_board();
         let rocket = market.new_rocket_board();
@@ -5342,6 +5346,15 @@ impl Market {
             self.offer_practice(&notices);
             return;
         }
+        // l-stack-1 (crate::lstack) reads every notice offered, in offer order, with the
+        // fresh-install delivery verdict the models were trained on, and appends each of its
+        // picks right after the notice it was picked from. Its own lock, off the core's.
+        let notices = {
+            let switches = crate::alerts::detectors::Switches::parse(None);
+            let desk = crate::alerts::DeskKinds::default();
+            let mut l = self.0.lstack.lock().expect("lstack lock");
+            l.observe_all(notices, |n| desk.wants(n) && !switches.holds(n.kind))
+        };
         // research v2 b-good reads every notice offered (all sources): its alert context and
         // b-good-1's tags (crate::bgood). A brief core lock, as set_runner_spread's.
         {

@@ -255,6 +255,12 @@ pub enum NoticeKind {
     /// crossed its 20-session high on 20× volume and held it 60 s. Switch `levelBreak`, ON by
     /// default; `detectors` id `rw2-level-1`.
     LevelBreak,
+    /// Contest round 2 (D3) l-stack-1 "model pick from the stack's own notices"
+    /// (`crate::lstack`): an unsent notice (Signals trigger, Halt watcher gauge, breakout, Run)
+    /// that one of two frozen models picked from the day's notice stream; its facts in
+    /// [`NoticeDetail::LStack`]. Under the device's model-picks switch (`modelPick`), and the
+    /// runtime detector switch `l-stack-1` (`crate::alerts::detectors`), ON by default.
+    LStack,
 }
 
 impl NoticeKind {
@@ -287,10 +293,11 @@ impl NoticeKind {
             NoticeKind::BGood => "bgood",
             NoticeKind::VwapReclaim => "vwap_reclaim",
             NoticeKind::LevelBreak => "level_break",
+            NoticeKind::LStack => "lstack",
         }
     }
 
-    pub const ALL: [NoticeKind; 27] = [
+    pub const ALL: [NoticeKind; 28] = [
         NoticeKind::New,
         NoticeKind::Breakout,
         NoticeKind::Burst,
@@ -318,6 +325,7 @@ impl NoticeKind {
         NoticeKind::BGood,
         NoticeKind::VwapReclaim,
         NoticeKind::LevelBreak,
+        NoticeKind::LStack,
     ];
 }
 
@@ -369,6 +377,8 @@ pub enum NoticeDetail {
     /// [`NoticeKind::VwapReclaim`] / [`NoticeKind::LevelBreak`]: the bars behind the fire and the
     /// detector's id and version (`crate::rw2_live`).
     Rw2(crate::rw2_live::Rw2Notice),
+    /// [`NoticeKind::LStack`]: the lane, score and source notice behind the pick (`crate::lstack`).
+    LStack(crate::lstack::LStackNotice),
 }
 
 /// An exchange halt's or resumption's facts, from the trading-status feed and the stock's own

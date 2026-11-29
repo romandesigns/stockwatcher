@@ -610,6 +610,9 @@ pub fn data_kind(kind: NoticeKind) -> &'static str {
         NoticeKind::LevelBreak => "v2.level",
         // research v2 b-good-2 (`crate::bgood`): a model's pick, not a Runners path.
         NoticeKind::BGood => "model.pick",
+        // contest round 2's l-stack-1 (`crate::lstack`): a model's pick too, so the same data
+        // kind (clients show it as a model pick); `data.detector` tells the two apart.
+        NoticeKind::LStack => "model.pick",
     }
 }
 
@@ -1145,6 +1148,31 @@ fn panel_message(n: &Notice) -> (String, String, Value) {
                 format!("Model score {:.2}", x.prob),
                 format!("pick {} today", x.nth),
                 "research v2 model".to_owned(),
+            ];
+            (format!("{s} · Model pick{p}"), parts.join(" · "))
+        }
+        // "YMAT · Model pick · $2.71" / "Model score 0.31 · from a Signals trigger · pick 3 today ·
+        // stack model": l-stack-1 (`crate::lstack`) picked one of the stack's own unsent notices.
+        // About 1 in 4 picks hit +10 % first on the development days, so never called a trade.
+        (NoticeKind::LStack, Some(NoticeDetail::LStack(x))) => {
+            data["detector"] = json!(crate::lstack::ID);
+            data["version"] = json!(x.version);
+            data["lane"] = json!(x.lane.to_string());
+            data["source"] = json!(x.source.as_str());
+            data["score"] = json!((x.prob as f64 * 100.0).round() / 100.0);
+            data["nth"] = json!(x.nth);
+            let from = match x.source {
+                NoticeKind::SignalsTrigger => "a Signals trigger",
+                NoticeKind::Halt => "a Halt watcher gauge",
+                NoticeKind::Breakout => "a breakout",
+                NoticeKind::Run => "a Run +20% row",
+                _ => "a stack notice",
+            };
+            let parts = [
+                format!("Model score {:.2}", x.prob),
+                format!("from {from}"),
+                format!("pick {} today", x.nth),
+                "stack model".to_owned(),
             ];
             (format!("{s} · Model pick{p}"), parts.join(" · "))
         }
@@ -2237,6 +2265,14 @@ Alert $2.41 · +5% = $2.53"
                 version: "e4273799d70e".into(),
                 emitted_ns: n.at_ns + 60_000_000,
             })),
+            NoticeKind::LStack => Some(NoticeDetail::LStack(crate::lstack::LStackNotice {
+                lane: 'B',
+                margin: -0.8,
+                prob: 0.31,
+                nth: 3,
+                source: NoticeKind::SignalsTrigger,
+                version: "v".into(),
+            })),
             NoticeKind::N1 => Some(NoticeDetail::N1(crate::n1_live::N1Notice {
                 low: 2.55,
                 high: 2.74,
@@ -2462,6 +2498,13 @@ Alert $2.41 · +5% = $2.53"
             (
                 "YMAT · Model pick · $2.71".into(),
                 "Model score 0.45 · pick 3 today · research v2 model".into()
+            )
+        );
+        assert_eq!(
+            t(NoticeKind::LStack),
+            (
+                "YMAT · Model pick · $2.71".into(),
+                "Model score 0.31 · from a Signals trigger · pick 3 today · stack model".into()
             )
         );
         assert_eq!(

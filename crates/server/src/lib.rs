@@ -27,6 +27,7 @@ pub mod hod;
 pub mod indicators;
 pub mod insights;
 pub mod latency;
+pub mod lstack;
 pub mod market;
 pub mod movers;
 pub mod mp5_gate;
