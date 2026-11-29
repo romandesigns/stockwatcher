@@ -58,6 +58,23 @@
 //! SHFS 04:38 $0.244, XLAB 07:19 $3.53 … 10:18 $3.87, CJMB 08:15 $0.54, MLTX 09:58 $12.77 (after
 //! its 09:30–09:45 stair-step: its first 15 minutes traded under 2× its usual 30-minute volume),
 //! TANH 13:56 $11.49.
+//!
+//! # Pre-market (v3, contest round 2 contestant A2, 2026-11-29)
+//!
+//! Before 09:30 ET (a barrier whose bar is in the pre-market session) a stock also enters when
+//! it is at least [`PRE_REQ`] (+12 %) off its 60-minute low on a fresh 1-hour high, in band,
+//! with at least [`PRE_DOLLARS5`] ($10k) in the last 5 minutes, and no RVOL30 ratio: thin
+//! pre-market tape makes the 3× ratio and $50k floor late or impossible, while a +12 %
+//! pre-market climb is the start of many of the day's runner windows (+20 % off the day's low).
+//! The all-day rule is tried first, so an entry it would make is unchanged; the reasons say
+//! "pre-market climb" when this one made it.
+//!
+//! Evidence (Train only, offline on the v2 cache's 15 s bars, never a `judge` day; scripts in
+//! `outputs\stockwatcher-contest\round2\A2\research`): as an add-on to the baseline stack on the
+//! 24 non-judge days round 1 replayed with the baseline code (`runs\c2-dev`), +7.9 % alerts,
+//! precision v1 +0.47 pp (day-block LB +0.18) and recall +3.70 pp (LB +2.78). Its own stream on
+//! 42 other non-judge days: 20 a day at 24.1 % v1 precision; on a third 42-day set, 21.5 a day at
+//! 21.0 %. After 09:30 the same rule is 4–11 % precise, so it stays pre-market only.
 
 use std::collections::HashMap;
 
@@ -67,7 +84,7 @@ use market_archive::Archive;
 use super::features::RunInputs;
 
 pub const STRATEGY: &str = "running";
-pub const VERSION: &str = "v2";
+pub const VERSION: &str = "v3";
 
 /// Band, dollars.
 pub const BAND: (f64, f64) = (0.10, 25.0);
@@ -81,6 +98,12 @@ pub const DOLLARS5: f64 = 50_000.0;
 pub const RVOL30: f64 = 3.0;
 /// A runaway guard: at most this many running entries a day.
 pub const MAX_PER_DAY: usize = 150;
+
+/// **Pre-market climb** (v3, contest round 2, A2; module docs "Pre-market"): before 09:30 ET a
+/// stock also enters at `PRE_REQ` off the 60-min low with `PRE_DOLLARS5` in 5 minutes and no
+/// RVOL30 ratio, on the same fresh 1-hour high and band.
+pub const PRE_REQ: f64 = 0.12;
+pub const PRE_DOLLARS5: f64 = 10_000.0;
 
 /// The per-symbol facts the rule needs, from the archive's raw daily bars before the day.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -103,6 +126,8 @@ pub struct Entry {
     pub dollars5: f64,
     /// `None` without an ADV.
     pub rvol30: Option<f64>,
+    /// Entered by the pre-market climb ([`PRE_REQ`]), not the all-day rule.
+    pub pre_market: bool,
 }
 
 impl Entry {
@@ -116,7 +141,9 @@ impl Entry {
             "new 1-hour high".to_string(),
             format!("${} in 5 min", short_dollars(self.dollars5)),
         ];
-        if let Some(r) = self.rvol30 {
+        if self.pre_market {
+            v.push("pre-market climb".to_string());
+        } else if let Some(r) = self.rvol30 {
             v.push(format!("{r:.1}× usual volume"));
         }
         v
@@ -137,27 +164,28 @@ pub fn required(f: Option<&Fact>) -> f64 {
         .map_or(CAP, |v| (K * v).clamp(FLOOR, CAP))
 }
 
-/// The rule (module docs) on one barrier's inputs. `None`: no entry.
+/// The all-day rule (module docs) on one barrier's inputs. `None`: no entry.
+#[cfg(test)]
 pub(crate) fn decide(x: &RunInputs, f: Option<&Fact>) -> Option<Entry> {
-    if !(BAND.0..=BAND.1).contains(&x.price) || !x.fresh_high60 || x.dollars5 < DOLLARS5 {
+    decide_at(x, f, false)
+}
+
+/// The rule at a barrier of the pre-market session (`pre_market`) or not: the all-day rule,
+/// and before 09:30 ET the pre-market climb when the all-day rule does not hold (module docs,
+/// "Pre-market").
+pub(crate) fn decide_at(x: &RunInputs, f: Option<&Fact>, pre_market: bool) -> Option<Entry> {
+    if !(BAND.0..=BAND.1).contains(&x.price) || !x.fresh_high60 {
         return None;
     }
     if x.base_low.is_nan() || x.base_low <= 0.0 {
         return None;
     }
     let gain = x.price / x.base_low - 1.0;
-    let req = required(f);
-    if gain < req {
-        return None;
-    }
     let rvol30 = f
         .and_then(|f| f.adv)
         .filter(|a| *a > 0.0)
         .map(|a| x.vol30 / (a * 30.0 / 390.0));
-    if rvol30.is_some_and(|r| r < RVOL30) {
-        return None;
-    }
-    Some(Entry {
+    let entry = |req: f64, pre_market: bool| Entry {
         price: x.price,
         base_low: x.base_low,
         low_age_s: x.base_low_ago * 15,
@@ -165,7 +193,16 @@ pub(crate) fn decide(x: &RunInputs, f: Option<&Fact>) -> Option<Entry> {
         req,
         dollars5: x.dollars5,
         rvol30,
-    })
+        pre_market,
+    };
+    let req = required(f);
+    if x.dollars5 >= DOLLARS5 && gain >= req && !rvol30.is_some_and(|r| r < RVOL30) {
+        return Some(entry(req, false));
+    }
+    if pre_market && x.dollars5 >= PRE_DOLLARS5 && gain >= PRE_REQ {
+        return Some(entry(PRE_REQ, true));
+    }
+    None
 }
 
 /// [`Fact`]s for every symbol with enough raw daily bars before `day`. Reads up to 30 files of
@@ -302,5 +339,59 @@ mod tests {
         assert!(decide(&x(11.5, 10.0), Some(&busy)).is_none());
         assert!(decide(&x(26.0, 20.0), None).is_none(), "above the band");
         assert!(decide(&x(0.13, 0.09), None).is_some(), "$0.10 is in");
+    }
+
+    /// v3: before 09:30 a +12 % climb on a fresh hour high with $10k in 5 minutes enters, with
+    /// no RVOL30 ratio; the same inputs after the open do not.
+    #[test]
+    fn the_pre_market_climb_enters_at_twelve_percent_with_ten_thousand_dollars() {
+        // A busy name: 30 minutes of 1M shares is 1.3× its usual, under the all-day 3×.
+        let busy = Fact {
+            vol: Some(0.10),
+            adv: Some(1e7),
+        };
+        let mut i = x(11.25, 10.0);
+        i.dollars5 = 12_000.0;
+        assert!(decide(&i, Some(&busy)).is_none(), "the all-day rule");
+        assert!(
+            decide_at(&i, Some(&busy), false).is_none(),
+            "after the open"
+        );
+        let e = decide_at(&i, Some(&busy), true).expect("pre-market climb");
+        assert!(e.pre_market);
+        assert_eq!(e.req, PRE_REQ);
+        assert_eq!(e.reasons().last().unwrap(), "pre-market climb");
+        // Under +12 %, under $10k, no fresh hour high or out of band: no entry.
+        assert!(decide_at(&x(11.15, 10.0), Some(&busy), true).is_none());
+        i.dollars5 = 9_000.0;
+        assert!(decide_at(&i, Some(&busy), true).is_none());
+        let mut i = x(11.25, 10.0);
+        i.dollars5 = 12_000.0;
+        i.fresh_high60 = false;
+        assert!(decide_at(&i, Some(&busy), true).is_none());
+        assert!(
+            decide_at(&x(28.0, 25.0), None, true).is_none(),
+            "above the band"
+        );
+        // No facts at all (a new listing): the climb still applies before the open.
+        let mut n = x(1.13, 1.0);
+        n.dollars5 = 10_000.0;
+        assert!(decide_at(&n, None, true).is_some_and(|e| e.pre_market));
+    }
+
+    /// v3 never changes what the all-day rule enters, pre-market or not.
+    #[test]
+    fn the_all_day_rule_wins_before_the_open_when_it_holds() {
+        let quiet = Fact {
+            vol: Some(0.02),
+            adv: Some(1e6),
+        };
+        let e = decide_at(&x(11.05, 10.0), Some(&quiet), true).expect("all-day rule at +10 %");
+        assert!(!e.pre_market);
+        assert_eq!(e.req, FLOOR);
+        assert_eq!(
+            decide_at(&x(11.5, 10.0), Some(&quiet), true).map(|e| e.req),
+            decide(&x(11.5, 10.0), Some(&quiet)).map(|e| e.req)
+        );
     }
 }

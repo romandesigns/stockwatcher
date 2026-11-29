@@ -2473,7 +2473,11 @@ impl RocketBoard {
             }
             if self.running_facts_date == self.date
                 && let Some(x) = features::run_inputs(s, b)
-                && let Some(e) = running::decide(&x, self.running_facts.get(&*s.symbol))
+                && let Some(e) = running::decide_at(
+                    &x,
+                    self.running_facts.get(&*s.symbol),
+                    b.session == Some(market_events::session::SessionKind::Pre),
+                )
             {
                 running.push((s.symbol.clone(), e));
             }
