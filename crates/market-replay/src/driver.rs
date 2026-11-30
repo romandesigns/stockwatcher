@@ -185,6 +185,21 @@ struct Driver {
     /// Play, pause or speed applied during the paced tick: it stops its catch-up (the target it
     /// was running to belongs to the old pacing) and confirms with a `Clock`.
     repaced: bool,
+    /// A seek's or day switch's catch-up is running (after its `Reset` or `FastForward`):
+    /// commands are read during it ([`Driver::during_catch_up`]).
+    catching_up: bool,
+    /// A newer seek or day switch arrived during the catch-up: it stops, and that command runs
+    /// next (it is at the front of `deferred`).
+    interrupted: bool,
+    /// The target of a catch-up that was abandoned for a newer seek or day switch, until another
+    /// catch-up completes. The consumer is still rebuilding meanwhile; if that newer command
+    /// changes nothing (a refused day), the abandoned catch-up is finished instead, so the
+    /// consumer always gets its closing `Clock` over a complete state.
+    pending_target: Option<UnixNanos>,
+    /// The running catch-up's target: what the state and the replies to commands answered
+    /// during it report as `now` (the seek's time, as a rebuild always reported), never the
+    /// half-way point the catch-up has reached.
+    catch_up_to: Option<UnixNanos>,
 }
 
 struct Closed;
@@ -199,7 +214,7 @@ impl Driver {
     fn clock(&self) -> ClockState {
         ClockState {
             mode: ClockMode::Replay,
-            now: self.core.now(),
+            now: self.catch_up_to.unwrap_or(self.core.now()),
             speed: self.speed,
             playing: self.playing,
             day: Some(self.core.source().day()),
@@ -219,7 +234,7 @@ impl Driver {
                 let got = tokio::select! {
                     biased;
                     room = out.reserve() => Flushed::Room(room),
-                    cmd = self.cmds.recv(), if self.pacing && self.cmds_open => Flushed::Command(cmd),
+                    cmd = self.cmds.recv(), if (self.pacing || self.catching_up) && self.cmds_open => Flushed::Command(cmd),
                 };
                 match got {
                     Flushed::Room(room) => break room,
@@ -249,6 +264,9 @@ impl Driver {
             self.cmds_open = false;
             return;
         };
+        if self.catching_up {
+            return self.during_catch_up(cmd, reply);
+        }
         if !self.deferred.is_empty() {
             self.deferred.push_back((cmd, reply));
             return;
@@ -288,6 +306,7 @@ impl Driver {
     async fn fail(&mut self, err: String) -> Result<(), Closed> {
         tracing::error!(error = %err, "replay source failed; pausing");
         self.playing = false;
+        self.catch_up_to = None;
         self.buf.clear();
         self.out
             .send(FeedItem::Error(err))
@@ -296,13 +315,94 @@ impl Driver {
         self.emit_clock().await
     }
 
+    /// A command read during a seek's catch-up (2026-11-30: the Practice page looked dead for
+    /// as long as the catch-ups queued behind each other took, tens of minutes). Play, pause
+    /// and speed apply now and ride on the closing `Clock`. A seek or day switch stops the
+    /// catch-up and runs next; what it makes moot (earlier seeks and steps) is answered without
+    /// running, and the play, pause and speed changes waiting with them apply now, so the front
+    /// of `deferred` is always a day switch or a seek: nothing that would close the consumer's
+    /// rebuild with a `Clock` over a half-built state. A step waits for the catch-up.
+    fn during_catch_up(&mut self, cmd: Command, reply: Option<Reply>) {
+        match cmd {
+            Command::Seek(_) | Command::Day(_) => {
+                let mut kept = VecDeque::new();
+                let mut answered = Vec::new();
+                for (c, r) in std::mem::take(&mut self.deferred) {
+                    match c {
+                        Command::Day(_) => kept.push_back((c, r)),
+                        // A step pauses; the seek after it decides the position.
+                        Command::Step | Command::StepInterval(_) => {
+                            self.playing = false;
+                            answered.extend(r);
+                        }
+                        Command::Seek(_) => answered.extend(r),
+                        Command::Play => {
+                            self.playing = true;
+                            answered.extend(r);
+                        }
+                        Command::Pause => {
+                            self.playing = false;
+                            answered.extend(r);
+                        }
+                        Command::Speed(s) => {
+                            self.speed = s;
+                            answered.extend(r);
+                        }
+                    }
+                }
+                kept.push_back((cmd, reply));
+                self.deferred = kept;
+                self.interrupted = true;
+                let c = self.clock();
+                self.state.send_replace(c.clone());
+                for r in answered {
+                    let _ = r.send(Ok(c.clone()));
+                }
+            }
+            Command::Step | Command::StepInterval(_) => self.deferred.push_back((cmd, reply)),
+            _ if !self.deferred.is_empty() => self.deferred.push_back((cmd, reply)),
+            Command::Play | Command::Pause | Command::Speed(_) => {
+                match cmd {
+                    Command::Play => self.playing = true,
+                    Command::Pause => self.playing = false,
+                    Command::Speed(s) => self.speed = s,
+                    _ => unreachable!("matched above"),
+                }
+                let c = self.clock();
+                self.state.send_replace(c.clone());
+                if let Some(reply) = reply {
+                    let _ = reply.send(Ok(c));
+                }
+            }
+        }
+    }
+
+    /// The commands already waiting, without blocking: a flush that never waits for room never
+    /// looks at them otherwise.
+    fn read_commands(&mut self) {
+        while self.cmds_open {
+            match self.cmds.try_recv() {
+                Ok(cmd) => self.during_flush(Some(cmd)),
+                Err(mpsc::error::TryRecvError::Empty) => break,
+                Err(mpsc::error::TryRecvError::Disconnected) => self.cmds_open = false,
+            }
+        }
+    }
+
     /// Advances to `until` in batches, flushing each. A paced run (a tick) stops early once play,
-    /// pause or speed changed during one of its flushes.
+    /// pause or speed changed during one of its flushes; a catch-up, once a newer seek or day
+    /// switch arrived.
     async fn run_to(&mut self, until: UnixNanos) -> Result<(), Closed> {
         loop {
             match self.core.advance(until, self.opts.batch, &mut self.buf) {
                 Ok(reached) => {
                     self.flush().await?;
+                    if self.catching_up {
+                        self.read_commands();
+                        if self.interrupted {
+                            return Ok(());
+                        }
+                    }
                     if reached || (self.pacing && self.repaced) {
                         return Ok(());
                     }
@@ -316,7 +416,31 @@ impl Driver {
         }
     }
 
+    fn clamp_to_day(&self, t: UnixNanos) -> UnixNanos {
+        UnixNanos(
+            t.nanos()
+                .clamp(self.core.start().nanos(), self.core.end().nanos()),
+        )
+    }
+
+    /// A seek: forward (at or after now, including a catch-up abandoned part-way) runs on from
+    /// here behind a `FastForward`; back rewinds and rebuilds from the start of the day.
     async fn seek(&mut self, to: UnixNanos) -> Result<(), Closed> {
+        let to = self.clamp_to_day(to);
+        if to < self.core.now() {
+            return self.rewind(to).await;
+        }
+        let mut target = self.clock();
+        target.now = to;
+        self.out
+            .send(FeedItem::FastForward(target))
+            .await
+            .map_err(|_| Closed)?;
+        self.catch_up(to).await
+    }
+
+    /// Re-reads the day from its start and rebuilds up to `to`.
+    async fn rewind(&mut self, to: UnixNanos) -> Result<(), Closed> {
         if let Err(e) = self.core.reset() {
             return self.fail(e).await;
         }
@@ -326,17 +450,32 @@ impl Driver {
     /// The rebuild half of a seek, on a core already at the start of its day: `Reset`, the
     /// catch-up to `to` (clamped to the day), then the closing `Clock`.
     async fn rebuild(&mut self, to: UnixNanos) -> Result<(), Closed> {
-        let to = UnixNanos(
-            to.nanos()
-                .clamp(self.core.start().nanos(), self.core.end().nanos()),
-        );
+        let to = self.clamp_to_day(to);
         let mut target = self.clock();
         target.now = to;
         self.out
             .send(FeedItem::Reset(target))
             .await
             .map_err(|_| Closed)?;
-        self.run_to(to).await?;
+        self.catch_up(to).await
+    }
+
+    /// Runs to `to` reading commands as it goes, then sends the closing `Clock`, unless a newer
+    /// seek or day switch stopped it (that command closes the rebuild instead).
+    async fn catch_up(&mut self, to: UnixNanos) -> Result<(), Closed> {
+        self.catching_up = true;
+        self.interrupted = false;
+        self.catch_up_to = Some(to);
+        let ran = self.run_to(to).await;
+        self.catching_up = false;
+        ran?;
+        if std::mem::take(&mut self.interrupted) {
+            // `catch_up_to` stays: the next command's catch-up replaces it.
+            self.pending_target = Some(to);
+            return Ok(());
+        }
+        self.catch_up_to = None;
+        self.pending_target = None;
         self.reanchor();
         self.emit_clock().await
     }
@@ -399,7 +538,17 @@ impl Driver {
                 self.reanchor();
             }
             Command::Seek(t) => return self.seek(t).await.map(Ok),
-            Command::Day(day) => return self.switch_day(day).await,
+            Command::Day(day) => {
+                let switched = self.switch_day(day).await?;
+                // A refused day changed nothing, but it may have stopped a catch-up part-way
+                // (`during_catch_up`): finish that one, so the consumer's rebuild closes.
+                if switched.is_err()
+                    && let Some(to) = self.pending_target.take()
+                {
+                    self.catch_up(to).await?;
+                }
+                return Ok(switched);
+            }
         }
         self.emit_clock().await.map(Ok)
     }
@@ -492,13 +641,17 @@ pub fn spawn(
         deferred: VecDeque::new(),
         pacing: false,
         repaced: false,
+        catching_up: false,
+        interrupted: false,
+        pending_target: None,
+        catch_up_to: None,
         opts,
     };
     d.state.send_replace(d.clock());
     let state = d.state.subscribe();
     tokio::spawn(async move {
         let start = d.opts.start.unwrap_or(d.core.start());
-        if d.seek(start).await.is_err() {
+        if d.rewind(start).await.is_err() {
             return;
         }
         loop {

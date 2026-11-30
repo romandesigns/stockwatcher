@@ -236,6 +236,9 @@ impl Sim {
                         rebuilding: true,
                     };
                 }
+                // A seek forward keeps the bar book (it runs on from where it is) but is as
+                // silent as a rebuild until its closing `Clock`.
+                FeedItem::FastForward(_) => live.rebuilding = true,
                 FeedItem::Clock(_) => live.rebuilding = false,
                 FeedItem::Error(_) | FeedItem::Link(_) => {}
                 // A day switch: REST and the asset list follow the new day from here; the `Reset`

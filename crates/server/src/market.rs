@@ -3929,6 +3929,18 @@ impl Market {
                 paper.reset();
                 self.publish_paper(&paper, &[]);
             }
+            // A seek forward (market_replay "Virtual time"): everything derived is kept and the
+            // items that follow run the day on to the target, silent as a rebuild (the same
+            // flag, so every channel holds back and the closing `Clock` resyncs every client
+            // over the finished state). Before, a forward seek rebuilt from 04:00, which at
+            // ~6x real time during the session took tens of minutes on a whole-market day.
+            FeedItem::FastForward(_) => {
+                self.0.core.lock().expect("core lock").rebuilding = true;
+                // Time travel resets the account, forward too (the same contract as a seek).
+                let mut paper = self.0.paper.lock().expect("paper lock");
+                paper.reset();
+                self.publish_paper(&paper, &[]);
+            }
             FeedItem::Clock(c) => {
                 let frame = clock_frame(&c);
                 let now = c.now;

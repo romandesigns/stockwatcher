@@ -280,14 +280,21 @@ async fn driver_seek_matches_linear_state() {
     .unwrap();
     let consumer = tokio::spawn(async move {
         let mut engine = ChartEngine::default();
-        let mut resets = 0;
+        let mut seeks = 0;
+        let mut forward = 0;
         while let Some(i) = rx.recv().await {
             match &i {
                 FeedItem::Reset(_) => {
-                    resets += 1;
+                    seeks += 1;
                     engine = ChartEngine::default();
                 }
-                FeedItem::Clock(c) if resets == 2 && !c.playing => return (engine, c.clone()),
+                FeedItem::FastForward(_) => {
+                    seeks += 1;
+                    forward += 1;
+                }
+                FeedItem::Clock(c) if seeks == 2 && !c.playing => {
+                    return (engine, c.clone(), forward);
+                }
                 _ => {}
             }
             feed(&mut engine, std::slice::from_ref(&i));
@@ -295,13 +302,219 @@ async fn driver_seek_matches_linear_state() {
         panic!("stream ended");
     });
     h.command(Command::Seek(target)).await.unwrap();
-    let (engine, clock) = consumer.await.unwrap();
+    let (engine, clock, forward) = consumer.await.unwrap();
     assert_eq!(clock.now, target);
+    assert_eq!(forward, 1, "09:00 to 11:02 is a seek forward");
     let mut core = ReplayCore::new(src.clone(), 1_000_000_000).unwrap();
     let mut linear = ChartEngine::default();
     let items = run_core_to(&mut core, target);
     feed(&mut linear, &items);
     assert_same_state(&engine, &linear, &src.symbols());
+}
+
+/// A consumer that keeps the engine across a `FastForward` and rebuilds it on a `Reset`, as the
+/// server's market does; it returns at the first `Clock` at `until`.
+async fn follow_until(
+    rx: &mut tokio::sync::mpsc::Receiver<FeedItem>,
+    engine: &mut ChartEngine,
+    until: UnixNanos,
+) -> (Vec<FeedItem>, market_replay::ClockState) {
+    let mut seen = Vec::new();
+    while let Some(i) = rx.recv().await {
+        match &i {
+            FeedItem::Reset(_) => *engine = ChartEngine::default(),
+            FeedItem::Clock(c) if c.now == until => {
+                let c = c.clone();
+                seen.push(i);
+                return (seen, c);
+            }
+            _ => {}
+        }
+        feed(engine, std::slice::from_ref(&i));
+        seen.push(i);
+    }
+    panic!("stream ended");
+}
+
+fn linear_engine(src: &Arc<dyn EventSource>, to: UnixNanos) -> ChartEngine {
+    let mut core = ReplayCore::new(src.clone(), 1_000_000_000).unwrap();
+    let mut linear = ChartEngine::default();
+    feed(&mut linear, &run_core_to(&mut core, to));
+    linear
+}
+
+/// 2026-11-30, production: a forward seek ("Next alert", a drag forward) re-read the whole day
+/// from its start, and a whole-market day replays at only ~6x real time during the session, so
+/// the Practice page sat on the old clock for tens of minutes. Forward now runs on from now.
+#[tokio::test]
+async fn a_forward_seek_runs_on_from_now_and_a_backward_one_rebuilds() {
+    let (_tmp, src) = fixture_source();
+    let start = et(day(), 9, 30, 0, 0).unwrap();
+    let ahead = et(day(), 11, 0, 0, 0).unwrap();
+    let back = et(day(), 10, 0, 0, 0).unwrap();
+    let (h, mut rx) = spawn(
+        src.clone(),
+        ReplayOptions {
+            start: Some(start),
+            autoplay: false,
+            ..ReplayOptions::default()
+        },
+    )
+    .unwrap();
+    let mut engine = ChartEngine::default();
+    follow_until(&mut rx, &mut engine, start).await;
+
+    // Sent from a task: the catch-up waits for this test to read.
+    let seek = tokio::spawn({
+        let h = h.clone();
+        async move { h.command(Command::Seek(ahead)).await }
+    });
+    let (items, clock) = follow_until(&mut rx, &mut engine, ahead).await;
+    seek.await.unwrap().unwrap();
+    assert_eq!(clock.now, ahead);
+    assert!(matches!(items.first(), Some(FeedItem::FastForward(c)) if c.now == ahead));
+    assert!(!items.iter().any(|i| matches!(i, FeedItem::Reset(_))));
+    let mut already = ReplayCore::new(src.clone(), 1_000_000_000).unwrap();
+    let before_start = events_of(&run_core_to(&mut already, start)).len();
+    let mut all = ReplayCore::new(src.clone(), 1_000_000_000).unwrap();
+    let up_to_ahead = events_of(&run_core_to(&mut all, ahead)).len();
+    assert!(before_start > 0, "the fixture has prints before 09:30");
+    assert_eq!(
+        events_of(&items).len(),
+        up_to_ahead - before_start,
+        "only the prints after now are replayed"
+    );
+    assert_same_state(&engine, &linear_engine(&src, ahead), &src.symbols());
+
+    let seek = tokio::spawn({
+        let h = h.clone();
+        async move { h.command(Command::Seek(back)).await }
+    });
+    let (items, _) = follow_until(&mut rx, &mut engine, back).await;
+    seek.await.unwrap().unwrap();
+    assert!(matches!(items.first(), Some(FeedItem::Reset(c)) if c.now == back));
+    assert_same_state(&engine, &linear_engine(&src, back), &src.symbols());
+}
+
+/// The owner's taps on a page that looked frozen (2026-11-30): each queued seek used to run in
+/// turn, each a full rebuild. Now play, pause and speed apply during a catch-up, a newer seek
+/// stops the one in progress, and a seek it makes moot is answered without running.
+#[tokio::test(start_paused = true)]
+async fn a_newer_seek_stops_the_catch_up_in_progress() {
+    let (_tmp, src) = fixture_source();
+    let start = et(day(), 9, 30, 0, 0).unwrap();
+    let far = et(day(), 15, 0, 0, 0).unwrap();
+    let moot = et(day(), 10, 0, 0, 0).unwrap();
+    let last = et(day(), 10, 30, 0, 0).unwrap();
+    let (h, mut rx) = spawn(
+        src.clone(),
+        ReplayOptions {
+            start: Some(start),
+            autoplay: false,
+            batch: 8,
+            channel: 16,
+            ..ReplayOptions::default()
+        },
+    )
+    .unwrap();
+    let mut engine = ChartEngine::default();
+    let (startup, _) = follow_until(&mut rx, &mut engine, start).await;
+    // The seek far ahead fills the channel and stalls in its flush: nobody reads.
+    let far_seek = tokio::spawn({
+        let h = h.clone();
+        async move { h.command(Command::Seek(far)).await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!far_seek.is_finished(), "the catch-up is stalled");
+    let speed = tokio::time::timeout(
+        Duration::from_millis(50),
+        h.command(Command::Speed(Speed::Times(30))),
+    )
+    .await
+    .expect("speed answered during a catch-up")
+    .unwrap();
+    assert_eq!(speed.speed, Speed::Times(30));
+    let play = tokio::time::timeout(Duration::from_millis(50), h.command(Command::Play))
+        .await
+        .expect("play answered during a catch-up")
+        .unwrap();
+    assert!(play.playing);
+    let moot_seek = tokio::spawn({
+        let h = h.clone();
+        async move { h.command(Command::Seek(moot)).await }
+    });
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let last_seek = tokio::spawn({
+        let h = h.clone();
+        async move { h.command(Command::Seek(last)).await }
+    });
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert!(
+        moot_seek.is_finished(),
+        "a seek a newer one makes moot is answered without running"
+    );
+    moot_seek.await.unwrap().unwrap();
+    // Reading again: the far catch-up stops, and the newest seek lands.
+    let (items, clock) = follow_until(&mut rx, &mut engine, last).await;
+    assert_eq!(clock.now, last);
+    assert!(
+        clock.playing,
+        "play applied during the catch-up rides on the clock"
+    );
+    assert_eq!(clock.speed, Speed::Times(30));
+    far_seek.await.unwrap().unwrap();
+    last_seek.await.unwrap().unwrap();
+    assert!(
+        !items
+            .iter()
+            .any(|i| matches!(i, FeedItem::Clock(c) if c.now != last)),
+        "no Clock closes the rebuild before the newest seek lands"
+    );
+    let mut all = ReplayCore::new(src.clone(), 1_000_000_000).unwrap();
+    let to_far = events_of(&run_core_to(&mut all, far)).len();
+    assert!(
+        events_of(&startup).len() + events_of(&items).len() < to_far,
+        "the catch-up to 15:00 was not run to its end"
+    );
+    assert_same_state(&engine, &linear_engine(&src, last), &src.symbols());
+}
+
+/// A day switch that is refused after it stopped a catch-up: the catch-up is finished, so the
+/// consumer's rebuild still closes with a `Clock` over a complete state.
+#[tokio::test(start_paused = true)]
+async fn a_refused_day_during_a_catch_up_finishes_it() {
+    let (_tmp, src) = fixture_source();
+    let start = et(day(), 9, 30, 0, 0).unwrap();
+    let far = et(day(), 12, 0, 0, 0).unwrap();
+    let (h, mut rx) = spawn(
+        src.clone(),
+        ReplayOptions {
+            start: Some(start),
+            autoplay: false,
+            batch: 8,
+            channel: 16,
+            ..ReplayOptions::default()
+        },
+    )
+    .unwrap();
+    let mut engine = ChartEngine::default();
+    follow_until(&mut rx, &mut engine, start).await;
+    let far_seek = tokio::spawn({
+        let h = h.clone();
+        async move { h.command(Command::Seek(far)).await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let missing = NaiveDate::from_ymd_opt(2026, 10, 13).unwrap();
+    let day_switch = tokio::spawn({
+        let h = h.clone();
+        async move { h.command(Command::Day(missing)).await }
+    });
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let (_, clock) = follow_until(&mut rx, &mut engine, far).await;
+    assert_eq!(clock.now, far);
+    far_seek.await.unwrap().unwrap();
+    assert!(day_switch.await.unwrap().is_err());
+    assert_same_state(&engine, &linear_engine(&src, far), &src.symbols());
 }
 
 /// Two fixture days of one archive with different symbol sets, the source opened on `day()`.
@@ -334,23 +547,26 @@ async fn day_switch_announces_the_source_then_rebuilds_like_a_seek_at_the_start_
         },
     )
     .unwrap();
-    // The initial catch-up ends with its Clock; then only the switch's items arrive.
+    // The initial catch-up ends with its Clock; then only the switch's items arrive. The switch
+    // is sent after that Clock: one sent during the catch-up would stop it (during_catch_up).
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
     let consumer = tokio::spawn(async move {
         let mut items = Vec::new();
-        let mut caught_up = false;
+        let mut ready = Some(ready_tx);
         while let Some(i) = rx.recv().await {
             let clock = matches!(i, FeedItem::Clock(_));
-            if caught_up {
+            if ready.is_none() {
                 items.push(i);
                 if clock {
                     return items;
                 }
             } else if clock {
-                caught_up = true;
+                let _ = ready.take().unwrap().send(());
             }
         }
         panic!("stream ended");
     });
+    ready_rx.await.unwrap();
     let s = h.command(Command::Day(other)).await.unwrap();
     assert_eq!(s.day, Some(other));
     assert_eq!(s.now, et(other, 10, 40, 0, 0).unwrap());

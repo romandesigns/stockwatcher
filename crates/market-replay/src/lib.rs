@@ -37,7 +37,19 @@
 //! delivered event. Seek to `T` emits [`FeedItem::Reset`], then re-reads the day from the start and
 //! emits every item up to `T` (consumers rebuild their state silently and resume on the next
 //! [`FeedItem::Clock`]); that is how a seek rebuilds the engine deterministically from the session
-//! start rather than patching state. Step-interval moves now to the next multiple of the interval
+//! start rather than patching state. A seek forward (`T` at or after now) skips the re-read: it
+//! emits [`FeedItem::FastForward`] and then every item from now up to `T`, which leaves the engine
+//! exactly where the rebuild would (the paragraph above), without replaying the hours already
+//! replayed. A whole-market day replays only ~6× faster than real time once the regular session
+//! is under way (2026-11-30, production), so a rebuild from 04:00 to late morning took tens of
+//! minutes and made every forward seek ("Next alert", a drag forward) look dead.
+//!
+//! Commands are read during a catch-up too. Play, pause and speed apply at once and ride on the
+//! closing `Clock`; a newer seek or day switch abandons the catch-up in progress and runs instead
+//! (a later target continues from where the catch-up got to, an earlier one rebuilds), and the
+//! steps and seeks it makes moot are answered without running. Before, every queued command ran
+//! in turn, each a full rebuild, so a few taps on a frozen-looking page queued an hour of them.
+//! Step-interval moves now to the next multiple of the interval
 //! (inclusive, like everything else: events delivered exactly at the boundary are emitted).
 //!
 //! # Switching days
@@ -118,6 +130,12 @@ pub enum FeedItem {
     /// Drop all derived state: the items that follow replay the day from its start up to
     /// `clock.now`, and the next `Clock` ends the rebuild.
     Reset(ClockState),
+    /// A seek forward: derived state is kept, the items that follow run the day on from where it
+    /// is up to `clock.now`, and the next `Clock` ends the catch-up, as after a `Reset`. A
+    /// consumer stays silent meanwhile exactly as it does while rebuilding. The engine state at
+    /// the target is the same as a rebuild's (module docs, "The engine clock"); only the re-read
+    /// of the day from its start is skipped.
+    FastForward(ClockState),
     /// The source failed (e.g. a corrupt record); replay paused.
     Error(String),
     /// The replay switched to another day ([`Command::Day`]). Always immediately followed by the
