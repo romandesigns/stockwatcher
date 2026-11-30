@@ -46,6 +46,16 @@ const NO_CANDLES: readonly Candle[] = [];
 const PENDING_DAY_TIMEOUT_MS = 5 * 60_000;
 /** From this window width (the Fold unfolded, sw600dp) the dashboard's cards sit beside the chart. */
 const PANELS_BESIDE_MIN = 600;
+/**
+ * Under this window width the header is compact. Its full row (ticker, price, change, star, the
+ * tape and panels buttons, the Practice chip with its icon, the gear) needs about 420 dp, so on
+ * the Fold's cover screen (322 dp at the emulator's 968 px) the chip and the gear were cut off at
+ * the right edge (backlog B6, 2026-11-30), and a 390 dp phone clipped too. Compact: the change
+ * sits under the price, the chip says "Practice" without its icon, the gaps tighten, and the gear
+ * goes (the tab bar's Settings, right below, opens the same sheet). About 310 dp then, with room
+ * for a five-letter ticker.
+ */
+const HEADER_COMPACT_MAX = 440;
 
 /**
  * The practice screen (the Chart tab; replay parity plan Phase 1, owner 2026-11-23): the chart on
@@ -148,6 +158,7 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
   // The Fold's cover screen or unfolded: the replay bar picks its artboard from this width.
   const { width: windowWidth } = useWindowDimensions();
   const panelsBeside = windowWidth >= PANELS_BESIDE_MIN;
+  const compact = windowWidth < HEADER_COMPACT_MAX;
   const offline = status !== "open";
   const replayDay = currentReplayDay(replayDays.state, clock);
   // The date is the day picker only when there is something to pick (replay mode, days offered).
@@ -186,13 +197,15 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
   return (
     // No bottom inset: the main nav's tab bar sits below this screen and takes the home-indicator inset.
     <View style={[styles.screen, { paddingTop: insets.top + 4, paddingBottom: 4 }]}>
-      <View style={styles.header}>
+      <View style={[styles.header, compact && styles.headerCompact]}>
         <Pressable accessibilityRole="button" accessibilityLabel={`${active ?? "No ticker"}, search tickers`} accessibilityHint="Tap, then press and hold to copy" {...tickerPress} hitSlop={8} style={({ pressed }) => [styles.tickerButton, pressed && { opacity: 0.6 }]}>
           <Text style={styles.symbol}>{active ?? "—"}</Text>
           <Icon name="chevronDown" color={colors.textDim} size={10} />
         </Pressable>
-        <Text style={styles.price}>{last ? formatPrice(last.c) : "—"}</Text>
-        <Text style={[styles.change, { color: change.startsWith("-") ? colors.critical : colors.good }]}>{change}</Text>
+        <View style={compact ? styles.quoteStacked : styles.quote}>
+          <Text style={styles.price}>{last ? formatPrice(last.c) : "—"}</Text>
+          <Text style={[styles.change, { color: change.startsWith("-") ? colors.critical : colors.good }]}>{change}</Text>
+        </View>
         {active && <StarToggle symbol={active} />}
         {/* Time and sales (its button left the replay row in the two-tier redesign; the bar's own
             ticker button is the search now, beside the header ticker's tap). */}
@@ -208,7 +221,7 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
         {/* The practice marker (owner, 2026-11-23: never to be mistaken for live): the replay clock
             and "Practice" in the quiet neutral chip; offline still says so in words. */}
         <View
-          style={[styles.chip, offline ? { backgroundColor: colors.criticalBg } : live ? { backgroundColor: colors.goodBg } : null]}
+          style={[styles.chip, compact && styles.chipCompact, offline ? { backgroundColor: colors.criticalBg } : live ? { backgroundColor: colors.goodBg } : null]}
           accessible
           accessibilityRole="image"
           accessibilityLabel={offline ? `Connection ${status}` : live ? "Live market, simulated trading" : `Practice${replayDay ? `, ${formatDayKey(replayDay)}` : ""}: replay, not live`}
@@ -217,13 +230,15 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
             <Text style={[styles.chipText, { color: colors.critical }]}>{status}</Text>
           ) : (
             <>
-              <Icon name={live ? "live" : "replay"} color={live ? colors.good : colors.textDim} size={15} />
+              {(live || !compact) && <Icon name={live ? "live" : "replay"} color={live ? colors.good : colors.textDim} size={15} />}
               {!live && <Text style={styles.chipText}>Practice</Text>}
             </>
           )}
         </View>
         {/* Settings (owner request 2026-10-18), at the header's right edge as on the web: the search button's
-            round 32 pt chip, neutral, raised while its sheet is open. */}
+            round 32 pt chip, neutral, raised while its sheet is open. Not in the compact header: the tab
+            bar's Settings sits right below it. */}
+        {!compact && (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Settings"
@@ -234,6 +249,7 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
         >
           <Icon name="settings" color={settingsOpen ? colors.accent : colors.textDim} size={15} />
         </Pressable>
+        )}
       </View>
 
       <ZoneNote note={layers.shelves ? zones.note : null} reducedMotion={reducedMotion} gap={SCREEN_GAP} style={styles.zone} />
@@ -380,6 +396,9 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg, paddingHorizontal: SCREEN_PAD, gap: SCREEN_GAP },
   zone: { paddingHorizontal: 2 },
   header: { flexDirection: "row", alignItems: "center", gap: 8 },
+  headerCompact: { gap: 6 },
+  quote: { flexDirection: "row", alignItems: "center", gap: 8 },
+  quoteStacked: { gap: 0 },
   tickerButton: { flexDirection: "row", alignItems: "center", gap: 4 },
   tapeButton: { marginLeft: "auto", width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: colors.bgPanel },
   roundButton: { width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: colors.bgPanel },
@@ -387,6 +406,7 @@ const styles = StyleSheet.create({
   price: { color: colors.text, fontSize: 16, fontVariant: ["tabular-nums"] },
   change: { fontSize: 11, fontVariant: ["tabular-nums"] },
   chip: { flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: colors.bgPanel, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4, alignSelf: "center" },
+  chipCompact: { paddingHorizontal: 8 },
   chipText: { color: colors.textDim, fontSize: 11, fontWeight: "500" },
   // The chart, and unfolded the cards beside it (about 40 % of the width, at most 380 pt).
   body: { flex: 1, flexDirection: "row", gap: SCREEN_GAP },

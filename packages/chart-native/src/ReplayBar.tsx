@@ -100,6 +100,15 @@ export interface ReplayBarProps {
   style?: StyleProp<ViewStyle>;
 }
 
+/**
+ * From this bar width (dp) the cover row also holds the speed chip. The row's other five 44 dp
+ * targets, its gaps and the card's padding take about 274 dp, and the clock ("09:30:00" in 15 pt
+ * monospace) needs about 75 dp more; with the chip that is about 350 dp, so on a narrower bar (the
+ * Fold's cover screen at the emulator's 968 px is a 310 dp bar) the chip clipped the clock
+ * (backlog B6, 2026-11-30). Narrower, the speed lives in "more" only (its segments are there).
+ */
+export const REPLAY_SPEED_CHIP_MIN = 360;
+
 /** The phone has two artboards; a desktop-wide tablet still uses the unfolded one. */
 export function nativeReplayLayout(width: number): Exclude<ReplayBarLayout, "desktop"> {
   return replayBarLayout(width) === "cover" ? "cover" : "fold";
@@ -334,6 +343,7 @@ export function ReplayBar(p: ReplayBarProps) {
   const cover = layout === "cover";
   const inline = replayScrubberInline(layout);
   const details = inline && replayDetailsInline(width);
+  const speedInRow = width >= REPLAY_SPEED_CHIP_MIN;
   const live = clock?.mode === "live";
   const controllable = !!clock && !live;
   const playing = !!clock?.playing;
@@ -490,7 +500,7 @@ export function ReplayBar(p: ReplayBarProps) {
             </>
           )}
           {inline && <View style={s.inlineScrubber}>{micro}</View>}
-          {speedChip}
+          {speedInRow && speedChip}
           <IconButton icon="more" a11y="More replay controls" quiet expanded={expanded} onPress={() => onExpandedChange(!expanded)} />
         </View>
       </View>
