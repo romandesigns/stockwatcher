@@ -130,7 +130,7 @@ pub fn model_b() -> &'static XgbModel {
 
 /// The version every pick and the detector switch carry: lane A's model sha256, first 12 hex
 /// digits (`tests.rs` checks it against the embedded model).
-pub const VERSION: &str = "a9eef56cabde";
+pub const VERSION: &str = "7e5e53ac540e";
 
 pub fn version() -> String {
     VERSION.to_owned()
