@@ -25,6 +25,7 @@ pub enum MarketDataMode {
 /// | `ALPACA_STREAM_BASE` | `wss://stream.data.alpaca.markets` | live only; provider-sim is `ws://127.0.0.1:8791` |
 /// | `ALPACA_STREAM_FEED` | `sip` | live only: `sip`, `iex`, `boats`, `overnight` or `test` (Alpaca's fake `FAKEPACA` stream) |
 /// | `ALPACA_STREAM_NIGHT_FEED` | `boats` | live only, with the `sip` day feed: the feed during the overnight session (20:00–04:00 ET before a trading day; SIP carries nothing then), `boats` or `overnight`; `none` streams the day feed around the clock |
+/// | `ALPACA_READER_QUEUE_MB` | `512` | live only: the most frame text the stream reader holds while the market's ingest is behind, before it drops live frames (`alpaca_stream::client::READER_QUEUE_BYTES`, at least 16). Bigger trades memory and lag for completeness |
 /// | `LIVE_SYMBOLS` | `*` | live only: `*` (whole market) or a comma list |
 /// | `LIVE_RECORD` | `1` | live only: record what the stream delivers into the archive (`ARCHIVE_ROOT/<day>/live/`, `crate::recorder`); `0` turns recording off |
 /// | `LIVE_RECORD_DAYS` | `5` | live recordings kept when no nightly import replaced them (at least 2; never the day being recorded) |
@@ -55,6 +56,8 @@ pub struct LiveConfig {
     pub credentials: Option<AlpacaCredentials>,
     /// Recording into the archive (`crate::recorder`); `None` with `LIVE_RECORD=0`.
     pub record: Option<RecorderConfig>,
+    /// `ALPACA_READER_QUEUE_MB`, in bytes.
+    pub reader_queue_bytes: usize,
 }
 
 impl Default for LiveConfig {
@@ -66,6 +69,7 @@ impl Default for LiveConfig {
             symbols: LiveSymbols::All,
             credentials: None,
             record: Some(RecorderConfig::new(ArchiveConfig::default())),
+            reader_queue_bytes: crate::alpaca_stream::client::READER_QUEUE_BYTES,
         }
     }
 }
@@ -158,6 +162,12 @@ impl ProviderConfig {
                 },
             };
         }
+        if let Some(m) = var("ALPACA_READER_QUEUE_MB") {
+            let mb = m.parse::<usize>().ok().filter(|mb| *mb >= 16).ok_or_else(|| {
+                format!("ALPACA_READER_QUEUE_MB must be a whole number of MiB, at least 16, got {m:?}")
+            })?;
+            c.live.reader_queue_bytes = mb.saturating_mul(1 << 20);
+        }
         if let Some(s) = var("LIVE_SYMBOLS") {
             c.live.symbols = LiveSymbols::parse(&s).map_err(|e| format!("LIVE_SYMBOLS: {e}"))?;
         }
@@ -204,6 +214,23 @@ impl ProviderConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_reader_queue_bound_is_set_in_mib() {
+        let c = ProviderConfig::from_lookup(|_| None).unwrap();
+        assert_eq!(c.live.reader_queue_bytes, 512 << 20);
+        let c =
+            ProviderConfig::from_lookup(|k| (k == "ALPACA_READER_QUEUE_MB").then(|| "1024".into()))
+                .unwrap();
+        assert_eq!(c.live.reader_queue_bytes, 1 << 30);
+        for bad in ["8", "lots", "-1"] {
+            let e = ProviderConfig::from_lookup(|k| {
+                (k == "ALPACA_READER_QUEUE_MB").then(|| bad.to_string())
+            })
+            .unwrap_err();
+            assert!(e.contains("ALPACA_READER_QUEUE_MB"), "{e}");
+        }
+    }
 
     #[test]
     fn defaults_to_replay_and_parses_overrides() {

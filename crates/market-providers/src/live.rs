@@ -8,7 +8,9 @@
 //! The only change to an event is in the rare case the wall clock stepped back.
 //!
 //! With [`LiveOptions::record`] the event then goes to the [`Recorder`] (a non-blocking queue;
-//! `crate::recorder`) before it is handed to the consumer; the session carries the recorder so
+//! `crate::recorder`) before it is handed to the consumer, unless the feed records it itself,
+//! earlier, as the Alpaca stream does ([`LiveFeed::record_into`]: its reader's queue can drop
+//! frames a slow ingest never takes, and the recording must not lose them with it); the session carries the recorder so
 //! the server can ask it for barriers. The recorder also gets the facts its coverage records are
 //! made of (`market_archive::coverage`): the subscription at start, every link change, and the
 //! feed's drop counter. A feed without a link (a channel) is up from the start and down when it
@@ -48,6 +50,15 @@ pub trait LiveFeed: Send {
     /// [`LiveFeed::connect`]; the ordered stream still carries each status in its place.
     fn status_lane(&mut self) -> Option<mpsc::Receiver<MarketEvent>> {
         None
+    }
+    /// Offers the feed the recorder, to record every event itself, as it reads it, ahead of the
+    /// queues a slow consumer can overflow (`alpaca_stream::client`, "Recording tap"). `true`:
+    /// the feed records, stamped exactly as [`LiveProvider`] stamps, and has every event recorded
+    /// before it delivers it (so a barrier still covers whatever the market applied);
+    /// [`LiveProvider`] then appends nothing itself. Called once, before
+    /// [`LiveFeed::drop_counter`] and [`LiveFeed::connect`].
+    fn record_into(&mut self, _rec: &Recorder) -> bool {
+        false
     }
     fn connect(self: Box<Self>) -> Result<mpsc::Receiver<MarketEvent>, ProviderError>;
 }
@@ -138,6 +149,7 @@ impl LiveProvider {
                     creds.clone(),
                 );
                 c.channel = opts.channel;
+                c.reader_queue_bytes = cfg.live.reader_queue_bytes;
                 // Blue Ocean overnight only pairs with SIP by day: an IEX or test day feed is a
                 // deliberate choice, and switching it to BOATS at night would change what it is.
                 if cfg.live.feed == StreamFeed::Sip {
@@ -165,8 +177,10 @@ fn wall_now() -> UnixNanos {
 }
 
 /// Stamps the event's delivery time as its receive time: the stamp the feed gave it (or `now`),
-/// raised to `last` so delivery is monotone like replay's running maximum. Returns it.
-fn stamp(e: &mut MarketEvent, now: UnixNanos, last: i64) -> i64 {
+/// raised to `last` so delivery is monotone like replay's running maximum. Returns it. A feed
+/// that records itself ([`LiveFeed::record_into`]) stamps with this too, so the recording and
+/// the market see the same times.
+pub(crate) fn stamp_delivery(e: &mut MarketEvent, now: UnixNanos, last: i64) -> i64 {
     let r = match e {
         MarketEvent::Trade(t) => &mut t.receive_ts,
         MarketEvent::Quote(q) => &mut q.receive_ts,
@@ -222,6 +236,8 @@ impl MarketDataProvider for LiveProvider {
         let recorder = self.opts.record.as_ref().map(Recorder::start);
         let mut link = feed.link();
         let statuses = feed.status_lane();
+        // Before the drop counter: which drops miss the recording depends on who records.
+        let feed_records = recorder.as_ref().is_some_and(|r| feed.record_into(r));
         if let Some(r) = &recorder {
             r.note_subscription(if info.symbols.is_empty() {
                 Subscription::All
@@ -263,11 +279,13 @@ impl MarketDataProvider for LiveProvider {
                             }
                             break;
                         };
-                        let d = stamp(&mut e, wall_now(), last_d);
+                        let d = stamp_delivery(&mut e, wall_now(), last_d);
                         last_d = d;
                         // Before the consumer sees it: a barrier the server asks for later then
                         // covers every event it has applied.
-                        if let Some(r) = &rec {
+                        if let Some(r) = &rec
+                            && !feed_records
+                        {
                             r.append(&e);
                         }
                         if let Some(m) = marks.mark(d)

@@ -50,12 +50,32 @@
 //! rare and small), and handed on like any other so the parser delivers whatever events it holds.
 //!
 //! The queue is bounded twice, by frames ([`AlpacaStreamConfig::reader_queue`]) and by bytes
-//! ([`AlpacaStreamConfig::reader_queue_bytes`]); the defaults hold well over ten seconds of the
-//! closing rush. When it is full the reader **keeps reading and drops the frame**, counted in
-//! [`StreamStats::queue_dropped_frames`] and, as the events it carried, in
-//! [`StreamStats::dropped`]; it never blocks on the queue. Both edges are logged at WARN and put on
-//! the link. The depth is in [`StreamStats`] and in a once-a-minute log line whenever the queue
-//! held more than a trickle.
+//! ([`AlpacaStreamConfig::reader_queue_bytes`]); the defaults hold the whole closing rush of
+//! 2026-12-01 (see [`READER_QUEUE_BYTES`] for the numbers). When it is full the reader **keeps
+//! reading and drops the frame**, counted in [`StreamStats::queue_dropped_frames`] and, as the
+//! events it carried, in [`StreamStats::dropped`]; it never blocks on the queue. Both edges are
+//! logged at WARN and put on the link. The depth is in [`StreamStats`] and in a once-a-minute
+//! log line whenever the queue held more than a trickle.
+//!
+//! # Recording tap (2026-12-01, B2)
+//!
+//! With a recorder ([`LiveFeed::record_into`], which [`crate::LiveProvider`] offers whenever it
+//! records), the reader also hands every frame (the same shared text, no copy) to a queue of
+//! its own, drained by a dedicated thread (`alpaca-record`) that parses it, stamps it exactly as
+//! the consumer's path does (read time, raised to the running maximum: `crate::live`) and appends
+//! it to the recorder. Before, the recorder sat behind the consumer's queues, so whatever the
+//! reader's queue dropped at a closing rush was missing from the archive too: on 2026-12-01
+//! 1,908,876 events between 15:59:04 and 16:00:06 ET, the closing cross included. Parsing is
+//! ~20x cheaper than the market's ingest, so the tap keeps up with the socket where the ingest
+//! cannot, and a gap in the live market no longer means a gap in the recording.
+//!
+//! Order is kept for the recorder's barrier: the parser delivers no frame before the tap has
+//! recorded it (waiting at most [`TAP_WAIT`], counted when it gives up), so every event the
+//! market has applied is in the recorder's queue first, as when the recorder sat in front of the
+//! consumer. The tap has its own bound ([`AlpacaStreamConfig::record_queue_bytes`]); a full tap
+//! drops from the recording only (counted in [`StreamStats::record_dropped`], which then becomes
+//! the feed's drop counter for the coverage records, since only those events are missing from
+//! the recording).
 //!
 //! # Status lane (halts first)
 //!
@@ -94,6 +114,7 @@ use super::protocol::{Inbound, StreamFeed, Subscription, parse_frame};
 use crate::ProviderError;
 use crate::import::alpaca::AlpacaCredentials;
 use crate::live::LiveFeed;
+use crate::recorder::Recorder;
 use futures_util::{SinkExt, StreamExt};
 use market_events::session::{SessionKind, classify};
 use market_events::{MarketEvent, UnixNanos};
@@ -201,6 +222,9 @@ pub struct AlpacaStreamConfig {
     pub reader_queue: usize,
     /// Bytes of frame text the reader's queue holds before it drops.
     pub reader_queue_bytes: usize,
+    /// Bytes of frame text the recording tap's queue holds before it drops (module docs,
+    /// "Recording tap"). Only used once [`LiveFeed::record_into`] gave the stream a recorder.
+    pub record_queue_bytes: usize,
     pub receive_time: ReceiveTime,
 }
 
@@ -210,10 +234,26 @@ pub struct AlpacaStreamConfig {
 /// queue costs nothing.
 pub const READER_QUEUE: usize = 1 << 19;
 
-/// [`AlpacaStreamConfig::reader_queue_bytes`]'s default: 128 MiB, about 20 s of the open's ~45,000
-/// events a second at ~140 bytes of JSON each. The memory is only held while the parser is
-/// behind.
-pub const READER_QUEUE_BYTES: usize = 128 << 20;
+/// [`AlpacaStreamConfig::reader_queue_bytes`]'s default: 512 MiB (was 128 MiB), held only while
+/// the parser is behind. `ALPACA_READER_QUEUE_MB` overrides it (`crate::config`).
+///
+/// Sized on the close of 2026-12-01 (B2). The market's ingest applies ~22-25k events/s at best on
+/// the VPS (one core, ~33-45 us an event), while the last minute before 16:00 ET brought ~50-80k
+/// events/s for about a minute. Frames were ~10.5 KB carrying ~142 events each (~74 bytes an
+/// event), so 128 MiB held only ~1.8M events: the queue filled at 15:59:04 and dropped 13,398
+/// frames, 1,908,876 events, until 16:00:06, the closing cross included. The archive's coverage
+/// file has the same gap. Holding that deficit too takes ~270 MB; 11-27's half-day close
+/// (3,976,320 dropped) ~420 MB. 512 MiB holds both. The price is latency, not memory (the VPS
+/// had ~11 GB available that day): a full queue is ~7M events, ~4-5 minutes of ingest, and the
+/// charts and alerts run as far behind as the queue is deep. On 12-01 that would have peaked at
+/// ~270 MB, ~2.5 minutes behind just after 16:00, and drained by ~16:05 ET (estimated from the
+/// day's rates; with 128 MiB it was ~70 s behind, plus the hole).
+pub const READER_QUEUE_BYTES: usize = 512 << 20;
+
+/// [`AlpacaStreamConfig::record_queue_bytes`]'s default: 256 MiB. The tap only parses and
+/// stamps (~1-2 us an event, against the ingest's ~40 us), so it is normally a frame or two
+/// behind the socket; the bound is there for a stalled disk behind the recorder.
+pub const RECORD_QUEUE_BYTES: usize = 256 << 20;
 
 impl AlpacaStreamConfig {
     pub const DEFAULT_BASE: &'static str = "wss://stream.data.alpaca.markets";
@@ -239,6 +279,7 @@ impl AlpacaStreamConfig {
             channel: 8192,
             reader_queue: READER_QUEUE,
             reader_queue_bytes: READER_QUEUE_BYTES,
+            record_queue_bytes: RECORD_QUEUE_BYTES,
             receive_time: ReceiveTime::Wall,
         }
     }
@@ -285,6 +326,20 @@ pub struct StreamStats {
     pub queue_peak_bytes: AtomicU64,
     /// Frames the reader dropped because its queue was full.
     pub queue_dropped_frames: AtomicU64,
+    /// The recording tap (module docs, "Recording tap"): bytes in its queue now, the most it has
+    /// held, frames and events it dropped (missing from the recording), events it recorded, and
+    /// the read sequence of the last frame it has handed to the recorder.
+    pub record_queue_bytes: AtomicU64,
+    pub record_peak_bytes: AtomicU64,
+    pub record_dropped_frames: AtomicU64,
+    pub record_dropped: AtomicU64,
+    pub recorded: AtomicU64,
+    pub recorded_through: AtomicU64,
+    /// Frames the parser delivered without waiting for the tap to record them first (the tap
+    /// was more than [`TAP_WAIT`] behind, or had dropped the frame).
+    pub record_wait_timeouts: AtomicU64,
+    /// Woken whenever `recorded_through` moves.
+    recorded_moved: tokio::sync::Notify,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -301,6 +356,12 @@ pub struct StatsSnapshot {
     pub queue_bytes: u64,
     pub queue_peak_bytes: u64,
     pub queue_dropped_frames: u64,
+    pub record_queue_bytes: u64,
+    pub record_peak_bytes: u64,
+    pub record_dropped_frames: u64,
+    pub record_dropped: u64,
+    pub recorded: u64,
+    pub record_wait_timeouts: u64,
 }
 
 impl StreamStats {
@@ -319,6 +380,12 @@ impl StreamStats {
             queue_bytes: g(&self.queue_bytes),
             queue_peak_bytes: g(&self.queue_peak_bytes),
             queue_dropped_frames: g(&self.queue_dropped_frames),
+            record_queue_bytes: g(&self.record_queue_bytes),
+            record_peak_bytes: g(&self.record_peak_bytes),
+            record_dropped_frames: g(&self.record_dropped_frames),
+            record_dropped: g(&self.record_dropped),
+            recorded: g(&self.recorded),
+            record_wait_timeouts: g(&self.record_wait_timeouts),
         }
     }
 }
@@ -338,6 +405,8 @@ pub struct AlpacaStream {
     stats: Arc<StreamStats>,
     /// The status lane's sending end, once [`LiveFeed::status_lane`] was taken.
     lane: Option<mpsc::Sender<MarketEvent>>,
+    /// The recorder, once [`LiveFeed::record_into`] gave it (module docs, "Recording tap").
+    record: Option<Recorder>,
 }
 
 impl AlpacaStream {
@@ -354,6 +423,7 @@ impl AlpacaStream {
             link,
             stats: Arc::default(),
             lane: None,
+            record: None,
         }
     }
 
@@ -384,11 +454,22 @@ impl LiveFeed for AlpacaStream {
         Some(self.link.subscribe())
     }
 
+    /// What the recording misses: with the tap, only what the tap itself dropped (a frame the
+    /// consumer lost is still recorded); without it, every event the stream dropped.
     fn drop_counter(&self) -> Option<crate::recorder::DropCounter> {
         let stats = self.stats.clone();
-        Some(std::sync::Arc::new(move || {
-            stats.dropped.load(Ordering::Relaxed)
-        }))
+        if self.record.is_some() {
+            Some(Arc::new(move || {
+                stats.record_dropped.load(Ordering::Relaxed)
+            }))
+        } else {
+            Some(Arc::new(move || stats.dropped.load(Ordering::Relaxed)))
+        }
+    }
+
+    fn record_into(&mut self, rec: &Recorder) -> bool {
+        self.record = Some(rec.clone());
+        true
     }
 
     fn status_lane(&mut self) -> Option<mpsc::Receiver<MarketEvent>> {
@@ -408,8 +489,27 @@ impl LiveFeed for AlpacaStream {
             link,
             stats,
             lane,
+            record,
         } = *self;
         let cfg = Arc::new(cfg);
+        // The tap's thread before the reader's: frames must have somewhere to go from the first.
+        let tap = match record {
+            None => None,
+            Some(rec) => {
+                let (tx, rx) = std::sync::mpsc::sync_channel(cfg.reader_queue.max(16));
+                let (mode, st) = (cfg.receive_time, stats.clone());
+                std::thread::Builder::new()
+                    .name("alpaca-record".into())
+                    .spawn(move || record_tap(rx, rec, mode, st))
+                    .map_err(|e| {
+                        ProviderError::Failed(format!(
+                            "the live stream's recording thread did not start: {e}"
+                        ))
+                    })?;
+                Some(tx)
+            }
+        };
+        let tapped = tap.is_some();
         // The reader first: if its thread cannot start there is nothing for the parser to do.
         let reader = {
             let (cfg, link, stats) = (cfg.clone(), link.clone(), stats.clone());
@@ -426,7 +526,7 @@ impl LiveFeed for AlpacaStream {
                             return;
                         }
                     };
-                    rt.block_on(run(cfg, connector, frames_tx, link, stats, lane));
+                    rt.block_on(run(cfg, connector, frames_tx, link, stats, lane, tap));
                 })
         };
         if let Err(e) = reader {
@@ -434,13 +534,15 @@ impl LiveFeed for AlpacaStream {
                 "the live stream's reader thread did not start: {e}"
             )));
         }
-        rt.spawn(parse(cfg, frames_rx, tx, link, stats));
+        rt.spawn(parse(cfg, frames_rx, tx, link, stats, tapped));
         Ok(rx)
     }
 }
 
 /// One frame as the reader read it, for the parser.
 struct Frame {
+    /// Read order across sessions (`StreamStats::frames` after this frame was counted).
+    seq: u64,
     text: tungstenite::Utf8Bytes,
     /// Wall time when it was read: every event in it is stamped with this, however late it is
     /// parsed.
@@ -493,6 +595,7 @@ async fn parse(
     tx: mpsc::Sender<MarketEvent>,
     link: Arc<watch::Sender<Link>>,
     stats: Arc<StreamStats>,
+    tapped: bool,
 ) {
     let mut shed = Shed::default();
     loop {
@@ -509,6 +612,11 @@ async fn parse(
         stats
             .queue_bytes
             .fetch_sub(f.text.len() as u64, Ordering::Relaxed);
+        // Nothing reaches the consumer before the recorder has it, so a barrier the server
+        // asks the recorder for covers every event the market has applied (`crate::recorder`).
+        if tapped {
+            wait_recorded(&stats, f.seq).await;
+        }
         let items = match parse_frame(f.text.as_str(), f.source) {
             Ok(items) => items,
             Err(e) => {
@@ -552,9 +660,123 @@ async fn parse(
     }
 }
 
+/// One frame for the recording tap: the same shared text the parser gets.
+struct TapFrame {
+    seq: u64,
+    text: tungstenite::Utf8Bytes,
+    at: UnixNanos,
+    source: market_events::Source,
+}
+
+type TapSender = std::sync::mpsc::SyncSender<TapFrame>;
+
+/// The longest the parser waits for the tap to record a frame before delivering it anyway
+/// (counted in [`StreamStats::record_wait_timeouts`]): only a tap that dropped the frame, or a
+/// recorder thread starved for this long, gets here.
+pub const TAP_WAIT: Duration = Duration::from_millis(100);
+
+/// Hands one frame to the tap without ever waiting; full (by frames or bytes) drops it from the
+/// recording, counted. The consumer's copy is unaffected.
+fn offer_to_tap(
+    tap: &TapSender,
+    seq: u64,
+    text: &tungstenite::Utf8Bytes,
+    at: UnixNanos,
+    source: market_events::Source,
+    cfg: &AlpacaStreamConfig,
+    stats: &StreamStats,
+) {
+    let len = text.len() as u64;
+    let lost = |stats: &StreamStats| {
+        let events = text.as_str().matches("\"T\":").count() as u64;
+        if bump(&stats.record_dropped_frames) == 1 {
+            tracing::warn!(
+                record_queue_bytes = stats.record_queue_bytes.load(Ordering::Relaxed),
+                "alpaca stream: recording tap full; frames are missing from the recording"
+            );
+        }
+        stats.record_dropped.fetch_add(events, Ordering::Relaxed);
+    };
+    if stats.record_queue_bytes.load(Ordering::Relaxed) + len > cfg.record_queue_bytes as u64 {
+        lost(stats);
+        return;
+    }
+    let now = stats.record_queue_bytes.fetch_add(len, Ordering::Relaxed) + len;
+    let f = TapFrame {
+        seq,
+        text: text.clone(),
+        at,
+        source,
+    };
+    match tap.try_send(f) {
+        Ok(()) => {
+            stats.record_peak_bytes.fetch_max(now, Ordering::Relaxed);
+        }
+        Err(_) => {
+            stats.record_queue_bytes.fetch_sub(len, Ordering::Relaxed);
+            lost(stats);
+        }
+    }
+}
+
+/// The recording tap's thread: every frame the reader read, parsed, stamped exactly as the
+/// consumer's path stamps it (the frame's read time, raised to the running maximum:
+/// `crate::live`), and appended to the recorder, in read order. Ends when the reader is gone.
+fn record_tap(
+    rx: std::sync::mpsc::Receiver<TapFrame>,
+    rec: Recorder,
+    mode: ReceiveTime,
+    stats: Arc<StreamStats>,
+) {
+    let mut last = i64::MIN;
+    while let Ok(f) = rx.recv() {
+        stats
+            .record_queue_bytes
+            .fetch_sub(f.text.len() as u64, Ordering::Relaxed);
+        // An unreadable frame is the parser's to count; it has nothing to record.
+        if let Ok(items) = parse_frame(f.text.as_str(), f.source) {
+            let mut n = 0;
+            for item in items {
+                if let Inbound::Event(mut e) = item {
+                    stamp(&mut e, mode, f.at);
+                    last = crate::live::stamp_delivery(&mut e, f.at, last);
+                    rec.append(&e);
+                    n += 1;
+                }
+            }
+            stats.recorded.fetch_add(n, Ordering::Relaxed);
+        }
+        stats.recorded_through.store(f.seq, Ordering::Release);
+        stats.recorded_moved.notify_waiters();
+    }
+}
+
+/// Waits (at most [`TAP_WAIT`]) until the tap has recorded frame `seq`.
+async fn wait_recorded(stats: &StreamStats, seq: u64) {
+    if stats.recorded_through.load(Ordering::Acquire) >= seq {
+        return;
+    }
+    let until = Instant::now() + TAP_WAIT;
+    loop {
+        // Registered before the check, so a store between the two still wakes it.
+        let moved = stats.recorded_moved.notified();
+        tokio::pin!(moved);
+        moved.as_mut().enable();
+        if stats.recorded_through.load(Ordering::Acquire) >= seq {
+            return;
+        }
+        if tokio::time::timeout_at(until, moved).await.is_err() {
+            bump(&stats.record_wait_timeouts);
+            return;
+        }
+    }
+}
+
 /// The reader's queue-full state for one session (module docs, "Reader and parser").
 #[derive(Default)]
 struct Overflow {
+    /// The recording tap has every frame, so a drop here is the live market's gap only.
+    recorded: bool,
     active: bool,
     frames: u64,
     events: u64,
@@ -586,7 +808,12 @@ fn enqueue(
             );
             link.send_replace(Link {
                 state: LinkState::Up,
-                detail: Some("reader queue full: dropping live frames (data gap)".to_string()),
+                detail: Some(if over.recorded {
+                    "reader queue full: dropping live frames (data gap; the recording keeps them)"
+                        .to_string()
+                } else {
+                    "reader queue full: dropping live frames (data gap)".to_string()
+                }),
             });
         }
         over.frames += 1;
@@ -703,6 +930,7 @@ async fn run(
     link: Arc<watch::Sender<Link>>,
     stats: Arc<StreamStats>,
     lane: Option<mpsc::Sender<MarketEvent>>,
+    tap: Option<TapSender>,
 ) {
     let cfg = &*cfg;
     let link = &*link;
@@ -725,6 +953,7 @@ async fn run(
             link,
             &stats,
             lane.as_ref(),
+            tap.as_ref(),
         )
         .await
         {
@@ -945,6 +1174,7 @@ async fn session(
     link: &watch::Sender<Link>,
     stats: &StreamStats,
     lane: Option<&mpsc::Sender<MarketEvent>>,
+    tap: Option<&TapSender>,
 ) -> SessionEnd {
     let mut subscribed = false;
     let end = |reason: String, subscribed: bool, wait_max: bool| SessionEnd::Ended {
@@ -977,7 +1207,10 @@ async fn session(
     let mut ping = tokio::time::interval_at(Instant::now() + cfg.ping_every, cfg.ping_every);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut last_frame = Instant::now();
-    let mut over = Overflow::default();
+    let mut over = Overflow {
+        recorded: tap.is_some(),
+        ..Overflow::default()
+    };
     let mut queue_log = tokio::time::interval_at(Instant::now() + QUEUE_LOG_EVERY, QUEUE_LOG_EVERY);
     // The window's deepest queue and the drop count at its start.
     let (mut window_peak, mut window_dropped) =
@@ -1040,6 +1273,8 @@ async fn session(
                         dropped_frames = dropped - window_dropped,
                         dropped_frames_total = dropped,
                         frames_total = stats.frames.load(Ordering::Relaxed),
+                        record_peak_bytes = stats.record_peak_bytes.swap(0, Ordering::Relaxed),
+                        record_dropped_total = stats.record_dropped.load(Ordering::Relaxed),
                         "alpaca stream reader queue (the parser fell behind the socket)"
                     );
                 }
@@ -1073,7 +1308,7 @@ async fn session(
             // Ping (answered by tungstenite), pong, raw frames: liveness only.
             Some(Ok(_)) => continue,
         };
-        bump(&stats.frames);
+        let seq = bump(&stats.frames);
         let now = wall_now();
         // Only a frame that can steer the session is parsed here; every frame goes on to the
         // parser, which delivers its events.
@@ -1096,7 +1331,13 @@ async fn session(
                 copy_statuses(lane, &parsed, cfg.receive_time, now);
             }
         }
+        // The recording first (module docs, "Recording tap"): it shares the text, nothing is
+        // copied, and nothing about the consumer's queue can make it lose the frame.
+        if let Some(tap) = tap {
+            offer_to_tap(tap, seq, &text, now, source, cfg, stats);
+        }
         let frame = Frame {
+            seq,
             text,
             at: now,
             source,
@@ -1198,6 +1439,7 @@ mod tests {
 
     fn frame(text: &str) -> Frame {
         Frame {
+            seq: 0,
             text: text.to_string().into(),
             at: UnixNanos(1),
             source: market_events::Source::AlpacaSip,

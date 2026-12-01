@@ -920,3 +920,305 @@ async fn a_halt_behind_a_flood_reaches_the_status_lane_at_once() {
     assert!(lane_ms < 250.0, "lane {lane_ms:.1} ms");
     assert!(lane.try_recv().is_err(), "statuses only, once each");
 }
+
+/// A live provider recording into `root`, over a SIP client to `sim` with `tune` applied, waited
+/// on until it is subscribed. The session's items are the market's ingest.
+async fn recorded_session(
+    sim: &Sim,
+    root: &std::path::Path,
+    channel: usize,
+    tune: impl FnOnce(&mut AlpacaStreamConfig),
+) -> (ProviderSession, Arc<StreamStats>) {
+    let upstream = serve(sim).await;
+    let mut c = AlpacaStreamConfig::new(
+        format!("ws://{upstream}"),
+        StreamFeed::Sip,
+        LiveSymbols::All,
+        sim_creds(),
+    );
+    c.backoff = fast_backoff();
+    c.channel = channel;
+    tune(&mut c);
+    let feed = AlpacaStream::new(c);
+    let stats = feed.stats();
+    let mut session = Box::new(LiveProvider::with_feed(
+        Box::new(feed),
+        LiveOptions {
+            idle_tick: None,
+            channel,
+            record: Some(market_providers::RecorderConfig::new(ArchiveConfig {
+                root: root.to_path_buf(),
+                retention_days: 0,
+                min_free_bytes: 0,
+            })),
+            ..LiveOptions::default()
+        },
+    ))
+    .start()
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let FeedItem::Link(l) = next(&mut session).await
+                && l.state == LinkState::Up
+                && l.detail
+                    .as_deref()
+                    .is_some_and(|d| d.contains("subscribed"))
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("subscribed");
+    (session, stats)
+}
+
+fn recording(root: &std::path::Path) -> Archive {
+    Archive::new(ArchiveConfig {
+        root: root.to_path_buf(),
+        retention_days: 0,
+        min_free_bytes: 0,
+    })
+}
+
+/// Every trade of the recording under `root` (one trading date of wall time), in file order.
+fn recorded_trades(root: &std::path::Path) -> Vec<Trade> {
+    let a = recording(root);
+    let days = a.live_days().unwrap();
+    assert_eq!(days.len(), 1, "one trading date of wall time: {days:?}");
+    a.live_reader(days[0], "SMPL", None)
+        .unwrap()
+        .map(|r| match r.unwrap().event {
+            MarketEvent::Trade(t) => t,
+            other => panic!("only trades were sent: {other:?}"),
+        })
+        .collect()
+}
+
+/// B2 (2026-12-01): the closing rush overflowed the reader's queue behind a slow ingest, and
+/// the recorder, which sat behind that queue, lost the same 1.9M events. Now the stream records
+/// each frame as it reads it. Here the reader's queue is tiny and the ingest stalls through a
+/// 50,000-trade burst: the live market loses most of it, the recording loses nothing, and what
+/// the market did get carries exactly the receive times the recording has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closing_burst_the_ingest_drops_is_still_recorded_in_full() {
+    let (tmp, sim, _clock) = small_sim();
+    let root = tmp.path().join("recording");
+    let (mut session, stats) = recorded_session(&sim, &root, 16, |c| {
+        c.reader_queue = 16;
+    })
+    .await;
+    let n = 50_000;
+    let producer = flood(&sim, n);
+    // The ingest is stuck past the grace while the burst arrives.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    producer.await.unwrap();
+    let mut delivered = std::collections::HashMap::new();
+    while let Ok(Some(item)) =
+        tokio::time::timeout(Duration::from_millis(500), session.items.recv()).await
+    {
+        if let FeedItem::Event(MarketEvent::Trade(t)) = item {
+            delivered.insert(t.source_seq, t.receive_ts);
+        }
+    }
+    let st = stats.snapshot();
+    assert_eq!((st.connects, st.errors), (1, 0), "{st:?}");
+    assert!(
+        st.dropped > 0,
+        "the live market lost part of the burst: {st:?}"
+    );
+    assert_eq!(delivered.len() as u64 + st.dropped, n, "{st:?}");
+    assert_eq!((st.record_dropped, st.recorded), (0, n), "{st:?}");
+    let rec = session.recorder.take().unwrap();
+    assert!(rec.close(Duration::from_secs(30)));
+    assert_eq!(rec.dropped(), 0);
+    let got = recorded_trades(&root);
+    assert_eq!(got.len() as u64, n, "every trade of the burst is recorded");
+    let seqs: Vec<u64> = got.iter().map(|t| t.source_seq).collect();
+    assert_eq!(seqs, (1..=n).collect::<Vec<_>>(), "in read order");
+    let mut last = 0;
+    for t in &got {
+        let r = t.receive_ts.expect("stamped").0;
+        assert!(r >= last, "delivery times are monotone");
+        last = r;
+        if let Some(d) = delivered.get(&t.source_seq) {
+            assert_eq!(*d, t.receive_ts, "the market and the recording agree");
+        }
+    }
+    // The coverage names no recording gap: the drops were the live market's only.
+    let a = recording(&root);
+    let day = a.coverage_days().unwrap()[0];
+    let log = a.read_coverage(day).unwrap().unwrap();
+    assert!(
+        !log.records
+            .iter()
+            .any(|r| matches!(r.event, market_archive::CoverageEvent::Drop { .. })),
+        "no drop records"
+    );
+}
+
+/// An ingest that applies `per_sec` events a second (the VPS managed ~25k on 2026-12-01), on a
+/// thread of its own as the market's is. Returns the events it applied and the worst lag it saw
+/// between an event's read time and its apply.
+fn paced_ingest(
+    mut items: tokio::sync::mpsc::Receiver<FeedItem>,
+    per_sec: u64,
+    want: u64,
+) -> std::thread::JoinHandle<(u64, Duration)> {
+    std::thread::spawn(move || {
+        let cost = Duration::from_nanos(1_000_000_000 / per_sec);
+        let (mut got, mut worst) = (0u64, Duration::ZERO);
+        let mut idle_since = std::time::Instant::now();
+        while got < want {
+            let item = match items.try_recv() {
+                Ok(i) => i,
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                    if idle_since.elapsed() > Duration::from_secs(20) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
+                }
+                Err(_) => break,
+            };
+            idle_since = std::time::Instant::now();
+            if let FeedItem::Event(MarketEvent::Trade(t)) = item {
+                // The apply's cost, as a busy wait: a sleep this short is not precise.
+                let until = std::time::Instant::now() + cost;
+                while std::time::Instant::now() < until {
+                    std::hint::spin_loop();
+                }
+                got += 1;
+                let now = chrono::Utc::now().timestamp_nanos_opt().unwrap();
+                let lag = now - t.receive_ts.unwrap().0;
+                worst = worst.max(Duration::from_nanos(lag.max(0) as u64));
+            }
+        }
+        (got, worst)
+    })
+}
+
+/// Runs `n` trades from the simulator, as fast as it sends them, into a recorded live session
+/// whose ingest applies `per_sec` a second, behind channels of `channel` events (so the backlog
+/// lands in the reader's queue, as at the close) and a reader queue of `queue_bytes`.
+async fn burst_run(n: u64, per_sec: u64, channel: usize, queue_bytes: usize) -> BurstResult {
+    let (tmp, sim, _clock) = small_sim();
+    let root = tmp.path().join("recording");
+    let (mut session, stats) = recorded_session(&sim, &root, channel, |c| {
+        c.reader_queue_bytes = queue_bytes;
+    })
+    .await;
+    let (tx, rx) = tokio::sync::mpsc::channel(channel.max(16));
+    let mut items = std::mem::replace(&mut session.items, tokio::sync::mpsc::channel(1).1);
+    tokio::spawn(async move {
+        while let Some(i) = items.recv().await {
+            if tx.send(i).await.is_err() {
+                return;
+            }
+        }
+    });
+    let ingest = paced_ingest(rx, per_sec, n);
+    let sent = std::time::Instant::now();
+    flood(&sim, n).await.unwrap();
+    let send_s = sent.elapsed().as_secs_f64();
+    let (applied, worst) = tokio::task::spawn_blocking(move || ingest.join().unwrap())
+        .await
+        .unwrap();
+    let st = stats.snapshot();
+    let rec = session.recorder.take().unwrap();
+    assert!(rec.close(Duration::from_secs(60)));
+    let recorded = recorded_trades(&root).len() as u64;
+    let r = BurstResult {
+        send_s,
+        applied,
+        worst,
+        recorded,
+        st,
+    };
+    eprintln!(
+        "burst: {n} trades sent in {:.2} s ({:.0}/s) into a {per_sec}/s ingest, queue {} MiB: \
+         applied {}, dropped live {}, recorded {}, worst lag {:.2} s, \
+         reader queue peak {} B, tap peak {} B, tap waits timed out {}",
+        r.send_s,
+        n as f64 / r.send_s,
+        queue_bytes >> 20,
+        r.applied,
+        r.st.dropped,
+        r.recorded,
+        r.worst.as_secs_f64(),
+        r.st.queue_peak_bytes,
+        r.st.record_peak_bytes,
+        r.st.record_wait_timeouts,
+    );
+    r
+}
+
+struct BurstResult {
+    send_s: f64,
+    applied: u64,
+    worst: Duration,
+    recorded: u64,
+    st: market_providers::alpaca_stream::StatsSnapshot,
+}
+
+/// The reader's queue holds a burst faster than the ingest instead of dropping it: 40,000
+/// trades as fast as the simulator sends them (debug build: ~15-20k/s) against a 5k/s ingest,
+/// behind 1,024-event channels so the backlog sits in the reader's queue. Nothing is lost, live
+/// or recorded; the lag is the backlog's drain time, not a gap.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_burst_faster_than_the_ingest_is_delayed_not_dropped() {
+    let n = 40_000;
+    let r = burst_run(
+        n,
+        5_000,
+        1024,
+        market_providers::alpaca_stream::client::READER_QUEUE_BYTES,
+    )
+    .await;
+    assert_eq!((r.st.connects, r.st.errors), (1, 0), "{:?}", r.st);
+    assert_eq!(
+        (r.st.dropped, r.st.queue_dropped_frames),
+        (0, 0),
+        "{:?}",
+        r.st
+    );
+    assert_eq!(r.applied, n, "the ingest applied every trade");
+    assert_eq!((r.st.record_dropped, r.st.recorded, r.recorded), (0, n, n));
+    assert!(
+        r.st.queue_peak_bytes > 0,
+        "the backlog was in the reader's queue"
+    );
+    // Delayed by the backlog (n at 5k/s is 8 s), never by more than draining it takes.
+    assert!(
+        r.worst > Duration::from_secs(1),
+        "a real backlog: {:?}",
+        r.worst
+    );
+    assert!(r.worst < Duration::from_secs(12), "worst lag {:?}", r.worst);
+}
+
+/// Manual: the closing rush at scale, in release. `BURST_N` trades (default 3,000,000, about
+/// 12-01's last minute) against a `BURST_RATE` (default 25,000)/s ingest behind the production
+/// channels, with the reader queue at `BURST_QUEUE_MB` (default: the production default).
+///
+/// ```text
+/// BURST_QUEUE_MB=128 cargo test -p provider-sim --release --test live_client closing_rush_bench -- --ignored --nocapture
+/// ```
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual burst bench; see the doc comment"]
+async fn closing_rush_bench() {
+    let env = |k: &str, d: u64| {
+        std::env::var(k)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(d)
+    };
+    let n = env("BURST_N", 3_000_000);
+    let rate = env("BURST_RATE", 25_000);
+    let queue = env(
+        "BURST_QUEUE_MB",
+        (market_providers::alpaca_stream::client::READER_QUEUE_BYTES >> 20) as u64,
+    ) as usize;
+    let r = burst_run(n, rate, LiveOptions::default().channel, queue << 20).await;
+    assert_eq!(r.recorded, n, "the recording is complete either way");
+}
