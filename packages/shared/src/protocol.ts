@@ -195,6 +195,53 @@ export interface MoversSnapshotMessage {
   bear: string[];
   /** One row per symbol in any list. */
   rows: MoverRowWire[];
+  /** The current trading date's sessions (Top Gainers by session); absent from an older server or before the market clock starts. */
+  sessions?: MoversSessions | null;
+}
+
+/** A trading session, in the server's words (crates/market-events/src/session.rs). The overnight session belongs to the trading date it ends on. */
+export type MoversSessionKind = "overnight" | "pre" | "regular" | "after";
+
+/** Where a session of the current trading date stands at the market clock. */
+export type MoversSessionState = "upcoming" | "live" | "closed";
+
+/** `sessions` on the day frames (crates/server/src/movers.rs, "Top Gainers by trading session"). */
+export interface MoversSessions {
+  /** "YYYY-MM-DD", the trading date the sessions belong to. */
+  date: string;
+  /** The session open now, if any. */
+  live: MoversSessionKind | null;
+  /** All four, in order, with the ET range ("04:00–09:30"; the early-close days' own) and state. */
+  list: { session: MoversSessionKind; range: string; state: MoversSessionState }[];
+}
+
+/**
+ * One session's Top Gainers (`movers.session` picks it): the rows are MoverRowWire with the
+ * session's figures (`ref` = the session's first trade, no `pc`, the line = the session's own,
+ * `prev_close` its first price as the baseline). `date` / `state` / `range` are null before the
+ * server has a market clock.
+ */
+export interface MoversSessionSnapshotMessage {
+  type: "movers.session.snapshot";
+  t: number | null;
+  session: MoversSessionKind;
+  date: string | null;
+  state: MoversSessionState | null;
+  range: string | null;
+  gainers: string[];
+  rows: MoverRowWire[];
+}
+
+export interface MoversSessionUpdateMessage {
+  type: "movers.session.update";
+  t: number | null;
+  session: MoversSessionKind;
+  date: string | null;
+  state: MoversSessionState | null;
+  range: string | null;
+  gainers?: string[];
+  rows: MoverRowWire[];
+  gone?: string[];
 }
 
 /** Only what changed: a list only when it changed (whole), rows that changed, entered or gained day-line points, `gone` symbols in no list. */
@@ -206,11 +253,14 @@ export interface MoversUpdateMessage {
   bear?: string[];
   rows: MoverRowWire[];
   gone?: string[];
+  /** Present when the sessions changed (one opened or closed, or the trading date moved on). */
+  sessions?: MoversSessions | null;
 }
 
-export type MoversMessage = MoversSnapshotMessage | MoversUpdateMessage;
+export type MoversMessage = MoversSnapshotMessage | MoversUpdateMessage | MoversSessionSnapshotMessage | MoversSessionUpdateMessage;
 
-export type MoversClientMessage = { type: "movers.subscribe" } | { type: "movers.unsubscribe" };
+/** `movers.session` (after `movers.subscribe`) follows one session's Top Gainers; null follows none. */
+export type MoversClientMessage = { type: "movers.subscribe" } | { type: "movers.unsubscribe" } | { type: "movers.session"; session: MoversSessionKind | null };
 
 export interface QuotesSubscribeMessage {
   type: "quotes.subscribe";
@@ -713,7 +763,7 @@ export function isAlertsMessage(m: ServerMessage): m is AlertsServerMessage {
   return ALERT_TYPES.has(m.type);
 }
 
-const SERVER_TYPES = new Set(["welcome", "ping", "pong", "error", "quotes.snapshot", "quotes.update", "pressure.snapshot", "pressure.update", "ross.snapshot", "ross.update", "favorites.snapshot", "favorites.update", "movers.snapshot", "movers.update", "detection.snapshot", "detection.update", "rocket.snapshot", "rocket.update", "settings.snapshot", "settings.changed", "settings.rejected", ...ALERT_TYPES]);
+const SERVER_TYPES = new Set(["welcome", "ping", "pong", "error", "quotes.snapshot", "quotes.update", "pressure.snapshot", "pressure.update", "ross.snapshot", "ross.update", "favorites.snapshot", "favorites.update", "movers.snapshot", "movers.update", "movers.session.snapshot", "movers.session.update", "detection.snapshot", "detection.update", "rocket.snapshot", "rocket.update", "settings.snapshot", "settings.changed", "settings.rejected", ...ALERT_TYPES]);
 
 /** Parses one server frame; returns null for anything malformed or unknown. */
 export function parseServerMessage(raw: unknown): ServerMessage | null {

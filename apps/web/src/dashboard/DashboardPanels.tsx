@@ -239,6 +239,7 @@ export function DashboardPanels({
         runners={runners}
         wallNow={wall}
         onPick={onPick}
+        onSession={movers?.setSession}
       />
     ) : p === "ross" ? (
       <RossPanelView

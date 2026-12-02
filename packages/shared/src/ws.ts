@@ -37,7 +37,7 @@ export interface WsClientOptions {
   onRocket?: (message: RocketMessage) => void;
   /** `favorites.snapshot` / `favorites.update` frames, while subscribed (see `subscribeFavorites`). */
   onFavorites?: (message: import("./favorites.ts").FavoritesMessage) => void;
-  /** `movers.snapshot` / `movers.update` frames, while subscribed (see `subscribeMovers`). */
+  /** `movers.snapshot` / `movers.update` frames, and the followed session's `movers.session.*`, while subscribed (see `subscribeMovers`). */
   onMovers?: (message: import("./protocol.ts").MoversMessage) => void;
   onDetection?: (message: DetectionMessage) => void;
   onDetectionError?: (reason: string) => void;
@@ -86,6 +86,8 @@ export interface WsClient {
   /** Top Gainers and Hot stocks Bull / Bear (`movers.*`), remembered across reconnects like the Favorites opt-in. */
   subscribeMovers(): void;
   unsubscribeMovers(): void;
+  /** Follows one session's Top Gainers (`movers.session`), or none; remembered and re-sent after every `movers.subscribe`. */
+  selectMoversSession(session: import("./protocol.ts").MoversSessionKind | null): void;
   subscribeDetection(): void;
   unsubscribeDetection(): void;
   /** Sends `runnersNotify()` now (or `enabled: false` when it is null): the switches changed. */
@@ -132,6 +134,7 @@ export function createWsClient(opts: WsClientOptions): WsClient {
   let rocketWanted = false;
   let favoritesWanted = false;
   let moversWanted = false;
+  let moversSession: import("./protocol.ts").MoversSessionKind | null = null;
   let detectionWanted = false;
 
   const setStatus = (s: ConnectionStatus) => opts.onStatus?.(s);
@@ -185,7 +188,10 @@ export function createWsClient(opts: WsClientOptions): WsClient {
         if (rossWanted) send({ type: "ross.subscribe" });
         if (rocketWanted) send({ type: "rocket.subscribe" });
         if (favoritesWanted) send({ type: "favorites.subscribe" });
-        if (moversWanted) send({ type: "movers.subscribe" });
+        if (moversWanted) {
+          send({ type: "movers.subscribe" });
+          if (moversSession) send({ type: "movers.session", session: moversSession });
+        }
         if (detectionWanted) send({ type: "detection.subscribe" });
         const notify = opts.runnersNotify?.();
         if (notify) send(notify);
@@ -205,7 +211,7 @@ export function createWsClient(opts: WsClientOptions): WsClient {
         opts.onRocket?.(msg);
       } else if ((msg.type === "favorites.snapshot" || msg.type === "favorites.update") && favoritesWanted) {
         opts.onFavorites?.(msg);
-      } else if ((msg.type === "movers.snapshot" || msg.type === "movers.update") && moversWanted) {
+      } else if ((msg.type === "movers.snapshot" || msg.type === "movers.update" || msg.type === "movers.session.snapshot" || msg.type === "movers.session.update") && moversWanted) {
         opts.onMovers?.(msg);
       } else if ((msg.type === "detection.snapshot" || msg.type === "detection.update") && detectionWanted) {
         opts.onDetection?.(msg);
@@ -279,6 +285,13 @@ export function createWsClient(opts: WsClientOptions): WsClient {
     subscribeMovers() {
       moversWanted = true;
       send({ type: "movers.subscribe" });
+      // The server forgets the followed session with the subscription; a re-subscribe (a resync) re-sends both snapshots.
+      if (moversSession) send({ type: "movers.session", session: moversSession });
+    },
+    selectMoversSession(session) {
+      if (session === moversSession) return;
+      moversSession = session;
+      if (moversWanted) send({ type: "movers.session", session });
     },
     unsubscribeMovers() {
       moversWanted = false;

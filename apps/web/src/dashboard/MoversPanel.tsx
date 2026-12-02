@@ -10,6 +10,16 @@ import {
 import {
   DEFAULT_MOVER_SORT,
   formatChangePct,
+  GAINERS_PICK_LABEL,
+  GAINERS_PICK_SHORT,
+  GAINERS_PICKS,
+  gainersRange,
+  gainersView,
+  liveSession,
+  parseGainersPick,
+  pickSession,
+  type GainersPick,
+  type MoversSessionKind,
   formatDollarVolume,
   MOVER_SORT_KEYS,
   MOVER_SORT_ICON,
@@ -30,7 +40,7 @@ import {
   type RocketRowWire,
   type RocketState,
 } from "@stockwatcher/shared";
-import { memo, useCallback, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { StarButton } from "../favorites/StarButton.tsx";
 import { useTickerPress } from "../lib/useTickerPress.ts";
 import { Reveal } from "./Reveal.tsx";
@@ -86,6 +96,104 @@ function useMoverSort(
     [kind],
   );
   return [sort, press];
+}
+
+const PICK_KEY = "stockwatcher.gainersSession";
+
+/** The Top Gainers session pick, kept on this device like the sort (a screen preference, never synced). */
+function readPick(): GainersPick {
+  try {
+    return parseGainersPick(window.localStorage.getItem(PICK_KEY));
+  } catch {
+    return "day";
+  }
+}
+
+function writePick(p: GainersPick): void {
+  try {
+    window.localStorage.setItem(PICK_KEY, p);
+  } catch {
+    // A private window: the choice lasts this session.
+  }
+}
+
+/**
+ * The picked session, told to the movers channel (`setSession`) whenever it changes, so the
+ * server sends that session's list (crates/server/src/movers.rs); "day" follows none.
+ */
+function useGainersPick(
+  onSession: ((kind: MoversSessionKind | null) => void) | undefined,
+  channelPick: MoversSessionKind | null,
+): [GainersPick, (p: GainersPick) => void] {
+  // Without a window (a static render) the channel's pick stands in for the stored one.
+  const [pick, setPick] = useState<GainersPick>(() =>
+    typeof window === "undefined" ? (channelPick ?? "day") : readPick(),
+  );
+  useEffect(() => {
+    onSession?.(pickSession(pick));
+  }, [onSession, pick]);
+  const choose = useCallback((p: GainersPick) => {
+    writePick(p);
+    setPick(p);
+  }, []);
+  return [pick, choose];
+}
+
+/**
+ * The session switch under the Top Gainers title (owner, 2026-12-02; design "Top Gainers by
+ * session"): Day, then the four sessions of the trading day in order. A segmented control, the
+ * picked segment on the raised surface (no accent); a small good-green dot marks the session open
+ * now. A panel from 23rem wide (the 400 px right column) shows the full label with its ET range under it; a narrower one
+ * (a phone) the short label, and the session's caption moves to its own line under the switch,
+ * as in the design's phone board. 44 px tall on touch screens.
+ */
+function SessionSwitch({
+  pick,
+  state,
+  onPick,
+}: {
+  pick: GainersPick;
+  state: MoversState;
+  onPick: (p: GainersPick) => void;
+}) {
+  const live = liveSession(state);
+  return (
+    <ToggleGroup
+      aria-label="Trading session"
+      size="sm"
+      spacing={0.5}
+      variant="segmented"
+      value={[pick]}
+      onValueChange={(v) => onPick(parseGainersPick(v[0] ?? pick))}
+      className="grid w-full grid-cols-5 bg-background"
+    >
+      {GAINERS_PICKS.map((p) => {
+        const range = gainersRange(state, p);
+        const isLive = p !== "day" && p === live;
+        const what = p === "day" ? "change against the previous close" : `${range} ET`;
+        return (
+          <ToggleGroupItem
+            key={p}
+            value={p}
+            data-session={p}
+            aria-label={`${GAINERS_PICK_LABEL[p]}, ${what}${isLive ? ", live now" : ""}`}
+            className="h-auto min-h-8 min-w-0 flex-col gap-0 px-1 py-1 pointer-coarse:h-auto pointer-coarse:min-h-11 pointer-coarse:min-w-0"
+          >
+            <span className="flex items-center gap-1 text-xs font-medium">
+              {isLive && (
+                <span className="size-1.5 shrink-0 rounded-full bg-good" aria-hidden />
+              )}
+              <span className="@[23rem]/movers:hidden">{GAINERS_PICK_SHORT[p]}</span>
+              <span className="hidden @[23rem]/movers:inline">{GAINERS_PICK_LABEL[p]}</span>
+            </span>
+            <span className="hidden font-mono text-[10px] leading-tight tracking-tighter text-text-faint tabular-nums @[23rem]/movers:block">
+              {range}
+            </span>
+          </ToggleGroupItem>
+        );
+      })}
+    </ToggleGroup>
+  );
 }
 
 const DIR_WORDS: Record<MoverSortKey, [string, string]> = {
@@ -169,6 +277,12 @@ function SortControl({
  * row an update did not touch, so a frame re-renders only the rows it changed. Pressing a row
  * loads it into the selected chart (tap, then hold copies it). It takes its state, so tests need
  * no socket.
+ *
+ * Top Gainers by trading session (owner, 2026-12-02): a switch under the title picks Day (the
+ * list as it always was, % against the previous close) or one session of the trading day
+ * (overnight 20:00–04:00 ET, which belongs to the day it ends on; pre; regular; after), whose
+ * list the server ranks from the session's first trade with its own volume and line
+ * (crates/server/src/movers.rs). The pick is kept on this device; `onSession` tells the channel.
  */
 export function MoversPanelView({
   kind,
@@ -176,18 +290,26 @@ export function MoversPanelView({
   runners,
   wallNow,
   onPick,
+  onSession,
 }: {
   kind: MoversKind;
   state: MoversState;
   runners?: RocketState;
   wallNow: number;
   onPick: (symbol: string) => void;
+  /** The movers channel's `setSession` (Top Gainers only). */
+  onSession?: (kind: MoversSessionKind | null) => void;
 }) {
   const id = `movers-${kind}-title`;
   const [sort, pressSort] = useMoverSort(kind);
+  const [pick, choosePick] = useGainersPick(
+    kind === "gainers" ? onSession : undefined,
+    state.pick,
+  );
   const nowMs = runners ? rocketNow(runners, wallNow) : wallNow;
   const byRunner = useMemo(() => runnersBySymbol(runners), [runners]);
   const reconnecting = !state.connected && state.rows !== null;
+  const gainers = kind === "gainers" ? gainersView(state, pick) : null;
   const section = (list: MoversList) =>
     sortMovers(moversRows(state, list), sort, list);
   return (
@@ -201,17 +323,30 @@ export function MoversPanelView({
           <h2 id={id} className="panel-title shrink-0">
             {TITLE[kind]}
           </h2>
-          <span className="truncate font-mono text-[11px] text-text-faint">
-            {CAPTION[kind]}
+          <span
+            className={cn(
+              "truncate font-mono text-[11px] text-text-faint",
+              gainers && pick !== "day" && "hidden @[23rem]/movers:inline",
+            )}
+          >
+            {gainers ? gainers.caption : CAPTION[kind]}
           </span>
-          {kind === "gainers" && (
+          {gainers && (
             <span className="ml-auto font-mono text-[11px] text-text-faint tabular-nums">
-              {state.gainers.length}
+              {gainers.rows.length}
             </span>
           )}
         </div>
         <SortControl kind={kind} sort={sort} onPress={pressSort} />
       </div>
+      {gainers && (
+        <SessionSwitch pick={pick} state={state} onPick={choosePick} />
+      )}
+      {gainers && pick !== "day" && (
+        <p className="m-0 truncate px-1 font-mono text-[11px] text-text-faint @[23rem]/movers:hidden">
+          {gainers.shortCaption}
+        </p>
+      )}
       {reconnecting && (
         <p
           className="m-0 flex items-center gap-1.5 px-1 text-[11px] text-warning"
@@ -227,15 +362,27 @@ export function MoversPanelView({
           reconnecting && "opacity-60",
         )}
       >
-        {kind === "gainers" ? (
-          <MoverList
-            label="Top Gainers"
-            rows={section("gainers")}
-            list="gainers"
-            byRunner={byRunner}
-            nowMs={nowMs}
-            onPick={onPick}
-          />
+        {gainers ? (
+          gainers.note ? (
+            <p className="m-0 px-1 text-xs text-muted-foreground" role="status">
+              {gainers.note}
+            </p>
+          ) : (
+            <MoverList
+              label={
+                pick === "day"
+                  ? "Top Gainers"
+                  : `Top Gainers, ${GAINERS_PICK_LABEL[pick]}`
+              }
+              rows={sortMovers(gainers.rows, sort, "gainers")}
+              list="gainers"
+              className="w-full"
+              changeWord={gainers.changeWord}
+              byRunner={byRunner}
+              nowMs={nowMs}
+              onPick={onPick}
+            />
+          )
         ) : (
           <>
             <MoverSection
@@ -330,6 +477,8 @@ function MoverList({
   label,
   rows,
   list,
+  className,
+  changeWord = "today",
   byRunner,
   nowMs,
   onPick,
@@ -337,18 +486,23 @@ function MoverList({
   label: string;
   rows: MoverRowWire[];
   list: MoversList;
+  /** The list's own box (Top Gainers fills a wide panel's row, as Bull and Bear share it). */
+  className?: string;
+  /** How the change reads: "today", or the session's ("in pre-market"). */
+  changeWord?: string;
   byRunner: ReadonlyMap<string, RocketRowWire>;
   nowMs: number;
   onPick: (symbol: string) => void;
 }) {
   return (
-    <ScrollArea className="min-h-0">
+    <ScrollArea className={cn("min-h-0", className)}>
       <ol aria-label={label} className="m-0 flex list-none flex-col gap-1 p-0">
         {rows.map((r) => (
           <li key={r.symbol} className="relative">
             <MoverRowButton
               row={r}
               list={list}
+              changeWord={changeWord}
               runner={byRunner.get(r.symbol)}
               nowMs={nowMs}
               onPick={onPick}
@@ -368,12 +522,14 @@ function MoverList({
 const MoverRowButton = memo(function MoverRowButton({
   row: r,
   list,
+  changeWord,
   runner,
   nowMs,
   onPick,
 }: {
   row: MoverRowWire;
   list: MoversList;
+  changeWord: string;
   runner: RocketRowWire | undefined;
   nowMs: number;
   onPick: (symbol: string) => void;
@@ -401,7 +557,7 @@ const MoverRowButton = memo(function MoverRowButton({
     <button
       type="button"
       {...press}
-      aria-label={`${r.symbol} ${shown}, ${change} today${basis ? ` ${basis}` : ""}, ${dollars} traded${r.halted ? ", halted" : ""}. Load into the selected chart`}
+      aria-label={`${r.symbol} ${shown}, ${change} ${changeWord}${basis ? ` ${basis}` : ""}, ${dollars} traded${r.halted ? ", halted" : ""}. Load into the selected chart`}
       data-flame={m.flame?.lit || undefined}
       className={cn(
         "flex w-full cursor-pointer touch-manipulation flex-col justify-center gap-1 rounded-lg bg-bg-row py-1.5 pr-9 pl-2.5 text-left font-mono outline-none select-none transition-colors duration-150 hover:bg-bg-raised focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11 motion-reduce:transition-none",
@@ -428,7 +584,7 @@ const MoverRowButton = memo(function MoverRowButton({
         <RowLine
           line={line}
           tail={m.tail}
-          label={`${dollars} traded today`}
+          label={`${dollars} traded ${changeWord}`}
           tone={line?.tone === "critical" ? "text-critical" : "text-good"}
           stretch
           className="ml-auto hidden w-16 shrink-0 @xs/movers:block @sm/movers:w-24"

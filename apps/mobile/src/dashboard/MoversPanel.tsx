@@ -3,6 +3,16 @@ import { Icon, Segmented, UI } from "@stockwatcher/chart-native";
 import {
   DEFAULT_MOVER_SORT,
   formatChangePct,
+  GAINERS_PICK_LABEL,
+  GAINERS_PICK_SHORT,
+  GAINERS_PICKS,
+  gainersRange,
+  gainersView,
+  liveSession,
+  parseGainersPick,
+  pickSession,
+  type GainersPick,
+  type MoversState,
   formatDollarVolume,
   MOVER_SORT_KEYS,
   MOVER_SORT_ICON,
@@ -82,6 +92,70 @@ function useMoverSort(kind: MoversKind): [MoverSort, (key: MoverSortKey) => void
   return [sort, press];
 }
 
+const PICK_PREF = "gainersSession";
+
+/**
+ * The Top Gainers session pick, kept on this phone like the sort (a screen preference, never
+ * synced), and told to the movers channel (`setSession`) whenever it changes so the server sends
+ * that session's list (crates/server/src/movers.rs); "day" follows none.
+ */
+function useGainersPick(channel: MoversChannel, on: boolean): [GainersPick, (p: GainersPick) => void] {
+  const [pick, setPick] = useState<GainersPick>("day");
+  useEffect(() => {
+    if (!on) return;
+    let live = true;
+    void getPreference<unknown>(PICK_PREF)
+      .then((raw) => {
+        if (live && raw !== null) setPick(parseGainersPick(raw));
+      })
+      .catch(() => {
+        // Storage unavailable: Day, and the choice lasts this session.
+      });
+    return () => {
+      live = false;
+    };
+  }, [on]);
+  useEffect(() => {
+    if (on) channel.setSession?.(pickSession(pick));
+  }, [channel, on, pick]);
+  const choose = useCallback((p: GainersPick) => {
+    setPick(p);
+    void setPreference(PICK_PREF, p).catch(() => {});
+  }, []);
+  return [pick, choose];
+}
+
+/**
+ * The session switch under the Top Gainers title (owner, 2026-12-02; the design's phone board):
+ * Day / Night / Pre / Reg / After, the picked one raised one surface step (never accent), a small
+ * good-green dot on the session open now; 44 dp tall. The range goes on the caption line under it.
+ */
+function SessionSwitch({ pick, state, onPick }: { pick: GainersPick; state: MoversState; onPick: (p: GainersPick) => void }) {
+  const live = liveSession(state);
+  return (
+    <View style={styles.switchTrack} accessibilityRole="radiogroup" accessibilityLabel="Trading session">
+      {GAINERS_PICKS.map((p) => {
+        const on = p === pick;
+        const isLive = p !== "day" && p === live;
+        const what = p === "day" ? "change against the previous close" : `${gainersRange(state, p)} ET`;
+        return (
+          <Pressable
+            key={p}
+            accessibilityRole="radio"
+            accessibilityState={{ selected: on }}
+            accessibilityLabel={`${GAINERS_PICK_LABEL[p]}, ${what}${isLive ? ", live now" : ""}`}
+            onPress={() => onPick(p)}
+            style={[styles.switchSegment, on && styles.switchOn]}
+          >
+            {isLive && <View style={styles.liveDot} />}
+            <Text style={[styles.switchText, { color: on ? UI.text : UI.textDim }]}>{GAINERS_PICK_SHORT[p]}</Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
 const DIR_WORDS: Record<MoverSortKey, [string, string]> = {
   dv: ["most traded first", "least traded first"],
   chg: ["biggest move first", "smallest move first"],
@@ -139,6 +213,12 @@ function SortControl({ kind, sort, onPress, fill }: { kind: MoversKind; sort: Mo
  * the marks line. Tapping a row opens its chart; tap, then hold copies; press and hold reads the
  * marks. Rows are memoized on their wire object, which the channel keeps for a row an update did
  * not touch, so a frame re-renders only the rows it changed.
+ *
+ * Top Gainers by trading session (owner, 2026-12-02; the web panel's twin): a switch under the
+ * title picks Day (the list as it always was) or one session of the trading day, whose list the
+ * server ranks from the session's first trade with its own volume and line. The overnight session
+ * (20:00-04:00 ET) belongs to the day it ends on. A picked session that is empty keeps the card up
+ * with one line saying when it opens (shared gainersView, moversCount).
  */
 export function MoversPanel({ kind, channel, runners, onPick, reducedMotion, gap = 0 }: { kind: MoversKind; channel: MoversChannel; runners: RocketChannel; onPick: (symbol: string) => void; reducedMotion: boolean; gap?: number }) {
   const state = useMovers(channel);
@@ -147,6 +227,8 @@ export function MoversPanel({ kind, channel, runners, onPick, reducedMotion, gap
   const nowMs = rocketNow(rocket, wall);
   const byRunner = useMemo(() => runnersBySymbol(rocket), [rocket]);
   const [sort, pressSort] = useMoverSort(kind);
+  const [pick, choosePick] = useGainersPick(channel, kind === "gainers");
+  const gainers = kind === "gainers" ? gainersView(state, pick) : null;
   const [width, setWidth] = useState(0);
   const reconnecting = !state.connected && state.rows !== null;
   const section = (list: MoversList) => sortMovers(moversRows(state, list), sort, list);
@@ -161,9 +243,9 @@ export function MoversPanel({ kind, channel, runners, onPick, reducedMotion, gap
             {TITLE[kind]}
           </Text>
           <Text style={styles.caption} numberOfLines={1}>
-            {CAPTION[kind]}
+            {gainers && pick !== "day" ? "" : CAPTION[kind]}
           </Text>
-          {kind === "gainers" && <Text style={styles.count}>{state.gainers.length}</Text>}
+          {gainers && <Text style={styles.count}>{gainers.rows.length}</Text>}
           {inlineSort && (
             <View style={styles.sortInline}>
               <SortControl kind={kind} sort={sort} onPress={pressSort} fill={false} />
@@ -171,14 +253,26 @@ export function MoversPanel({ kind, channel, runners, onPick, reducedMotion, gap
           )}
         </View>
         {!inlineSort && width > 0 && <SortControl kind={kind} sort={sort} onPress={pressSort} fill />}
+        {gainers && <SessionSwitch pick={pick} state={state} onPick={choosePick} />}
+        {gainers && pick !== "day" && (
+          <Text style={styles.sessionCaption} numberOfLines={1}>
+            {gainers.shortCaption}
+          </Text>
+        )}
         {reconnecting && (
           <Text accessibilityRole="alert" style={styles.stale}>
             Reconnecting · last known rows
           </Text>
         )}
         <View style={[styles.body, reconnecting && styles.dimmed]}>
-          {kind === "gainers" ? (
-            <MoverList label="Top Gainers" rows={section("gainers")} list="gainers" byRunner={byRunner} nowMs={nowMs} width={rowWidth} onPick={onPick} reducedMotion={reducedMotion} />
+          {gainers ? (
+            gainers.note ? (
+              <Text accessibilityRole="text" style={styles.note}>
+                {gainers.note}
+              </Text>
+            ) : (
+              <MoverList key={pick} label={pick === "day" ? "Top Gainers" : `Top Gainers, ${GAINERS_PICK_LABEL[pick]}`} rows={sortMovers(gainers.rows, sort, "gainers")} list="gainers" changeWord={gainers.changeWord} byRunner={byRunner} nowMs={nowMs} width={rowWidth} onPick={onPick} reducedMotion={reducedMotion} />
+            )
           ) : (
             <>
               <MoverSection list="bull" rows={section("bull")} byRunner={byRunner} nowMs={nowMs} width={rowWidth} onPick={onPick} reducedMotion={reducedMotion} />
@@ -216,11 +310,11 @@ function MoverSection({ list, rows, byRunner, nowMs, width, onPick, reducedMotio
 }
 
 /** A list's first rows, then the rest behind "Show all" (opened by its real height). */
-function MoverList({ label, rows, list, byRunner, nowMs, width, onPick, reducedMotion }: { label: string; rows: MoverRowWire[]; list: MoversList; byRunner: ReadonlyMap<string, RocketRowWire>; nowMs: number; width: number; onPick: (symbol: string) => void; reducedMotion: boolean }) {
+function MoverList({ label, rows, list, changeWord = "today", byRunner, nowMs, width, onPick, reducedMotion }: { label: string; rows: MoverRowWire[]; list: MoversList; changeWord?: string; byRunner: ReadonlyMap<string, RocketRowWire>; nowMs: number; width: number; onPick: (symbol: string) => void; reducedMotion: boolean }) {
   const [all, setAll] = useState(false);
   const head = rows.slice(0, MOVERS_PREVIEW);
   const rest = rows.slice(MOVERS_PREVIEW);
-  const row = (r: MoverRowWire) => <MoverRow key={r.symbol} row={r} list={list} runner={byRunner.get(r.symbol)} nowMs={nowMs} width={width} onPick={onPick} />;
+  const row = (r: MoverRowWire) => <MoverRow key={r.symbol} row={r} list={list} changeWord={changeWord} runner={byRunner.get(r.symbol)} nowMs={nowMs} width={width} onPick={onPick} />;
   return (
     <View style={styles.rows} accessibilityLabel={`${label}, ${rows.length} rows`}>
       {head.map(row)}
@@ -239,7 +333,7 @@ function MoverList({ label, rows, list, byRunner, nowMs, width, onPick, reducedM
 
 const ROWS_GAP = 6;
 
-const MoverRow = memo(function MoverRow({ row: r, list, runner, nowMs, width, onPick }: { row: MoverRowWire; list: MoversList; runner: RocketRowWire | undefined; nowMs: number; width: number; onPick: (symbol: string) => void }) {
+const MoverRow = memo(function MoverRow({ row: r, list, changeWord, runner, nowMs, width, onPick }: { row: MoverRowWire; list: MoversList; changeWord: string; runner: RocketRowWire | undefined; nowMs: number; width: number; onPick: (symbol: string) => void }) {
   const price = r.price / 1_000_000;
   const m = useMemo(() => moverRowMarks(price, runner, nowMs, hhmm, r.day_line), [price, runner, nowMs, r.day_line]);
   const press = useReadoutPress(useTickerPress(r.symbol, () => onPick(r.symbol)), m);
@@ -260,7 +354,7 @@ const MoverRow = memo(function MoverRow({ row: r, list, runner, nowMs, width, on
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${r.symbol} ${shown}, ${change} today${basis ? ` ${basis}` : ""}, ${dollars} traded${r.halted ? ", halted" : ""}`}
+      accessibilityLabel={`${r.symbol} ${shown}, ${change} ${changeWord}${basis ? ` ${basis}` : ""}, ${dollars} traded${r.halted ? ", halted" : ""}`}
       accessibilityHint="Opens its chart. Press and hold to read its marks; tap, then press and hold to copy"
       {...press}
       style={({ pressed }) => [styles.row, m.flame?.lit && { backgroundColor: UI.raised }, pressed && { backgroundColor: UI.raised }]}
@@ -324,6 +418,13 @@ const styles = StyleSheet.create({
   dollars: { fontSize: 12, fontVariant: ["tabular-nums"], fontFamily: fonts.regular },
   bodyLine: { flexDirection: "row", alignItems: "center", gap: 8 },
   marks: { flex: 1, minWidth: 0 },
+  switchTrack: { flexDirection: "row", backgroundColor: UI.bg, borderRadius: 10, padding: 3, gap: 2 },
+  switchSegment: { flex: 1, minHeight: 44, borderRadius: 8, alignItems: "center", justifyContent: "center", flexDirection: "row", gap: 5 },
+  switchOn: { backgroundColor: UI.raised },
+  switchText: { fontSize: 12.5, fontFamily: fonts.regular },
+  liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: UI.good },
+  sessionCaption: { color: UI.textFaint, fontSize: 11, fontFamily: fonts.regular, paddingHorizontal: 4 },
+  note: { color: UI.textDim, fontSize: 13, lineHeight: 19, paddingHorizontal: 4, paddingVertical: 4, fontFamily: fonts.regular },
   more: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, minHeight: 44, borderRadius: 10 },
   moreText: { color: UI.textDim, fontSize: 12, fontFamily: fonts.regular },
 });

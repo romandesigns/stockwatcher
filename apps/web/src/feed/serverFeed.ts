@@ -48,7 +48,8 @@ export function createServerFeed(opts: ServerFeedOptions = {}): ChartFeed {
   const favorites = createFavoritesChannel({ subscribe: () => client.subscribeFavorites(), unsubscribe: () => client.unsubscribeFavorites() });
   // Top Gainers and Hot stocks Bull / Bear, ranked on the server (movers.*), opted in while the
   // dashboard shows them. This replaced holding the whole quote board open for them.
-  const movers = createMoversChannel({ subscribe: () => client.subscribeMovers(), unsubscribe: () => client.unsubscribeMovers() });
+  // The Top Gainers panel's session pick follows one session's list besides (movers.session).
+  const movers = createMoversChannel({ subscribe: () => client.subscribeMovers(), unsubscribe: () => client.unsubscribeMovers(), session: (k) => client.selectMoversSession(k) });
   // Rocket watch (experimental), opted in while its tab is open.
   const rocket = createRocketChannel({ subscribe: () => client.subscribeRocket(), unsubscribe: () => client.unsubscribeRocket() });
   const detection = createDetectionChannel({ source: opts.source, subscribe: () => client.subscribeDetection(), unsubscribe: () => client.unsubscribeDetection(), resync: () => client.subscribeDetection() });

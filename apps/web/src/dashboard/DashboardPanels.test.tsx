@@ -42,7 +42,7 @@ const mover = (symbol: string, price: number, chg: number, dv: number): MoverRow
 // The server ranks (crates/server/src/movers.rs); the panels show its lists as they come.
 const moversState = (lists: { gainers?: MoverRowWire[]; bull?: MoverRowWire[]; bear?: MoverRowWire[] }): MoversState => {
   const all = [...(lists.gainers ?? []), ...(lists.bull ?? []), ...(lists.bear ?? [])];
-  return { gainers: (lists.gainers ?? []).map((r) => r.symbol), bull: (lists.bull ?? []).map((r) => r.symbol), bear: (lists.bear ?? []).map((r) => r.symbol), rows: new Map(all.map((r) => [r.symbol, r])), t: 1, connected: true };
+  return { ...EMPTY_MOVERS, gainers: (lists.gainers ?? []).map((r) => r.symbol), bull: (lists.bull ?? []).map((r) => r.symbol), bear: (lists.bear ?? []).map((r) => r.symbol), rows: new Map(all.map((r) => [r.symbol, r])), t: 1, connected: true };
 };
 const moversChannel = (s: MoversState): MoversChannel => ({ get: () => s, subscribe: () => () => {} });
 
@@ -180,5 +180,62 @@ describe("dashboard layout: right column and bottom row (owner, 2026-10-30)", ()
     expect(html).toMatch(/role="separator" aria-orientation="vertical" aria-label="Resize the right column" aria-valuenow="400" aria-valuemin="280" aria-valuemax="640"/);
     expect(html).toContain('aria-label="Resize Top Gainers against the panel above"');
     expect(html).not.toContain('aria-label="Resize Signals against the panel above"');
+  });
+
+  // Top Gainers by trading session (owner, 2026-12-02; crates/server/src/movers.rs).
+  describe("Top Gainers by session", () => {
+    const SESSIONS = {
+      date: "2026-12-02",
+      live: "pre" as const,
+      list: [
+        { session: "overnight" as const, range: "20:00–04:00", state: "closed" as const },
+        { session: "pre" as const, range: "04:00–09:30", state: "live" as const },
+        { session: "regular" as const, range: "09:30–16:00", state: "upcoming" as const },
+        { session: "after" as const, range: "16:00–20:00", state: "upcoming" as const },
+      ],
+    };
+    const gainersOf = (html: string) => html.slice(html.indexOf('data-panel="gainers"'), html.indexOf('data-slot-panel="ross"'));
+    const PRE = mover("PREM", 4.61, 33, 1_200_000);
+    const withSession = (pick: "pre" | "after", state: "live" | "upcoming", rows: MoverRowWire[]): MoversState => ({
+      ...moversState({ gainers: [GAIN, HOTL], bull: [HOTL, GAIN], bear: [DUMP] }),
+      sessions: SESSIONS,
+      pick,
+      session: { kind: pick, date: "2026-12-02", state, range: pick === "pre" ? "04:00–09:30" : "16:00–20:00", gainers: rows.map((r) => r.symbol), rows: new Map(rows.map((r) => [r.symbol, r])), t: 1 },
+    });
+
+    test("Day: the switch under the title, five segments, Day picked, the live session dotted; the list as before", () => {
+      const g = gainersOf(render({ ...everything(), q: moversChannel({ ...movers.get(), sessions: SESSIONS }) }));
+      expect(g).toContain('aria-label="Trading session"');
+      for (const s of ["day", "overnight", "pre", "regular", "after"]) expect(g).toContain(`data-session="${s}"`);
+      expect(g).toMatch(/aria-pressed="true"[^>]*data-session="day"|data-session="day"[^>]*aria-pressed="true"/);
+      expect(g).toContain('aria-label="Pre, 04:00–09:30 ET, live now"');
+      expect(g).toContain("bg-good");
+      // Both label forms are there; container queries pick one (short on a narrow panel).
+      expect(g).toContain("Overnight");
+      expect(g).toContain("Night");
+      expect(g).toContain("% today");
+      expect(g).toContain("GAIN");
+      // No accent on the picked segment: the raised surface only (toggle.tsx segmented).
+      expect(g).not.toMatch(/data-session="day"[^>]*bg-primary/);
+    });
+
+    test("a session: its own rows and caption, the day list's names gone", () => {
+      const g = gainersOf(render({ ...everything(), q: moversChannel(withSession("pre", "live", [PRE])) }));
+      expect(g).toContain("% in pre · 04:00–09:30 ET · $250K+");
+      expect(g).toContain("PREM");
+      expect(g).toContain("+33.0%");
+      expect(g).toContain("in pre-market");
+      expect(g).not.toContain(">GAIN<");
+      expect(g).toContain('aria-label="Top Gainers, Pre"');
+    });
+
+    test("an empty session keeps the panel up with one line saying when it opens", () => {
+      const html = render({ ...everything(), q: moversChannel({ ...withSession("after", "upcoming", []), gainers: [] }) });
+      expect(slots(html)).toContain("gainers");
+      const g = gainersOf(html);
+      expect(g).toContain("After-hours opens at 16:00 ET. The list fills from the first trade.");
+      expect(g).toContain('role="status"');
+      expect(g).not.toMatch(/<select|<details|<dialog/);
+    });
   });
 });
