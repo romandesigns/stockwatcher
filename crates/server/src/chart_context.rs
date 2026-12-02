@@ -331,6 +331,12 @@ fn compute_zones(engine: &ChartEngine, key: &ChartKey) -> Vec<AutoZone> {
 }
 
 impl ContextRegistry {
+    /// Whether any chart of `symbol` has demand here (the ingest builds a print's candle
+    /// increments only for a symbol some consumer reads: `ChartEngine::apply_revising_with`).
+    pub(crate) fn has_symbol(&self, symbol: &str) -> bool {
+        self.symbols.contains(symbol)
+    }
+
     /// A slot took `key` (subscribe, or a zones change on `chart.indicators.set`).
     pub fn acquire(&mut self, key: &ContextKey) {
         match key {

@@ -331,6 +331,12 @@ fn frame_json<'a>(
 }
 
 impl IndicatorRegistry {
+    /// Whether any chart of `symbol` has demand here (the ingest builds a print's candle
+    /// increments only for a symbol some consumer reads: `ChartEngine::apply_revising_with`).
+    pub(crate) fn has_symbol(&self, symbol: &str) -> bool {
+        self.symbols.contains(symbol)
+    }
+
     /// A slot took `studies` (subscribe or `chart.indicators.set`).
     pub fn acquire(&mut self, studies: &Studies) {
         let chart = self.charts.entry(studies.chart.clone()).or_default();

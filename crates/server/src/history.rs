@@ -721,7 +721,12 @@ impl Market {
                 core.zones.adopt(symbol, zb, now);
             }
             if !tape.is_empty() {
-                core.tape.insert(symbol.to_string(), tape);
+                core.tape.insert(
+                    symbol.to_string(),
+                    tape.into_iter()
+                        .map(crate::market::TapeEntry::Json)
+                        .collect(),
+                );
             }
             if let Some(p) = last_price {
                 core.last_price.insert(symbol.to_string(), p);

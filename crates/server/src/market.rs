@@ -633,7 +633,7 @@ pub enum OutKind {
 pub(crate) struct Core {
     pub(crate) engine: ChartEngine,
     pub(crate) seq: u64,
-    pub(crate) tape: HashMap<String, VecDeque<String>>,
+    pub(crate) tape: HashMap<String, VecDeque<TapeEntry>>,
     /// How many chart slots (any connection) show each symbol ([`ChartWatch`]). A chart
     /// increment of a symbol no slot shows is never serialized or broadcast: every connection
     /// dropped it unread, and ~7 such frames per print (one per timeframe, plus the tape row)
@@ -760,7 +760,7 @@ impl Core {
     }
 
     /// Keeps the last [`TAPE_HISTORY`] tape rows of a symbol.
-    pub(crate) fn record_tape(&mut self, symbol: &str, json: String) {
+    pub(crate) fn record_tape(&mut self, symbol: &str, row: TapeEntry) {
         let ring = match self.tape.get_mut(symbol) {
             Some(r) => r,
             None => self.tape.entry(symbol.to_string()).or_default(),
@@ -768,7 +768,46 @@ impl Core {
         if ring.len() == TAPE_HISTORY {
             ring.pop_front();
         }
-        ring.push_back(json);
+        ring.push_back(row);
+    }
+
+    /// [`Core::record_tape`] of a tape increment not serialized yet (anything else is ignored).
+    fn record_tape_update(&mut self, u: ChartUpdate) {
+        let ChartUpdate::Tape(t) = &u else { return };
+        let ring = match self.tape.get_mut(t.symbol.as_str()) {
+            Some(r) => r,
+            None => self.tape.entry(t.symbol.clone()).or_default(),
+        };
+        if ring.len() == TAPE_HISTORY {
+            ring.pop_front();
+        }
+        ring.push_back(TapeEntry::Row(Box::new(u)));
+    }
+}
+
+/// One row of a symbol's tape history: its wire JSON, or (a symbol no chart showed when it
+/// printed) the increment itself, serialized only if a snapshot ever sends it. Every print of the
+/// market used to be serialized here for a history that is read only when a chart opens the
+/// symbol (low-latency program, 2026-12-01); the JSON a snapshot sends is the same bytes.
+#[derive(Debug)]
+pub(crate) enum TapeEntry {
+    Json(String),
+    Row(Box<ChartUpdate>),
+}
+
+impl TapeEntry {
+    pub(crate) fn json(&self) -> String {
+        match self {
+            TapeEntry::Json(s) => s.clone(),
+            TapeEntry::Row(u) => serde_json::to_string(u).expect("wire types serialize"),
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            TapeEntry::Json(s) => s.capacity(),
+            TapeEntry::Row(_) => std::mem::size_of::<ChartUpdate>(),
+        }
     }
 }
 
@@ -1996,7 +2035,7 @@ impl Market {
             "broadcast": {"held": self.0.tx.len(), "receivers": self.0.tx.receiver_count()},
             "tape_symbols": core.tape.len(),
             "tape_rows": core.tape.values().map(VecDeque::len).sum::<usize>(),
-            "tape_bytes": core.tape.values().flatten().map(String::capacity).sum::<usize>(),
+            "tape_bytes": core.tape.values().flatten().map(TapeEntry::bytes).sum::<usize>(),
             "last_price": core.last_price.len(),
             "unloaded": core.unloaded.len(),
             "unloaded_held_events": held,
@@ -3734,7 +3773,18 @@ impl Market {
                         core.seq += 1;
                         (core.seq, Vec::new(), core.rebuilding)
                     } else {
-                        let (ups, revision) = core.engine.apply_revising(&e);
+                        // A print's candle increments are read only for a symbol a chart slot
+                        // shows (`serialize`), or one with indicator or chart-context demand;
+                        // for the rest of the market they were built and dropped unread.
+                        let candles = match &e {
+                            MarketEvent::Trade(t) => {
+                                core.chart_watch.contains_key(&t.symbol)
+                                    || core.indicators.has_symbol(&t.symbol)
+                                    || core.chart_context.has_symbol(&t.symbol)
+                            }
+                            _ => true,
+                        };
+                        let (ups, revision) = core.engine.apply_revising_with(&e, candles);
                         // A rebuild re-reads history: nothing in it is news, so alerts skip it.
                         // try_send under the lock is a few atomics, never a wait.
                         if !core.rebuilding {
@@ -4137,11 +4187,8 @@ impl Market {
             out.extend(context.into_iter().map(OutKind::from));
             return out;
         }
-        for u in &ups {
-            if let ChartUpdate::Tape(t) = u {
-                let json = serde_json::to_string(u).expect("wire types serialize");
-                core.record_tape(&t.symbol, json);
-            }
+        for u in ups {
+            core.record_tape_update(u);
         }
         Vec::new()
     }
@@ -4153,16 +4200,14 @@ impl Market {
         ups.into_iter()
             .filter_map(|u| {
                 let watched = core.chart_watch.contains_key(u.symbol());
-                if !watched && !matches!(u, ChartUpdate::Tape(_)) {
+                if !watched {
+                    // A tape row still goes to the history, serialized only if read.
+                    core.record_tape_update(u);
                     return None;
                 }
                 let json = serde_json::to_string(&u).expect("wire types serialize");
                 if let ChartUpdate::Tape(t) = &u {
-                    if !watched {
-                        core.record_tape(&t.symbol, json);
-                        return None;
-                    }
-                    core.record_tape(&t.symbol, json.clone());
+                    core.record_tape(&t.symbol, TapeEntry::Json(json.clone()));
                 }
                 // Tape rows, `chart.halt` and `chart.luld` have no timeframe, so every
                 // subscriber of the symbol gets them whatever timeframe it watches.
@@ -4375,7 +4420,7 @@ impl Market {
             tape: core
                 .tape
                 .get(symbol)
-                .map(|r| r.iter().cloned().collect())
+                .map(|r| r.iter().map(TapeEntry::json).collect())
                 .unwrap_or_default(),
             indicators,
         })
