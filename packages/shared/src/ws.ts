@@ -1,4 +1,4 @@
-import { isAlertsMessage, parseServerMessage, type AlertsServerMessage, type ClientMessage, type HelloMessage, type MarketSource, type PressureMessage, type QuotesMessage, type RossMessage, type ServerMessage, type WelcomeMessage } from "./protocol.ts";
+import { isAlertsMessage, MOVERS_SESSION_FEATURE, parseServerMessage, type AlertsServerMessage, type ClientMessage, type HelloMessage, type MarketSource, type PressureMessage, type QuotesMessage, type RossMessage, type ServerMessage, type WelcomeMessage } from "./protocol.ts";
 import { serverUrl } from "./http.ts";
 import type { SettingsSync } from "./settingsSync.ts";
 import { applyDetectionDelta, DETECTION_DELTA_FEATURE, isDetectionMessage, type DetectionMessage } from "./detection.ts";
@@ -43,7 +43,7 @@ export interface WsClientOptions {
   onRocket?: (message: RocketMessage) => void;
   /** `favorites.snapshot` / `favorites.update` frames, while subscribed (see `subscribeFavorites`). */
   onFavorites?: (message: import("./favorites.ts").FavoritesMessage) => void;
-  /** `movers.snapshot` / `movers.update` frames, while subscribed (see `subscribeMovers`). */
+  /** `movers.snapshot` / `movers.update` frames, and the followed session's `movers.session.*`, while subscribed (see `subscribeMovers`). */
   onMovers?: (message: import("./protocol.ts").MoversMessage) => void;
   /** `symbols.snapshot` / `symbols.update` frames, while subscribed (see `subscribeSymbols`). */
   onSymbols?: (message: SymbolsMessage) => void;
@@ -174,6 +174,8 @@ export interface WsClient {
    * `insights.ticker.indicators.set` while a page is open. Never sent to a server without it.
    */
   setTickerIndicators(demand: TickerIndicatorDemand): void;
+  /** Follows one session's Top Gainers (`movers.session`), or none; remembered and re-sent after every `movers.subscribe`. */
+  selectMoversSession(session: import("./protocol.ts").MoversSessionKind | null): void;
   subscribeDetection(): void;
   unsubscribeDetection(): void;
   /** The HOD Momentum scanner (`hod.*`), gated on `hod.v1` like `subscribeSymbols` and sent again after every reconnect. */
@@ -229,6 +231,7 @@ export function createWsClient(opts: WsClientOptions): WsClient {
   let rocketWanted = false;
   let favoritesWanted = false;
   let moversWanted = false;
+  let moversSession: import("./protocol.ts").MoversSessionKind | null = null;
   let symbolsWanted = false;
   let noticesWanted = false;
   let tickerWanted: TickerRequest | null = null;
@@ -376,7 +379,10 @@ export function createWsClient(opts: WsClientOptions): WsClient {
         if (rossWanted) send({ type: "ross.subscribe" });
         if (rocketWanted) send({ type: "rocket.subscribe" });
         if (favoritesWanted) send({ type: "favorites.subscribe" });
-        if (moversWanted) send({ type: "movers.subscribe" });
+        if (moversWanted) {
+          send({ type: "movers.subscribe" });
+          if (moversSession && features.includes(MOVERS_SESSION_FEATURE)) send({ type: "movers.session", session: moversSession });
+        }
         if (symbolsWanted && features.includes(SYMBOLS_FEATURE)) send({ type: "symbols.subscribe" });
         if (noticesWanted && features.includes(NOTICES_FEATURE)) send({ type: "notices.subscribe" });
         if (tickerWanted) tickerSubscribe(tickerWanted);
@@ -402,7 +408,7 @@ export function createWsClient(opts: WsClientOptions): WsClient {
         opts.onRocket?.(msg);
       } else if ((msg.type === "favorites.snapshot" || msg.type === "favorites.update") && favoritesWanted) {
         opts.onFavorites?.(msg);
-      } else if ((msg.type === "movers.snapshot" || msg.type === "movers.update") && moversWanted) {
+      } else if ((msg.type === "movers.snapshot" || msg.type === "movers.update" || msg.type === "movers.session.snapshot" || msg.type === "movers.session.update") && moversWanted) {
         opts.onMovers?.(msg);
       } else if ((msg.type === "symbols.snapshot" || msg.type === "symbols.update") && symbolsWanted) {
         opts.onSymbols?.(msg);
@@ -515,6 +521,14 @@ export function createWsClient(opts: WsClientOptions): WsClient {
     subscribeMovers() {
       moversWanted = true;
       send({ type: "movers.subscribe" });
+      // The server forgets the followed session with the subscription; a re-subscribe (a resync) re-sends both snapshots.
+      // Only to a server that ranks sessions (movers.session.v1): an older one answers the unknown frame with an error.
+      if (moversSession && features.includes(MOVERS_SESSION_FEATURE)) send({ type: "movers.session", session: moversSession });
+    },
+    selectMoversSession(session) {
+      if (session === moversSession) return;
+      moversSession = session;
+      if (moversWanted && features.includes(MOVERS_SESSION_FEATURE)) send({ type: "movers.session", session });
     },
     unsubscribeMovers() {
       moversWanted = false;

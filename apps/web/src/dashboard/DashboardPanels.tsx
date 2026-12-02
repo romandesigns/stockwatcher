@@ -307,6 +307,7 @@ export function DashboardPanels({
         state={moversState}
         runners={runners}
         onPick={onPick}
+        onSession={movers?.setSession}
       />
     ) : p === "ross" ? (
       <RossPanelM

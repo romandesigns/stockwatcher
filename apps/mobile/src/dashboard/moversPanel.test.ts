@@ -5,14 +5,14 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { applyMoversMessage, EMPTY_MOVERS, moverLine, moversRows, sortMovers, type MoverRowWire } from "@stockwatcher/shared";
+import { applyMoversMessage, EMPTY_MOVERS, gainersView, moverLine, moversCount, moversRows, sortMovers, type MoverRowWire } from "@stockwatcher/shared";
 
 const read = (p: string) => readFileSync(join(import.meta.dir, p), "utf8");
 const panel = read("MoversPanel.tsx");
 
 test("the feed carries the movers channel: opted in on demand, told about the socket, frames fast-pathed", () => {
   const feed = read("../feed/serverFeed.ts");
-  expect(feed).toContain("createMoversChannel({ subscribe: () => client.subscribeMovers(), unsubscribe: () => client.unsubscribeMovers() })");
+  expect(feed).toContain("createMoversChannel({ subscribe: () => client.subscribeMovers(), unsubscribe: () => client.unsubscribeMovers(), session: (k) => client.selectMoversSession(k) })");
   expect(feed).toContain("onMovers: (m) => movers.apply(m)");
   expect(feed).toContain('movers.setConnected(s === "open")');
   expect(feed).toContain(`ev.data.startsWith('{"type":"movers.')`);
@@ -52,4 +52,25 @@ test("a snapshot's Bear list sorts by % with the most negative first, and every 
   const bear = sortMovers(moversRows(state, "bear"), { key: "chg", dir: 1 }, "bear");
   expect(bear.map((r) => r.symbol)).toEqual(["B", "A"]);
   for (const r of bear) expect(moverLine(r)).not.toBeNull();
+});
+
+// Top Gainers by trading session (owner, 2026-12-02; crates/server/src/movers.rs).
+test("Top Gainers has the session switch: shared picks and view, the pick kept on this phone and told to the channel", () => {
+  for (const fn of ["gainersView(", "liveSession(", "parseGainersPick(", "pickSession(", "GAINERS_PICK_SHORT[p]"]) expect(panel).toContain(fn);
+  expect(panel).toMatch(/getPreference<unknown>\(PICK_PREF\)/);
+  expect(panel).toContain("channel.setSession?.(pickSession(pick))");
+  // A switch segment is 44 dp tall, the picked one raised (no accent), the live dot good-green.
+  expect(panel).toMatch(/switchSegment: \{[^}]*minHeight: 44/);
+  expect(panel).toMatch(/switchOn: \{ backgroundColor: UI\.raised \}/);
+  expect(panel).toMatch(/liveDot: \{[^}]*backgroundColor: UI\.good/);
+  expect(panel).not.toMatch(/switch(On|Segment)[^\n]*UI\.accent/);
+});
+
+test("a picked session's frames fold into the state the card reads", () => {
+  const picked = { ...EMPTY_MOVERS, pick: "pre" as const };
+  const { state } = applyMoversMessage(picked, { type: "movers.session.snapshot", t: 1, session: "pre", date: "2026-12-02", state: "live", range: "04:00\u201309:30", gainers: ["A"], rows: [row("A", 33, 1_200_000)] });
+  const v = gainersView(state, "pre");
+  expect(v.rows.map((r) => r.symbol)).toEqual(["A"]);
+  expect(v.shortCaption).toBe("Pre \u00b7 04:00\u201309:30 ET \u00b7 % in session");
+  expect(moversCount({ ...state, session: { ...state.session!, gainers: [] } }, "gainers")).toBe(1);
 });

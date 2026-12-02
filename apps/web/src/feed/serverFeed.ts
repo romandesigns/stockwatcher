@@ -62,7 +62,8 @@ export function createServerFeed(opts: ServerFeedOptions = {}): ChartFeed {
   const favorites = createFavoritesChannel({ subscribe: () => client.subscribeFavorites(), unsubscribe: () => client.unsubscribeFavorites() });
   // Top Gainers and Hot stocks Bull / Bear, ranked on the server (movers.*), opted in while the
   // dashboard shows them. This replaced holding the whole quote board open for them.
-  const movers = createMoversChannel({ subscribe: () => client.subscribeMovers(), unsubscribe: () => client.unsubscribeMovers() });
+  // The Top Gainers panel's session pick follows one session's list besides (movers.session).
+  const movers = createMoversChannel({ subscribe: () => client.subscribeMovers(), unsubscribe: () => client.unsubscribeMovers(), session: (k) => client.selectMoversSession(k) });
   // The price-band candidates, pushed by servers with symbols.v1 (useCandidates polls otherwise).
   const symbols = createSymbolsChannel({ subscribe: () => client.subscribeSymbols(), unsubscribe: () => client.unsubscribeSymbols() });
   // Today's notification log, pushed by servers with notices.v1 (useNoticeLog polls otherwise).
