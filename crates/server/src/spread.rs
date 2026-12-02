@@ -355,6 +355,12 @@ pub fn spawn_stage(
     mut rx: mpsc::Receiver<Notice>,
     tx: mpsc::Sender<Notice>,
 ) {
+    // Batches are fetched concurrently and handed on in order (low-latency program,
+    // 2026-12-01). The stage used to fetch one batch, hand it on, and only then read the next:
+    // a notice that fired while a batch was in flight waited for that batch's slowest fetch (up
+    // to FETCH_TIMEOUT) before its own fetch even started. Now each batch starts fetching the
+    // moment it is read; the forwarder below still hands notices on in their original order.
+    let (done_tx, mut done_rx) = mpsc::channel::<tokio::task::JoinHandle<Vec<Notice>>>(64);
     tokio::spawn(async move {
         while let Some(first) = rx.recv().await {
             let mut batch = vec![first];
@@ -363,18 +369,30 @@ pub fn spawn_stage(
             {
                 batch.push(n);
             }
-            let mut set = tokio::task::JoinSet::new();
-            for (i, n) in batch.iter().enumerate() {
-                if wants_spread(n) {
-                    let src = source.clone();
-                    let (symbol, at) = (n.symbol.clone(), n.at_ns);
-                    set.spawn(async move { (i, src.spread_at(&symbol, at).await) });
+            let source = source.clone();
+            let fetch = tokio::spawn(async move {
+                let mut set = tokio::task::JoinSet::new();
+                for (i, n) in batch.iter().enumerate() {
+                    if wants_spread(n) {
+                        let src = source.clone();
+                        let (symbol, at) = (n.symbol.clone(), n.at_ns);
+                        set.spawn(async move { (i, src.spread_at(&symbol, at).await) });
+                    }
                 }
+                while let Some(Ok((i, p))) = set.join_next().await {
+                    batch[i].spread_bp = p.bp();
+                    batch[i].no_quote = p == Priced::NoQuote;
+                }
+                batch
+            });
+            if done_tx.send(fetch).await.is_err() {
+                return;
             }
-            while let Some(Ok((i, p))) = set.join_next().await {
-                batch[i].spread_bp = p.bp();
-                batch[i].no_quote = p == Priced::NoQuote;
-            }
+        }
+    });
+    tokio::spawn(async move {
+        while let Some(fetch) = done_rx.recv().await {
+            let Ok(batch) = fetch.await else { continue };
             for n in batch {
                 if is_row_entry(n.kind) {
                     if let Some(bp) = n.spread_bp {

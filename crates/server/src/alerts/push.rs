@@ -14,10 +14,11 @@
 //!   [`MAX_DEVICES`]; the oldest goes first. Each device also carries its Runners opt-ins
 //!   ([`RunnersOptIn`], `super::runners`): new flags, bursts, running, run and fast-move entries
 //!   on by default, breakouts off.
-//! - **Batching:** jobs queued within [`BATCH_WINDOW`] go out in one request of up to
-//!   [`MAX_BATCH`] messages (Expo's limit is 100 per request). A Runners push never waits for
-//!   the window: it goes at once with whatever is already queued, and one that arrives while a
-//!   price alert's window is open ends that window.
+//! - **No waiting:** a job goes out at once, with whatever else is already queued, in one
+//!   request of up to [`MAX_BATCH`] messages (Expo's limit is 100 per request). Up to
+//!   [`IN_FLIGHT`] requests run at once, so no push waits for another's round trip or retries,
+//!   nor for the receipt check (low-latency program, 2026-12-01; price alerts used to wait up to
+//!   300 ms for company).
 //! - **Retries:** a network error, a 429 or a 5xx is retried after 2, 4 and 8 s; then the
 //!   event is marked failed.
 //! - **Tickets and receipts:** a ticket error `DeviceNotRegistered` removes that token at once;
@@ -38,7 +39,6 @@ use tokio::sync::mpsc;
 
 pub const MAX_DEVICES: usize = 10;
 pub const MAX_BATCH: usize = 100;
-pub const BATCH_WINDOW: Duration = Duration::from_millis(300);
 pub const RECEIPT_DELAY: Duration = Duration::from_secs(15 * 60);
 const RECEIPT_CHECK: Duration = Duration::from_secs(5 * 60);
 const RETRY_WAITS: [Duration; 3] = [
@@ -739,6 +739,14 @@ pub(crate) fn https_client(timeout: Duration) -> Result<reqwest::Client, String>
         .with_no_client_auth();
     reqwest::Client::builder()
         .use_preconfigured_tls(tls)
+        // Keep the connection warm between sparse requests (a push every few minutes, a quote
+        // fetch per alert): the default 90 s idle timeout closed it, so most requests paid a new
+        // TCP + TLS handshake first, ~40 ms from the VPS to exp.host or Alpaca (measured
+        // 2026-12-01: TCP 13 ms, TLS 37-42 ms). A connection the server closed meanwhile is
+        // retried on a fresh one by the pool.
+        .pool_idle_timeout(None)
+        .tcp_keepalive(Duration::from_secs(30))
+        .tcp_nodelay(true)
         .timeout(timeout)
         .connect_timeout(Duration::from_secs(10))
         .user_agent(concat!("stockwatcher-server/", env!("CARGO_PKG_VERSION")))
@@ -827,6 +835,16 @@ fn device_gone(v: &Value) -> bool {
     v.pointer("/details/error").and_then(Value::as_str) == Some("DeviceNotRegistered")
 }
 
+/// How many push requests may be in flight at once. Sends used to be strictly one after the
+/// other on this task, so a push waited for the previous request's whole round trip, and for
+/// up to 14 s behind one whose retries (2 + 4 + 8 s) were running, and the 5-minute receipt
+/// check held every push for its own request (low-latency program, 2026-12-01: queue_to_expo
+/// max 8.6 s on 2026-11-25). Each batch is now its own task; four is far above this volume
+/// (at most ~50 pushes a day) and far below Expo's limits.
+const IN_FLIGHT: usize = 4;
+
+type Tickets = Arc<std::sync::Mutex<HashMap<String, Ticket>>>;
+
 async fn run(
     http: reqwest::Client,
     cfg: PushConfig,
@@ -834,67 +852,72 @@ async fn run(
     results: mpsc::Sender<PushResult>,
     ledger: super::ledger::Ledger,
 ) {
-    let mut tickets: HashMap<String, Ticket> = HashMap::new();
+    let tickets: Tickets = Arc::default();
+    let slots = Arc::new(tokio::sync::Semaphore::new(IN_FLIGHT));
+    let cfg = Arc::new(cfg);
     let mut receipts = tokio::time::interval(RECEIPT_CHECK);
     receipts.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let checking = Arc::new(std::sync::atomic::AtomicBool::new(false));
     loop {
         tokio::select! {
             job = rx.recv() => {
                 let Some(first) = job else { break };
-                // Batch: whatever else arrives within the window, up to the request limit. A
-                // Runners push does not wait for the window (seconds matter on a +20 % leg): it
-                // goes with whatever is already queued, so a single urgent push leaves at once
-                // and a burst of them (queued together by one board pass) still shares one
-                // request. A Runners push that arrives while a price alert's window is open ends
-                // the window: it would otherwise wait up to BATCH_WINDOW behind that alert.
-                let mut urgent = first.runner.is_some();
+                // No batching window, for any push: each goes at once with whatever is already
+                // queued (a burst queued together by one board pass still shares one request).
+                // Price alerts used to wait up to a 300 ms window for company; at this
+                // volume that saved nothing and cost every price alert up to 300 ms.
                 let mut jobs = vec![first];
-                let deadline = tokio::time::Instant::now() + BATCH_WINDOW;
                 while jobs.iter().map(|j| j.tokens.len()).sum::<usize>() < MAX_BATCH {
-                    if urgent {
-                        match rx.try_recv() {
-                            Ok(j) => jobs.push(j),
-                            Err(_) => break,
-                        }
-                        continue;
-                    }
-                    match tokio::time::timeout_at(deadline, rx.recv()).await {
-                        Ok(Some(j)) => {
-                            urgent = j.runner.is_some();
-                            jobs.push(j);
-                        }
-                        _ => break,
+                    match rx.try_recv() {
+                        Ok(j) => jobs.push(j),
+                        Err(_) => break,
                     }
                 }
-                let lat: Vec<(String, RunnerLatency)> = jobs
-                    .iter()
-                    .filter_map(|j| j.runner.clone().map(|l| (j.event_id.clone(), l)))
-                    .collect();
-                send_batch(&http, &cfg, jobs, &mut tickets, &results).await;
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_nanos() as i64);
-                for (event_id, l) in lat {
-                    // The notification ledger keeps it past a deploy (super::ledger, `pushed`).
-                    ledger.pushed(&event_id, l.notice, &l.symbol, l.exec_ns, l.decided_ns, l.queued_ns, now);
-                    let ms = |a: i64, b: i64| (b - a) as f64 / 1e6;
-                    tracing::info!(
-                        symbol = %l.symbol,
-                        kind = l.kind,
-                        exec_ns = l.exec_ns,
-                        decided_ns = l.decided_ns,
-                        queued_ns = l.queued_ns,
-                        expo_ns = now,
-                        trade_to_board_ms = l.exec_ns.map(|e| ms(e, l.decided_ns)),
-                        board_to_queue_ms = ms(l.decided_ns, l.queued_ns),
-                        ingest_lag_ms = l.ingest_lag_ms,
-                        queue_to_expo_ms = ms(l.queued_ns, now),
-                        trade_to_expo_ms = l.exec_ns.map(|e| ms(e, now)),
-                        "runners push: latency"
-                    );
+                let Ok(permit) = slots.clone().acquire_owned().await else { break };
+                let (http, cfg, tickets, results, ledger) =
+                    (http.clone(), cfg.clone(), tickets.clone(), results.clone(), ledger.clone());
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let lat: Vec<(String, RunnerLatency)> = jobs
+                        .iter()
+                        .filter_map(|j| j.runner.clone().map(|l| (j.event_id.clone(), l)))
+                        .collect();
+                    send_batch(&http, &cfg, jobs, &tickets, &results).await;
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_nanos() as i64);
+                    for (event_id, l) in lat {
+                        // The notification ledger keeps it past a deploy (super::ledger, `pushed`).
+                        ledger.pushed(&event_id, l.notice, &l.symbol, l.exec_ns, l.decided_ns, l.queued_ns, now);
+                        let ms = |a: i64, b: i64| (b - a) as f64 / 1e6;
+                        tracing::info!(
+                            symbol = %l.symbol,
+                            kind = l.kind,
+                            exec_ns = l.exec_ns,
+                            decided_ns = l.decided_ns,
+                            queued_ns = l.queued_ns,
+                            expo_ns = now,
+                            trade_to_board_ms = l.exec_ns.map(|e| ms(e, l.decided_ns)),
+                            board_to_queue_ms = ms(l.decided_ns, l.queued_ns),
+                            ingest_lag_ms = l.ingest_lag_ms,
+                            queue_to_expo_ms = ms(l.queued_ns, now),
+                            trade_to_expo_ms = l.exec_ns.map(|e| ms(e, now)),
+                            "runners push: latency"
+                        );
+                    }
+                });
+            }
+            _ = receipts.tick() => {
+                // Off this loop too, and never two at once.
+                if !checking.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                    let (http, cfg, tickets, results, checking) =
+                        (http.clone(), cfg.clone(), tickets.clone(), results.clone(), checking.clone());
+                    tokio::spawn(async move {
+                        check_receipts(&http, &cfg, &tickets, &results).await;
+                        checking.store(false, std::sync::atomic::Ordering::Release);
+                    });
                 }
             }
-            _ = receipts.tick() => check_receipts(&http, &cfg, &mut tickets, &results).await,
         }
     }
 }
@@ -935,7 +958,7 @@ async fn send_batch(
     http: &reqwest::Client,
     cfg: &PushConfig,
     jobs: Vec<Job>,
-    tickets: &mut HashMap<String, Ticket>,
+    tickets: &std::sync::Mutex<HashMap<String, Ticket>>,
     results: &mpsc::Sender<PushResult>,
 ) {
     // One message per (job, token), in order, so ticket i belongs to message i.
@@ -974,7 +997,7 @@ async fn send_batch(
                     };
                     if ticket.get("status").and_then(Value::as_str) == Some("ok") {
                         if let Some(id) = ticket.get("id").and_then(Value::as_str) {
-                            tickets.insert(
+                            tickets.lock().expect("tickets").insert(
                                 id.to_owned(),
                                 Ticket {
                                     token: token.clone(),
@@ -1028,24 +1051,28 @@ async fn send_batch(
 async fn check_receipts(
     http: &reqwest::Client,
     cfg: &PushConfig,
-    tickets: &mut HashMap<String, Ticket>,
+    tickets: &std::sync::Mutex<HashMap<String, Ticket>>,
     results: &mpsc::Sender<PushResult>,
 ) {
     // Expo keeps receipts for a day; anything older is gone either way.
-    tickets.retain(|_, t| t.sent.elapsed() < Duration::from_secs(24 * 3600));
-    let due: Vec<String> = tickets
-        .iter()
-        .filter(|(_, t)| t.sent.elapsed() >= RECEIPT_DELAY)
-        .map(|(id, _)| id.clone())
-        .take(1000)
-        .collect();
+    // The lock is never held across the request: sends insert tickets meanwhile.
+    let due: Vec<String> = {
+        let mut tickets = tickets.lock().expect("tickets");
+        tickets.retain(|_, t| t.sent.elapsed() < Duration::from_secs(24 * 3600));
+        tickets
+            .iter()
+            .filter(|(_, t)| t.sent.elapsed() >= RECEIPT_DELAY)
+            .map(|(id, _)| id.clone())
+            .take(1000)
+            .collect()
+    };
     if due.is_empty() {
         return;
     }
     match post(http, cfg, "/push/getReceipts", &json!({ "ids": due })).await {
         Ok(v) => {
             for id in &due {
-                let Some(t) = tickets.remove(id) else {
+                let Some(t) = tickets.lock().expect("tickets").remove(id) else {
                     continue;
                 };
                 if let Some(r) = v.pointer(&format!("/data/{id}")) {
@@ -1356,17 +1383,16 @@ mod tests {
         assert_eq!(
             batches.len(),
             1,
-            "three jobs inside the window go out in one request"
+            "three jobs queued together go out in one request"
         );
         assert_eq!(batches[0].as_array().unwrap().len(), 6);
         assert_eq!(batches[0][0]["channelId"], "alerts");
     }
 
-    /// A Runners push never sits in the batch window: alone it leaves at once, and one that
-    /// arrives while a price alert's window is open takes that alert with it right away instead
-    /// of waiting out the window behind it.
+    /// No push sits in a batch window (low-latency program, 2026-12-01): a Runners push and a
+    /// price alert each leave at once, and a push is not held behind another's request.
     #[tokio::test]
-    async fn a_runners_push_does_not_wait_for_the_batch_window() {
+    async fn no_push_waits_for_a_batch_window() {
         let seen: Arc<Mutex<Vec<(std::time::Instant, usize)>>> = Arc::default();
         let s2 = seen.clone();
         let app = Router::new().route(
@@ -1432,19 +1458,15 @@ mod tests {
         tx.send(job("r1", true)).await.unwrap();
         wait_for(1).await;
         let alone = seen.lock().unwrap()[0].0 - t0;
-        // Behind a price alert, 30 ms into its window.
+        // A price alert, alone: it used to wait out a 300 ms window.
         let t1 = std::time::Instant::now();
         tx.send(job("p1", false)).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        tx.send(job("r2", true)).await.unwrap();
         wait_for(2).await;
-        let (at, n) = seen.lock().unwrap()[1];
-        let behind = at - t1;
-        assert_eq!(n, 2, "the price alert goes with it, one request");
-        // The window is 300 ms; local HTTP to the stub takes a few.
-        let bound = BATCH_WINDOW / 2;
+        let price = seen.lock().unwrap()[1].0 - t1;
+        // Local HTTP to the stub takes a few ms.
+        let bound = Duration::from_millis(150);
         assert!(alone < bound, "alone: {alone:?}");
-        assert!(behind < bound, "behind a price alert: {behind:?}");
+        assert!(price < bound, "price alert: {price:?}");
     }
 
     /// Engine A T2-c4's F1u and buying-side gauge (`crate::c4_live`, 2026-11-18): on for a new
