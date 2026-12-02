@@ -524,10 +524,16 @@ struct Ctx<'a> {
     cap: usize,
     bin: Price,
     rows: &'a [ProfileRow],
+    /// Whether candle, gap and removal increments are built at all
+    /// ([`ChartEngine::apply_revising_with`]): the series' state changes the same either way.
+    emit: bool,
 }
 
 impl Ctx<'_> {
     fn emit_bucket(&self, tf: Timeframe, b: &Bucket, out: &mut Vec<ChartUpdate>) {
+        if !self.emit {
+            return;
+        }
         let session = b.session.to_string();
         match b.candle(self.wm) {
             Some(candle) => out.push(ChartUpdate::Candle(CandleUpdate {
@@ -558,6 +564,9 @@ impl Ctx<'_> {
         session: SessionId,
         out: &mut Vec<ChartUpdate>,
     ) {
+        if !self.emit {
+            return;
+        }
         out.push(ChartUpdate::Remove(CandleRemove {
             symbol: self.symbol.to_string(),
             timeframe: tf,
@@ -1298,8 +1307,24 @@ impl ChartEngine {
     /// or cancel carries the original's price and size, but what the engine had counted the print
     /// for, and whether it still held it, is only known here).
     pub fn apply_revising(&mut self, event: &MarketEvent) -> (Vec<ChartUpdate>, Option<Revision>) {
+        self.apply_revising_with(event, true)
+    }
+
+    /// [`ChartEngine::apply_revising`], building a print's candle, gap and removal increments
+    /// only when `candles` (the tape row, halts and LULD points always): a caller that would drop
+    /// a symbol's candle increments unread skips building them (low-latency program,
+    /// 2026-12-01: building every timeframe's candle, its session name and a copy of its volume
+    /// profile for every print of the whole market was 16 % of the live ingest at the
+    /// 2026-11-25 close, and the server kept them only for symbols a chart shows). The engine's
+    /// state, and so every later snapshot and increment, is the same either way. Corrections and
+    /// cancels always build theirs (rare).
+    pub fn apply_revising_with(
+        &mut self,
+        event: &MarketEvent,
+        candles: bool,
+    ) -> (Vec<ChartUpdate>, Option<Revision>) {
         match event {
-            MarketEvent::Trade(t) => (self.apply_trade(t), None),
+            MarketEvent::Trade(t) => (self.apply_trade(t, candles), None),
             MarketEvent::Correction(c) => self.apply_correction(c),
             MarketEvent::Cancel(c) => self.apply_cancel(c),
             MarketEvent::Status(s) => (self.apply_status(s), None),
@@ -1422,6 +1447,7 @@ impl ChartEngine {
                 cap: self.cfg.max_intervals_per_timeframe,
                 bin: self.cfg.profile_bin,
                 rows: &[],
+                emit: true,
             };
             for s in &mut st.series {
                 s.sweep(&ctx, &mut out);
@@ -1519,7 +1545,7 @@ impl ChartEngine {
             })
     }
 
-    fn apply_trade(&mut self, t: &Trade) -> Vec<ChartUpdate> {
+    fn apply_trade(&mut self, t: &Trade, candles: bool) -> Vec<ChartUpdate> {
         let effect = t.effect();
         let (clock, base_tf, settle) = (self.clock, self.base_tf, self.cfg.settle_window_ns);
         let (cap, bin) = (self.cfg.max_intervals_per_timeframe, self.cfg.profile_bin);
@@ -1623,7 +1649,10 @@ impl ChartEngine {
                 .entry(session)
                 .or_default()
                 .add(rec.price, rec.size);
-            rows = st.profile_rows(session, bin, &[rec.price]);
+            // Read only by the increments.
+            if candles {
+                rows = st.profile_rows(session, bin, &[rec.price]);
+            }
         }
         let wm = st.own_wm.max(clock);
         let ctx = Ctx {
@@ -1632,6 +1661,7 @@ impl ChartEngine {
             cap,
             bin,
             rows: &rows,
+            emit: candles,
         };
         for (i, s) in st.series.iter_mut().enumerate() {
             s.sweep(&ctx, &mut out);
@@ -1691,6 +1721,7 @@ impl ChartEngine {
                 cap,
                 bin,
                 rows: &rows,
+                emit: true,
             };
             for (i, s) in st.series.iter_mut().enumerate() {
                 if trade_built(derivation, i) {
@@ -1782,6 +1813,7 @@ impl ChartEngine {
                 cap,
                 bin,
                 rows: &rows,
+                emit: true,
             };
             for (i, s) in st.series.iter_mut().enumerate() {
                 if trade_built(derivation, i) {
