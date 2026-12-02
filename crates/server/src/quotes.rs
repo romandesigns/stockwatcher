@@ -44,6 +44,23 @@
 //!   which belongs to the next date) starts that symbol's day over. A print outside every session
 //!   keeps the current day.
 //!
+//! # Sessions (the dashboard's Top Gainers by session, `crate::movers`)
+//!
+//! Beside the day's figures each row keeps a [`SessionTally`] per session kind (overnight, pre,
+//! regular, after): the session's first and last OHLC-qualifying prices and its counted volume
+//! and prints, by the same verdicts as the day's. A slot holds the **latest instance** of its kind
+//! the symbol traded in (a print of a later session id starts the slot over; a late print of an
+//! older one is ignored), so a trading date rolling over at 20:00 ET does not wipe the last
+//! after-hours tally. The overnight session belongs to the trading date it precedes
+//! (`market_events::session`: 20:00 ET on D-1 to 04:00 on D is `D/overnight`).
+//!
+//! **First** is the earliest-executed qualifying print of the session (an out-of-order print the
+//! engine still accepted can move it earlier), **last** the latest-executed one, as for the day's
+//! last. A correction or cancel adjusts the slot's volume and prints like the day's; its last
+//! follows the engine's newest print only when that print is in the same session (the engine
+//! reports the trading date's newest, which may be a later session's), and its first is not
+//! revised (the day's open is not either).
+//!
 //! # Corrections and cancels
 //!
 //! The board keeps no per-print records, so it cannot undo a print by itself. It does not need to:
@@ -64,7 +81,7 @@
 use chart_engine::Revision;
 use chrono::NaiveDate;
 use market_archive::PrevCloses;
-use market_events::{Price, PriceBand, SessionKind, Trade, UnixNanos};
+use market_events::{Price, PriceBand, SessionId, SessionKind, Trade, UnixNanos};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -85,6 +102,14 @@ struct Entry {
     prev_close_changed: bool,
     volume: u64,
     trades: u64,
+    /// The latest instance of each session kind this symbol traded in, by [`SessionKind`] index
+    /// (module docs, "Sessions").
+    sessions: [SessionTally; 4],
+    /// `sessions` covers every print of their sessions. False for a row restored from a summary
+    /// saved without them (a server older than the session tallies): its tallies would start at
+    /// the restart and call a mid-session print the session's first. It turns true when the
+    /// symbol's history loads ([`QuoteBoard::replace_from`]) or its trading date moves on.
+    sessions_known: bool,
     /// Changed since the last [`QuoteBoard::take_changes`]; its index is in `dirty`.
     dirty: bool,
     /// Inside the band at the last take, i.e. the clients' view has this row.
@@ -205,6 +230,119 @@ pub struct ScanRow<'a> {
     pub trades: u64,
 }
 
+/// One session's figures for a row (module docs, "Sessions").
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SessionTally {
+    pub id: Option<SessionId>,
+    pub first: Option<Price>,
+    /// Execution time of `first`.
+    pub first_ts: UnixNanos,
+    pub last: Option<Price>,
+    /// Execution time of `last`.
+    pub last_ts: UnixNanos,
+    pub volume: u64,
+    pub trades: u64,
+}
+
+impl Default for SessionTally {
+    fn default() -> Self {
+        SessionTally {
+            id: None,
+            first: None,
+            first_ts: UnixNanos(i64::MAX),
+            last: None,
+            last_ts: UnixNanos(i64::MIN),
+            volume: 0,
+            trades: 0,
+        }
+    }
+}
+
+impl SessionTally {
+    /// One print of session `s` with the engine's verdict.
+    fn apply(&mut self, s: SessionId, t: &Trade, counted: Counted) {
+        if self.id.is_none_or(|id| s > id) {
+            *self = SessionTally {
+                id: Some(s),
+                ..SessionTally::default()
+            };
+        }
+        if self.id != Some(s) {
+            return;
+        }
+        if counted.ohlc {
+            if t.event_ts >= self.last_ts {
+                self.last = Some(t.price);
+                self.last_ts = t.event_ts;
+            }
+            if t.event_ts < self.first_ts {
+                self.first = Some(t.price);
+                self.first_ts = t.event_ts;
+            }
+        }
+        if counted.volume {
+            self.volume += t.size;
+            self.trades += 1;
+        }
+    }
+
+    /// A correction or cancel of a print of this slot's session (module docs, "Sessions").
+    fn revise(&mut self, rev: &Revision) {
+        if self.id != Some(rev.session) {
+            return;
+        }
+        if rev.removed.volume {
+            self.volume = self.volume.saturating_sub(rev.removed.size);
+            self.trades = self.trades.saturating_sub(1);
+        }
+        if let Some(a) = rev.added.filter(|a| a.volume) {
+            self.volume += a.size;
+            self.trades += 1;
+        }
+        if (rev.removed.ohlc || rev.added.is_some_and(|a| a.ohlc))
+            && let Some((p, ts)) = rev.last
+            && market_events::session::classify(ts) == Some(rev.session)
+        {
+            self.last = Some(p);
+            self.last_ts = ts;
+        }
+    }
+
+    fn saved(&self) -> Option<market_archive::LiveSessionQuote> {
+        Some(market_archive::LiveSessionQuote {
+            session: self.id?,
+            first: self.first,
+            first_ts: self.first_ts.0,
+            last: self.last,
+            last_ts: self.last_ts.0,
+            volume: self.volume,
+            trades: self.trades,
+        })
+    }
+
+    fn from_saved(q: &market_archive::LiveSessionQuote) -> Self {
+        SessionTally {
+            id: Some(q.session),
+            first: q.first,
+            first_ts: UnixNanos(q.first_ts),
+            last: q.last,
+            last_ts: UnixNanos(q.last_ts),
+            volume: q.volume,
+            trades: q.trades,
+        }
+    }
+}
+
+/// One row's tally for a session, borrowed from the board ([`QuoteBoard::scan_session`]).
+#[derive(Clone, Copy, Debug)]
+pub struct SessionScanRow<'a> {
+    pub symbol: &'a Arc<str>,
+    pub first: Price,
+    pub last: Price,
+    pub volume: u64,
+    pub trades: u64,
+}
+
 /// What changed since the previous take.
 #[derive(Debug, Default)]
 pub struct QuoteChanges {
@@ -314,6 +452,8 @@ impl QuoteBoard {
                     prev_close_changed: false,
                     volume: 0,
                     trades: 0,
+                    sessions: Default::default(),
+                    sessions_known: true,
                     dirty: false,
                     listed: false,
                 });
@@ -330,6 +470,8 @@ impl QuoteBoard {
                 e.open = None;
                 e.volume = 0;
                 e.trades = 0;
+                // A new trading date's sessions are tallied from their first print on.
+                e.sessions_known = true;
             }
             if e.day.is_none_or(|d| s.date > d) {
                 e.day = Some(s.date);
@@ -356,6 +498,9 @@ impl QuoteBoard {
             e.volume += t.size;
             e.trades += 1;
         }
+        if let Some(s) = t.session {
+            e.sessions[s.kind as usize].apply(s, t, counted);
+        }
         if !e.dirty {
             e.dirty = true;
             self.dirty.push(i);
@@ -374,6 +519,7 @@ impl QuoteBoard {
             return;
         }
         let before = (e.last, e.last_ts, e.volume, e.trades);
+        e.sessions[rev.session.kind as usize].revise(rev);
         if rev.removed.volume {
             e.volume = e.volume.saturating_sub(rev.removed.size);
             e.trades = e.trades.saturating_sub(1);
@@ -544,6 +690,33 @@ impl QuoteBoard {
         })
     }
 
+    /// Every row whose tally for `id`'s kind is session `id` and has a price, without copying it:
+    /// the movers' per-session ranking (`crate::movers::rank_session`). Rows whose tallies are not
+    /// known to be whole (restored without them, module docs) are left out.
+    pub fn scan_session(&self, id: SessionId) -> impl Iterator<Item = SessionScanRow<'_>> {
+        let k = id.kind as usize;
+        self.entries.iter().filter_map(move |e| {
+            let s = &e.sessions[k];
+            if !e.sessions_known || s.id != Some(id) {
+                return None;
+            }
+            Some(SessionScanRow {
+                symbol: &e.symbol,
+                first: s.first?,
+                last: s.last?,
+                volume: s.volume,
+                trades: s.trades,
+            })
+        })
+    }
+
+    /// One symbol's tally for session kind `kind` (tests and diagnostics).
+    pub fn session_tally(&self, symbol: &str, kind: SessionKind) -> Option<SessionTally> {
+        self.index
+            .get(symbol)
+            .map(|&i| self.entries[i].sessions[kind as usize])
+    }
+
     /// The index of `symbol`'s entry, created empty when missing.
     fn entry_index(&mut self, symbol: &str) -> usize {
         if let Some(&i) = self.index.get(symbol) {
@@ -562,6 +735,8 @@ impl QuoteBoard {
             prev_close_changed: false,
             volume: 0,
             trades: 0,
+            sessions: Default::default(),
+            sessions_known: true,
             dirty: false,
             listed: false,
         });
@@ -591,6 +766,11 @@ impl QuoteBoard {
                     open: e.open,
                     volume: e.volume,
                     trades: e.trades,
+                    sessions: if e.sessions_known {
+                        e.sessions.iter().filter_map(SessionTally::saved).collect()
+                    } else {
+                        Vec::new()
+                    },
                 })
             })
             .collect()
@@ -617,6 +797,12 @@ impl QuoteBoard {
             e.open = r.open;
             e.volume = r.volume;
             e.trades = r.trades;
+            e.sessions = Default::default();
+            for q in &r.sessions {
+                e.sessions[q.session.kind as usize] = SessionTally::from_saved(q);
+            }
+            // A row that traded but saved no tallies came from an older server (module docs).
+            e.sessions_known = !r.sessions.is_empty() || r.trades == 0;
             self.mark_dirty(i);
         }
     }
@@ -642,6 +828,8 @@ impl QuoteBoard {
         e.open = src.open;
         e.volume = src.volume;
         e.trades = src.trades;
+        e.sessions = src.sessions;
+        e.sessions_known = src.sessions_known;
         self.mark_dirty(i);
     }
 }

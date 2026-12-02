@@ -156,3 +156,135 @@ async fn movers_subscribe_gets_the_lists_with_lines_then_updates() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(s.replay.movers_subscribers(), 0);
 }
+
+/// Top Gainers by session on the wire: the day snapshot says which session is live, and
+/// `movers.session` follows one session (its snapshot at once, then only its updates); switching
+/// sessions or dropping the choice changes what reaches the connection, and a day-only
+/// connection never sees a session frame.
+#[tokio::test]
+async fn movers_session_follows_one_session() {
+    let s = stack().await;
+    let mut ws = connect(&s.url).await;
+    let mut day_only = connect(&s.url).await;
+    send(&mut day_only, json!({"type": "movers.subscribe"})).await;
+    next(&mut day_only, |m| m["type"] == "movers.snapshot").await;
+
+    // Before `movers.subscribe` a session choice is ignored.
+    send(
+        &mut ws,
+        json!({"type": "movers.session", "session": "regular"}),
+    )
+    .await;
+    send(&mut ws, json!({"type": "movers.subscribe"})).await;
+    next(&mut ws, |m| m["type"] == "movers.snapshot").await;
+    // The fixture replay starts at 10:40 ET: the regular session is live. The first tick with a
+    // clock carries `sessions` (it changed from nothing); a snapshot from then on has it too.
+    let up = next(&mut ws, |m| {
+        m["type"] == "movers.update" && m.get("sessions").is_some()
+    })
+    .await;
+    send(&mut ws, json!({"type": "movers.subscribe"})).await;
+    let snap = next(&mut ws, |m| m["type"] == "movers.snapshot").await;
+    assert_eq!(snap["sessions"]["live"], up["sessions"]["live"]);
+    let sessions = &snap["sessions"];
+    assert_eq!(sessions["live"], "regular", "{snap}");
+    let list = sessions["list"].as_array().unwrap();
+    let kinds: Vec<&str> = list
+        .iter()
+        .map(|x| x["session"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["overnight", "pre", "regular", "after"]);
+    assert_eq!(list[1]["state"], "closed");
+    assert_eq!(list[3]["state"], "upcoming");
+    assert_eq!(
+        s.replay
+            .movers_session_subscribers(market_events::SessionKind::Regular),
+        0
+    );
+
+    send(
+        &mut ws,
+        json!({"type": "movers.session", "session": "regular"}),
+    )
+    .await;
+    let ss = next(&mut ws, |m| m["type"] == "movers.session.snapshot").await;
+    assert_eq!(ss["session"], "regular");
+    assert_eq!(ss["state"], "live");
+    assert_eq!(ss["range"], "09:30\u{2013}16:00");
+    assert_eq!(ss["date"], sessions["date"]);
+    assert!(ss["gainers"].is_array() && ss["rows"].is_array());
+    assert!(ss.get("bull").is_none());
+    for r in ss["rows"].as_array().unwrap() {
+        assert!(
+            r.get("pc").is_none(),
+            "a session row has no previous close: {r}"
+        );
+    }
+    assert_eq!(
+        s.replay
+            .movers_session_subscribers(market_events::SessionKind::Regular),
+        1
+    );
+
+    // Switch to pre: its snapshot, and from then on no regular frame.
+    send(&mut ws, json!({"type": "movers.session", "session": "pre"})).await;
+    let ps = next(&mut ws, |m| m["type"] == "movers.session.snapshot").await;
+    assert_eq!(
+        (ps["session"].as_str(), ps["state"].as_str()),
+        (Some("pre"), Some("closed"))
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        s.replay
+            .movers_session_subscribers(market_events::SessionKind::Regular),
+        0
+    );
+    assert_eq!(
+        s.replay
+            .movers_session_subscribers(market_events::SessionKind::Pre),
+        1
+    );
+    let later = frames_for(
+        &mut ws,
+        "movers.session.update",
+        Duration::from_millis(2500),
+    )
+    .await;
+    assert!(later.iter().all(|f| f["session"] == "pre"), "{later:?}");
+
+    // A re-sent `movers.subscribe` re-sends both snapshots.
+    send(&mut ws, json!({"type": "movers.subscribe"})).await;
+    next(&mut ws, |m| m["type"] == "movers.snapshot").await;
+    let again = next(&mut ws, |m| m["type"] == "movers.session.snapshot").await;
+    assert_eq!(again["session"], "pre");
+
+    // null drops the choice; unsubscribing drops both.
+    send(&mut ws, json!({"type": "movers.session", "session": null})).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        s.replay
+            .movers_session_subscribers(market_events::SessionKind::Pre),
+        0
+    );
+    send(
+        &mut ws,
+        json!({"type": "movers.session", "session": "after"}),
+    )
+    .await;
+    next(&mut ws, |m| m["type"] == "movers.session.snapshot").await;
+    send(&mut ws, json!({"type": "movers.unsubscribe"})).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        s.replay
+            .movers_session_subscribers(market_events::SessionKind::After),
+        0
+    );
+
+    let stray = frames_for(
+        &mut day_only,
+        "movers.session.update",
+        Duration::from_millis(1500),
+    )
+    .await;
+    assert!(stray.is_empty());
+}

@@ -134,6 +134,12 @@
 //!   `ross.update`), and `gone` for symbols in no list any more. The row fields are in that
 //!   module's docs.
 //! - client `movers.unsubscribe` stops the updates; a seek or a lag sends a fresh snapshot.
+//! - Top Gainers by trading session (owner, 2026-12-02; crates/server/src/movers.rs, "Top Gainers
+//!   by trading session"): the snapshot and updates carry `sessions {date, live, list}`, and
+//!   client `movers.session {session}` (`overnight`/`pre`/`regular`/`after`, or null), after
+//!   `movers.subscribe`, follows one session: `movers.session.snapshot {t, session, date, state,
+//!   range, gainers, rows}` at once, then `movers.session.update` (the day update's shape) when
+//!   it changed. Only that session's frames reach the connection; `movers.unsubscribe` ends both.
 //!
 //! Rocket watch (EXPERIMENTAL, `ROCKET_WATCH`, on by default; crates/server/src/rocket/, after
 //! `welcome`):
@@ -227,8 +233,8 @@ use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, interval_at, timeout};
 
 use crate::market::{
-    ControlError, DetectionGuard, FavoritesGuard, Market, MoversGuard, OutKind, PressureGuard,
-    QuotesGuard, RocketGuard, RossGuard, SnapshotError,
+    ControlError, DetectionGuard, FavoritesGuard, Market, MoversGuard, MoversSessionGuard, OutKind,
+    PressureGuard, QuotesGuard, RocketGuard, RossGuard, SnapshotError,
 };
 use crate::settings::{SettingsError, SettingsOp, rejected_frame as settings_rejected};
 use crate::{AppState, COMMIT, Settings, VERSION, api, auth};
@@ -308,6 +314,11 @@ enum ClientMessage {
     MoversSubscribe,
     #[serde(rename = "movers.unsubscribe")]
     MoversUnsubscribe,
+    #[serde(rename = "movers.session")]
+    MoversSession {
+        #[serde(default)]
+        session: Option<market_events::SessionKind>,
+    },
     #[serde(rename = "rocket.subscribe")]
     RocketSubscribe,
     #[serde(rename = "rocket.unsubscribe")]
@@ -516,12 +527,35 @@ struct MoversSub {
     _guard: MoversGuard,
     /// `movers.update`s with `seq` <= this are not newer than the snapshot.
     seq: u64,
+    /// The session whose Top Gainers it follows (`movers.session`), if any.
+    session: Option<MoversSessionSub>,
 }
 
-/// Sends a fresh `movers.snapshot` and records its generation.
+/// A followed session: its guard and the generation of its last snapshot.
+struct MoversSessionSub {
+    guard: MoversSessionGuard,
+    seq: u64,
+}
+
+/// Sends a fresh `movers.snapshot` (and the followed session's) and records the generations.
 async fn send_movers_snapshot(socket: &mut WebSocket, market: &Market, q: &mut MoversSub) -> bool {
     let (seq, json) = market.movers_snapshot();
     q.seq = seq;
+    send_text(socket, json).await
+        && match q.session.as_mut() {
+            Some(s) => send_movers_session_snapshot(socket, market, s).await,
+            None => true,
+        }
+}
+
+/// Sends a fresh `movers.session.snapshot` for the followed session.
+async fn send_movers_session_snapshot(
+    socket: &mut WebSocket,
+    market: &Market,
+    s: &mut MoversSessionSub,
+) -> bool {
+    let (seq, json) = market.movers_session_snapshot(s.guard.kind());
+    s.seq = seq;
     send_text(socket, json).await
 }
 
@@ -884,6 +918,14 @@ async fn session(mut socket: WebSocket, state: AppState) {
                             Some(q) if o.seq > q.seq => send_text(&mut socket, frame.clone()).await,
                             _ => true,
                         },
+                        OutKind::MoversSession { kind, frame } => {
+                            match movers.as_ref().and_then(|q| q.session.as_ref()) {
+                                Some(s) if s.guard.kind() == *kind && o.seq > s.seq => {
+                                    send_text(&mut socket, frame.clone()).await
+                                }
+                                _ => true,
+                            }
+                        }
                         OutKind::Rocket(frame) => match rocket.as_ref() {
                             Some(q) if o.seq > q.seq => send_text(&mut socket, frame.clone()).await,
                             _ => true,
@@ -1254,9 +1296,26 @@ async fn session(mut socket: WebSocket, state: AppState) {
                         let q = movers.get_or_insert_with(|| MoversSub {
                             _guard: market.movers_subscribe(),
                             seq: 0,
+                            session: None,
                         });
                         if !send_movers_snapshot(&mut socket, &market, q).await {
                             break;
+                        }
+                        None
+                    }
+                    // Ignored before `movers.subscribe` (nothing to attach it to; the client
+                    // sends it after, also on every reconnect).
+                    Ok(ClientMessage::MoversSession { session }) => {
+                        if let Some(q) = movers.as_mut() {
+                            q.session = session.map(|kind| MoversSessionSub {
+                                guard: market.movers_session_subscribe(kind),
+                                seq: 0,
+                            });
+                            if let Some(s) = q.session.as_mut()
+                                && !send_movers_session_snapshot(&mut socket, &market, s).await
+                            {
+                                break;
+                            }
                         }
                         None
                     }

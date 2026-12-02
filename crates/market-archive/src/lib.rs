@@ -140,7 +140,7 @@ pub use intraday::{
     derive_curve, intraday_baseline,
 };
 pub use lifecycle::{IMPORTING_MARKER, REMOVING_PREFIX};
-pub use live::{DayData, LIVE_DIR, LiveQuote, LiveWriter};
+pub use live::{DayData, LIVE_DIR, LiveQuote, LiveSessionQuote, LiveWriter};
 pub use manifest::{DayManifest, ImportProvenance, LiveDay, SymbolEntry};
 pub use original::ORIGINALS_DIR;
 pub use reader::SymbolReader;

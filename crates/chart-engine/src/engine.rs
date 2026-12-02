@@ -1680,6 +1680,53 @@ impl ChartEngine {
         })
     }
 
+    /// One session's line: the `tf` closes of the buckets of session `id` only (the dashboard's
+    /// Top Gainers by session, crates/server/src/movers.rs), by [`ChartEngine::day_line`]'s rules:
+    /// from the interval of the session's first price up to the last **completed** interval,
+    /// quiet intervals repeating the previous close, carried up to the clock but never past the
+    /// session's end. Unlike the day line it may be the overnight session (whose buckets the
+    /// engine keeps under the trading date they precede). `None` before the session's first price.
+    pub fn session_line(&self, symbol: &str, tf: Timeframe, id: SessionId) -> Option<DayLine> {
+        let st = self.symbols.get(symbol)?;
+        let series = st.series.iter().find(|s| s.tf == tf)?;
+        let wm = st.own_wm.max(self.clock)?;
+        let step = tf.nanos();
+        let mut start: Option<i64> = None;
+        let mut next = 0i64;
+        let mut last = Price::ZERO;
+        let mut closes: Vec<Price> = Vec::new();
+        for b in series.buckets.iter().filter(|b| b.session == id) {
+            if b.end > wm {
+                break;
+            }
+            let Some(x) = b.ohlc else { continue };
+            if start.is_none() {
+                start = Some(b.start);
+            } else {
+                while next < b.start {
+                    closes.push(last);
+                    next += step;
+                }
+            }
+            closes.push(x.c);
+            last = x.c;
+            next = b.start + step;
+        }
+        let start = start?;
+        let end = id.bounds().map_or(i64::MAX, |(_, e)| e.0);
+        let upto = tf.start_of(UnixNanos(wm)).0.min(end);
+        while next + step <= upto {
+            closes.push(last);
+            next += step;
+        }
+        Some(DayLine {
+            session: id,
+            start: UnixNanos(start),
+            step: tf,
+            closes,
+        })
+    }
+
     /// The symbol's high and low over the same trading date as [`ChartEngine::day_line`] (pre,
     /// regular and after hours; overnight left out), and the premarket's, from the `tf` candles
     /// including the forming one, so the high is live. For the Favorites panel's rows

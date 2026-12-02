@@ -120,6 +120,36 @@ pub(crate) fn decorate_by(
     src: Source<'_>,
     published: Option<&mut Published>,
 ) {
+    decorate_with(panel, key, published, |symbol, _| line(src, symbol));
+}
+
+/// One session's line for a Top Gainers by session row (`crate::movers`): the 30 s closes of
+/// session `id` only ([`ChartEngine::session_line`]), its baseline (`prev_close` on the wire)
+/// the row's own reference, the session's first price (`ref`), so the dotted line marks where the
+/// session started and the line is toned against it.
+pub(crate) fn decorate_session(
+    panel: &mut Value,
+    engine: &ChartEngine,
+    id: market_events::SessionId,
+    published: Option<&mut Published>,
+) {
+    decorate_with(panel, "symbol", published, |symbol, row| {
+        let l = engine.session_line(symbol, STEP, id)?;
+        Some(Line {
+            start: l.start.0,
+            closes: l.closes.iter().map(|p| p.micros()).collect(),
+            prev_close: row.get("ref").and_then(Value::as_i64),
+        })
+    });
+}
+
+/// The decoration itself, with the line of each row from `line_of(symbol, row)`.
+fn decorate_with(
+    panel: &mut Value,
+    key: &str,
+    published: Option<&mut Published>,
+    mut line_of: impl FnMut(&str, &Value) -> Option<Line>,
+) {
     let Some(rows) = panel.get_mut("rows").and_then(Value::as_array_mut) else {
         if let Some(p) = published {
             p.0.clear();
@@ -131,7 +161,7 @@ pub(crate) fn decorate_by(
         let Some(symbol) = row.get(key).and_then(Value::as_str).map(str::to_owned) else {
             continue;
         };
-        let Some(l) = line(src, &symbol) else {
+        let Some(l) = line_of(&symbol, row) else {
             continue;
         };
         let from = match published.as_ref().and_then(|p| p.0.get(&symbol)) {

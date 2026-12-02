@@ -526,6 +526,7 @@ async fn measure_history_load() {
                 open: None,
                 volume: 0,
                 trades: 0,
+                sessions: Vec::new(),
             });
         r.volume += size;
         r.trades += 1;
