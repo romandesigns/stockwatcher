@@ -744,6 +744,7 @@ fn the_collector_is_bounded_per_day_and_resumes_from_its_records() {
         open: None,
         volume: 1,
         trades: 1,
+        sessions: Vec::new(),
     };
     assert!(
         a.write_live_quotes(day, &[quote("ABCD", 5_000_000), quote("NEWW", 3_000_000)])

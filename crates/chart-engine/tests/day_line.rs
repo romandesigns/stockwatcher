@@ -61,3 +61,44 @@ fn no_line_without_a_price_or_a_symbol() {
     let e = ChartEngine::default();
     assert!(e.day_line(SYM, Timeframe::S30).is_none());
 }
+
+/// Top Gainers by session (crates/server/src/movers.rs): one session's buckets only, overnight
+/// included, carried to the clock but never past the session's end.
+#[test]
+fn session_line_keeps_one_session_and_stops_at_its_end() {
+    use market_events::SessionId;
+    let mut e = ChartEngine::default();
+    apply_all(
+        &mut e,
+        &[
+            ev(trade(at(3, 58, 10, 0), "2.40", 100, 1)),
+            ev(trade(at(3, 59, 0, 0), "2.50", 100, 2)),
+            ev(trade(at(4, 0, 5, 0), "3.00", 100, 3)),
+            ev(trade(at(9, 30, 5, 0), "4.00", 100, 4)),
+        ],
+    );
+    e.advance_clock(at(9, 31, 1, 0));
+    let id = |k| SessionId::new(day(), k);
+    let night = e
+        .session_line(SYM, Timeframe::S30, id(SessionKind::Overnight))
+        .expect("overnight line");
+    assert_eq!(night.start, at(3, 58, 0, 0));
+    let s: Vec<String> = night.closes.iter().map(|p| p.to_string()).collect();
+    // 03:58:00, 03:58:30 (carried), 03:59:00, 03:59:30 (carried): ends at 04:00.
+    assert_eq!(s, ["2.40", "2.40", "2.50", "2.50"]);
+    let pre = e
+        .session_line(SYM, Timeframe::S30, id(SessionKind::Pre))
+        .expect("pre line");
+    assert_eq!(pre.start, at(4, 0, 0, 0));
+    // 04:00:00 to 09:29:30: 660 intervals, all after the first carried, none past 09:30.
+    assert_eq!(pre.closes.len(), 660);
+    let reg = e
+        .session_line(SYM, Timeframe::S30, id(SessionKind::Regular))
+        .expect("regular line");
+    assert_eq!(reg.start, at(9, 30, 0, 0));
+    assert_eq!(reg.closes.len(), 2);
+    assert!(
+        e.session_line(SYM, Timeframe::S30, id(SessionKind::After))
+            .is_none()
+    );
+}

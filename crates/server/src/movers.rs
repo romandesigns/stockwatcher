@@ -43,6 +43,46 @@
 //! - client `movers.unsubscribe` stops the updates; a seek, a day switch or a lag sends a fresh
 //!   snapshot, as for every channel.
 //!
+//! # Top Gainers by trading session (owner, 2026-12-02)
+//!
+//! "A trading day is made out of 24h and there are 4 different trading sessions. I need to be
+//! able to filter the top gainers based on the trading session I filter by." Beside the day's
+//! `gainers` above, the server ranks one Top Gainers list per session of the **current trading
+//! date** ([`rank_session`], from the quote board's per-session tallies,
+//! `crate::quotes::SessionTally`):
+//!
+//! - The trading date is `market_events::session::trading_date` of the market clock. **The
+//!   overnight session belongs to the trading date it precedes, i.e. the calendar day it ends
+//!   on**: 20:00 ET on day D-1 to 04:00 ET on D is `D/overnight` (Sunday 20:00 opens Monday's;
+//!   Friday evening and the evening before a holiday are no session). So at 21:00 ET the date is
+//!   already tomorrow's: its overnight is live and its pre, regular and after sessions have not
+//!   opened yet. Over a weekend or a holiday the date stays the last trading day, every session
+//!   closed. Bounds come from that module (DST and the 13:00 / 17:00 early closes included).
+//! - Change % is from the session's **first** OHLC-qualifying print to its **last** (the live end
+//!   while the session is open); dollar volume is the session's last price x the session's own
+//!   volume; the filters are the day list's: [`BAND`] on the session's last price,
+//!   [`MIN_PRINTS`] and [`GAINERS_MIN_DOLLAR_VOLUME`] counted within the session, up only, top
+//!   [`LIMIT`]. A halted symbol stays in the list flagged `halted`, as in the day list.
+//! - A session row is a [`Row`] with the session's figures: `ref` is the session's first price
+//!   and there is no `pc` (the change is not against the previous close). Its line is the
+//!   session's own 30 s closes (`crate::day_line::decorate_session`, the same `day_line*` fields)
+//!   with `prev_close` = the session's first price as its baseline.
+//!
+//! Wire (additive: an older client never sends `movers.session`, never receives these frames,
+//! and ignores the `sessions` field):
+//!
+//! - `movers.snapshot` carries `sessions {date, live, list: [{session, range, state}]}`: the
+//!   trading date ("YYYY-MM-DD"), the live session kind or null, and each session's ET range
+//!   ("04:00-09:30") and state (`upcoming`, `live`, `closed`), for the session switch's live dot
+//!   and captions. A `movers.update` carries it again whenever it changed.
+//! - client `movers.session {session}` (`overnight` / `pre` / `regular` / `after`, or null for
+//!   none), after `movers.subscribe`, picks the one session this connection follows. The server
+//!   answers `movers.session.snapshot {t, session, date, state, range, gainers, rows}` at once,
+//!   then `movers.session.update {t, session, date, state, range, rows, gainers?, gone?}` by the
+//!   day update's rules (a list whole when changed, changed rows, line slices, `gone`), also when
+//!   only the header changed. A re-sent `movers.subscribe`, a seek or a lag re-sends both
+//!   snapshots.
+//!
 //! # Cost and memory
 //!
 //! [`rank`] is one pass over the board's priced rows (no allocation per row, no symbol clone),
@@ -61,10 +101,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use market_events::PriceBand;
+use chrono::{NaiveDate, Timelike};
+use chrono_tz::America::New_York;
+use market_events::session::{session_bounds, trading_date};
+use market_events::{PriceBand, SessionId, SessionKind, UnixNanos};
 use serde_json::{Map, Value, json};
 
-use crate::quotes::{QuoteBoard, ScanRow};
+use crate::quotes::{QuoteBoard, ScanRow, SessionScanRow};
 
 /// The price band every list keeps ($0.10–$25, the Ross Panel's band).
 pub const BAND: PriceBand = PriceBand::DEFAULT;
@@ -316,6 +359,211 @@ pub struct Board {
     /// which stands still while a replay is paused.
     pub(crate) generation: u64,
     pub(crate) throttle: Throttle,
+    /// The `sessions` field as the last tick computed it ([`sessions_json`]).
+    pub(crate) sessions: Value,
+    /// Top Gainers by session, by [`SessionKind`] index (module docs).
+    pub(crate) by_session: [SessionBoard; 4],
+}
+
+/// One session's side of the channel: [`Board`]'s twin for its single `gainers` list.
+#[derive(Debug, Default)]
+pub struct SessionBoard {
+    /// The session the last ranking was of (`None` without a market clock).
+    pub(crate) info: Option<SessionInfo>,
+    pub(crate) last: Ranked,
+    pub(crate) lines: crate::day_line::Published,
+    /// As [`Board::generation`], per session.
+    pub(crate) generation: u64,
+}
+
+/// Where a session of the current trading date stands at the market clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionState {
+    Upcoming,
+    Live,
+    Closed,
+}
+
+impl SessionState {
+    pub fn key(self) -> &'static str {
+        match self {
+            SessionState::Upcoming => "upcoming",
+            SessionState::Live => "live",
+            SessionState::Closed => "closed",
+        }
+    }
+}
+
+/// A session of the current trading date (module docs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionInfo {
+    pub id: SessionId,
+    pub start: UnixNanos,
+    pub end: UnixNanos,
+    pub state: SessionState,
+}
+
+impl SessionInfo {
+    /// The ET wall-clock range: "20:00–04:00" (an en dash).
+    pub fn range(&self) -> String {
+        let hm = |t: UnixNanos| {
+            let l = t.to_utc().with_timezone(&New_York);
+            format!("{:02}:{:02}", l.hour(), l.minute())
+        };
+        format!("{}\u{2013}{}", hm(self.start), hm(self.end))
+    }
+}
+
+/// The trading date of `now` and its sessions, in order (module docs: overnight is the date it
+/// precedes). `trading_date` always returns a trading day, so all four are there.
+pub fn sessions_at(now: UnixNanos) -> (NaiveDate, Vec<SessionInfo>) {
+    let date = trading_date(now);
+    let list = SessionKind::ALL
+        .iter()
+        .filter_map(|&k| {
+            let id = SessionId::new(date, k);
+            let (start, end) = session_bounds(id)?;
+            let state = if now < start {
+                SessionState::Upcoming
+            } else if now < end {
+                SessionState::Live
+            } else {
+                SessionState::Closed
+            };
+            Some(SessionInfo {
+                id,
+                start,
+                end,
+                state,
+            })
+        })
+        .collect();
+    (date, list)
+}
+
+/// The `sessions` field of the day frames (module docs, "Wire"); null without a clock.
+pub fn sessions_json(now: Option<UnixNanos>) -> Value {
+    let Some(now) = now else {
+        return Value::Null;
+    };
+    let (date, list) = sessions_at(now);
+    let live = list
+        .iter()
+        .find(|s| s.state == SessionState::Live)
+        .map(|s| s.id.kind.as_str());
+    json!({
+        "date": date.format("%Y-%m-%d").to_string(),
+        "live": live,
+        "list": list.iter().map(|s| json!({
+            "session": s.id.kind.as_str(),
+            "range": s.range(),
+            "state": s.state.key(),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// A session candidate with what its list sorts by.
+struct SessionCand<'a> {
+    row: SessionScanRow<'a>,
+    chg: f64,
+    dv: f64,
+}
+
+/// Ranks one session's Top Gainers from the board's tallies for session `id` (module docs): one
+/// pass over the board, then the same partial selection as [`rank`].
+pub fn rank_session(quotes: &QuoteBoard, id: SessionId, halted: impl Fn(&str) -> bool) -> Ranked {
+    let mut cands: Vec<SessionCand<'_>> = quotes
+        .scan_session(id)
+        .filter(|r| BAND.contains(r.last) && r.trades >= MIN_PRINTS && r.first.micros() > 0)
+        .filter_map(|row| {
+            let first = row.first.micros() as f64;
+            let pct = (row.last.micros() as f64 - first) / first * 100.0;
+            let chg = (pct * 1000.0).round() / 1000.0;
+            let dv = row.last.to_f64() * row.volume as f64;
+            (chg > 0.0 && dv >= GAINERS_MIN_DOLLAR_VOLUME).then_some(SessionCand { row, chg, dv })
+        })
+        .collect();
+    let by = |a: &SessionCand<'_>, b: &SessionCand<'_>| {
+        b.chg
+            .total_cmp(&a.chg)
+            .then_with(|| b.dv.total_cmp(&a.dv))
+            .then_with(|| a.row.symbol.cmp(b.row.symbol))
+    };
+    if cands.len() > LIMIT {
+        cands.select_nth_unstable_by(LIMIT - 1, by);
+        cands.truncate(LIMIT);
+    }
+    cands.sort_by(by);
+    let mut out = Ranked::default();
+    for c in cands {
+        let symbol = c.row.symbol.clone();
+        out.lists[List::Gainers as usize].push(symbol.clone());
+        out.rows.insert(
+            symbol.clone(),
+            Row {
+                halted: halted(&symbol),
+                symbol,
+                price: c.row.last.micros(),
+                prev_close: None,
+                reference: c.row.first.micros(),
+                change_pct: c.chg,
+                dollar_volume: c.dv.round() as u64,
+                volume: c.row.volume,
+                trades: c.row.trades,
+                basis: crate::quotes::PcBasis::Raw,
+            },
+        );
+    }
+    out
+}
+
+/// A session frame's header fields (module docs, "Wire").
+fn session_header(m: &mut Map<String, Value>, kind: SessionKind, info: Option<&SessionInfo>) {
+    m.insert("session".into(), json!(kind.as_str()));
+    m.insert(
+        "date".into(),
+        json!(info.map(|i| i.id.date.format("%Y-%m-%d").to_string())),
+    );
+    m.insert("state".into(), json!(info.map(|i| i.state.key())));
+    m.insert("range".into(), json!(info.map(SessionInfo::range)));
+}
+
+/// A whole `movers.session.snapshot` body (lines are added by the caller).
+pub fn session_snapshot_frame(
+    t: Option<i64>,
+    kind: SessionKind,
+    info: Option<&SessionInfo>,
+    r: &Ranked,
+) -> Value {
+    let mut v = json!({"type": "movers.session.snapshot", "t": t});
+    let m = v.as_object_mut().expect("object");
+    session_header(m, kind, info);
+    m.insert("gainers".into(), strs(r.list(List::Gainers)));
+    m.insert(
+        "rows".into(),
+        Value::Array(r.sorted_rows().into_iter().map(Row::json).collect()),
+    );
+    v
+}
+
+/// The `movers.session.update` for `d` (as [`update_frame`]), also sent when only the header
+/// changed (`header_changed`: the session opened or closed, or the trading date moved on).
+pub fn session_update_frame(
+    t: Option<i64>,
+    kind: SessionKind,
+    info: Option<&SessionInfo>,
+    d: &Diff,
+    decorated: Value,
+    header_changed: bool,
+) -> Option<Value> {
+    let mut v = update_frame(t, d, decorated, None)
+        .or_else(|| header_changed.then(|| json!({"t": t, "rows": []})))?;
+    let m = v.as_object_mut().expect("object");
+    m.insert("type".into(), json!("movers.session.update"));
+    m.remove("bull");
+    m.remove("bear");
+    session_header(m, kind, info);
+    Some(v)
 }
 
 /// Symbols as a JSON array.
@@ -324,9 +572,12 @@ fn strs(l: &[Arc<str>]) -> Value {
 }
 
 /// A whole `movers.snapshot` body from `r` (day lines are added by the caller).
-pub fn snapshot_frame(t: Option<i64>, r: &Ranked) -> Value {
+pub fn snapshot_frame(t: Option<i64>, r: &Ranked, sessions: &Value) -> Value {
     let mut v = json!({"type": "movers.snapshot", "t": t});
     let m = v.as_object_mut().expect("object");
+    if !sessions.is_null() {
+        m.insert("sessions".into(), sessions.clone());
+    }
     for l in List::ALL {
         m.insert(l.key().into(), strs(r.list(l)));
     }
@@ -344,8 +595,14 @@ pub fn member_rows(r: &Ranked) -> Value {
 }
 
 /// The `movers.update` for `d`, from the members' decorated rows: a row goes out when the diff
-/// names it or its day-line slice has points. `None` when there is nothing to say.
-pub fn update_frame(t: Option<i64>, d: &Diff, decorated: Value) -> Option<Value> {
+/// names it or its day-line slice has points; `sessions` when the session field changed (module
+/// docs, "Top Gainers by trading session"). `None` when there is nothing to say.
+pub fn update_frame(
+    t: Option<i64>,
+    d: &Diff,
+    decorated: Value,
+    sessions: Option<&Value>,
+) -> Option<Value> {
     let named: HashSet<&str> = d.rows.iter().map(|s| &**s).collect();
     let rows: Vec<Value> = match decorated {
         Value::Object(mut m) => match m.remove("rows") {
@@ -360,11 +617,14 @@ pub fn update_frame(t: Option<i64>, d: &Diff, decorated: Value) -> Option<Value>
         },
         _ => Vec::new(),
     };
-    if d.is_empty() && rows.is_empty() {
+    if d.is_empty() && rows.is_empty() && sessions.is_none() {
         return None;
     }
     let mut v = json!({"type": "movers.update", "t": t, "rows": rows});
     let m = v.as_object_mut().expect("object");
+    if let Some(s) = sessions {
+        m.insert("sessions".into(), s.clone());
+    }
     for l in List::ALL {
         if let Some(list) = &d.lists[l as usize] {
             m.insert(l.key().into(), strs(list));
@@ -625,7 +885,7 @@ mod tests {
                 },
                 Some(lines),
             );
-            let frame = update_frame(Some(0), &d, all);
+            let frame = update_frame(Some(0), &d, all, None);
             if let Some(f) = &frame {
                 for g in f["gone"].as_array().into_iter().flatten() {
                     client.remove(g.as_str().unwrap());
@@ -741,6 +1001,29 @@ mod tests {
         }
         let per_rank = t0.elapsed() / n;
 
+        // Top Gainers by session: the four sessions of the date, every tick. The fixture's prints
+        // are all premarket, so `pre` ranks 13,000 candidates and the other three are the bare
+        // scan (the per-tick floor of a session nobody traded yet).
+        let ids: Vec<SessionId> = sessions_at(at(9, 0, 0)).1.iter().map(|i| i.id).collect();
+        assert_eq!(ids.len(), 4);
+        let mut prev_s: Vec<Ranked> = ids
+            .iter()
+            .map(|&id| rank_session(&b, id, |_| false))
+            .collect();
+        assert_eq!(
+            prev_s[SessionKind::Pre as usize].list(List::Gainers).len(),
+            LIMIT
+        );
+        let t2 = Instant::now();
+        for _ in 0..n {
+            for (k, &id) in ids.iter().enumerate() {
+                let next = rank_session(&b, id, |_| false);
+                let _ = diff(&prev_s[k], &next);
+                prev_s[k] = next;
+            }
+        }
+        let per_sessions = t2.elapsed() / n;
+
         // The serialization side: 75 members' full-day lines (1,920 points each).
         let mut e = ChartEngine::default();
         let members: Vec<Arc<str>> = prev.rows.keys().cloned().collect();
@@ -772,16 +1055,456 @@ mod tests {
         for _ in 0..n {
             let mut all = member_rows(&prev);
             crate::day_line::decorate(&mut all, src, Some(&mut lines));
-            let _ = update_frame(Some(0), &Diff::default(), all);
+            let _ = update_frame(Some(0), &Diff::default(), all, None);
         }
         let per_lines = t1.elapsed() / n;
         eprintln!(
-            "movers tick on 13,000 symbols: rank + diff {per_rank:?}; {} members' day lines + update {per_lines:?}",
+            "movers tick on 13,000 symbols: rank + diff {per_rank:?}; 4 sessions' rank + diff {per_sessions:?}; {} members' day lines + update {per_lines:?}",
             prev.rows.len()
+        );
+        assert!(
+            per_sessions < Duration::from_millis(100),
+            "{per_sessions:?}"
         );
         assert!(prev.rows.len() > 25 && prev.rows.len() <= 75);
         // Generous bounds (debug builds, a busy CI box): the point is milliseconds, not seconds.
         assert!(per_rank < Duration::from_millis(100), "{per_rank:?}");
         assert!(per_lines < Duration::from_millis(250), "{per_lines:?}");
+    }
+
+    // ---- Top Gainers by trading session (module docs) ----
+
+    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, day).unwrap()
+    }
+
+    fn et_at(date: NaiveDate, h: u32, m: u32) -> UnixNanos {
+        et(date, h, m, 0, 0).unwrap()
+    }
+
+    fn states(now: UnixNanos) -> (NaiveDate, Vec<(SessionKind, SessionState, String)>) {
+        let (date, list) = sessions_at(now);
+        (
+            date,
+            list.iter()
+                .map(|i| (i.id.kind, i.state, i.range()))
+                .collect(),
+        )
+    }
+
+    use SessionKind::{After, Overnight, Pre, Regular};
+    use SessionState::{Closed, Live, Upcoming};
+
+    #[test]
+    fn the_sessions_are_the_trading_dates_and_overnight_belongs_to_the_day_it_ends_on() {
+        let thu = d(2026, 10, 15);
+        // 10:00 Thursday: overnight (Wed 20:00 to Thu 04:00) and pre closed, regular live.
+        let (date, s) = states(et_at(thu, 10, 0));
+        assert_eq!(date, thu);
+        assert_eq!(
+            s,
+            vec![
+                (Overnight, Closed, "20:00\u{2013}04:00".to_string()),
+                (Pre, Closed, "04:00\u{2013}09:30".to_string()),
+                (Regular, Live, "09:30\u{2013}16:00".to_string()),
+                (After, Upcoming, "16:00\u{2013}20:00".to_string()),
+            ]
+        );
+        // 19:59 Thursday: still Thursday, after-hours live.
+        assert_eq!(states(et_at(thu, 19, 59)).1[3].1, Live);
+        // 20:00 Thursday is Friday's overnight: the date is Friday, the rest of Friday upcoming.
+        let (date, s) = states(et_at(thu, 20, 0));
+        assert_eq!(date, d(2026, 10, 16));
+        assert_eq!(
+            s.iter().map(|x| x.1).collect::<Vec<_>>(),
+            [Live, Upcoming, Upcoming, Upcoming]
+        );
+        // Across midnight it is the same session (01:30 Friday).
+        let (date, s) = states(et_at(d(2026, 10, 16), 1, 30));
+        assert_eq!((date, s[0].1), (d(2026, 10, 16), Live));
+        // Friday 21:00 and Saturday: no session, the date stays Friday, all closed.
+        for now in [et_at(d(2026, 10, 16), 21, 0), et_at(d(2026, 10, 17), 12, 0)] {
+            let (date, s) = states(now);
+            assert_eq!(date, d(2026, 10, 16));
+            assert!(s.iter().all(|x| x.1 == Closed), "{s:?}");
+        }
+        // Sunday 20:00 opens Monday's overnight.
+        let (date, s) = states(et_at(d(2026, 10, 18), 20, 0));
+        assert_eq!((date, s[0].1), (d(2026, 10, 19), Live));
+    }
+
+    #[test]
+    fn session_bounds_follow_dst_and_early_closes() {
+        // Spring forward (Sun 2026-03-08): Monday's overnight starts Sunday 20:00 EDT = 00:00Z,
+        // the wall-clock range stays 20:00 to 04:00.
+        let (date, list) = sessions_at(et_at(d(2026, 3, 9), 3, 0));
+        assert_eq!(date, d(2026, 3, 9));
+        assert_eq!(list[0].state, SessionState::Live);
+        assert_eq!(
+            list[0].start,
+            UnixNanos::utc(d(2026, 3, 9), 0, 0, 0, 0).unwrap()
+        );
+        assert_eq!(list[0].range(), "20:00\u{2013}04:00");
+        // The Friday before is EST: its regular session opens at 14:30Z.
+        let (_, fri) = sessions_at(et_at(d(2026, 3, 6), 10, 0));
+        assert_eq!(
+            fri[2].start,
+            UnixNanos::utc(d(2026, 3, 6), 14, 30, 0, 0).unwrap()
+        );
+        // Fall back (Sun 2026-11-01): Monday's overnight starts at 01:00Z and lasts 8 h.
+        let (_, mon) = sessions_at(et_at(d(2026, 11, 2), 2, 0));
+        assert_eq!(
+            mon[0].start,
+            UnixNanos::utc(d(2026, 11, 2), 1, 0, 0, 0).unwrap()
+        );
+        assert_eq!(mon[0].end.0 - mon[0].start.0, 8 * 3600 * 1_000_000_000);
+        // Early close (day after Thanksgiving): regular 09:30 to 13:00, after 13:00 to 17:00.
+        let (_, s) = states(et_at(d(2026, 11, 27), 14, 0));
+        assert_eq!(s[2], (Regular, Closed, "09:30\u{2013}13:00".to_string()));
+        assert_eq!(s[3], (After, Live, "13:00\u{2013}17:00".to_string()));
+        // 18:00 that day is no session: all closed (Saturday is next).
+        assert!(
+            states(et_at(d(2026, 11, 27), 18, 0))
+                .1
+                .iter()
+                .all(|x| x.1 == Closed)
+        );
+        // Thanksgiving itself: the date is the Wednesday before, all closed.
+        let (date, s) = states(et_at(d(2026, 11, 26), 12, 0));
+        assert_eq!(date, d(2026, 11, 25));
+        assert!(s.iter().all(|x| x.1 == Closed));
+    }
+
+    /// `prints` prints of `size` shares a second apart from `ts`, the first at `first_cents`, the
+    /// rest at `last_cents`.
+    fn session_prints(
+        b: &mut QuoteBoard,
+        sym: &str,
+        ts: UnixNanos,
+        first_cents: i64,
+        last_cents: i64,
+        prints: u64,
+        size: u64,
+    ) {
+        for i in 0..prints {
+            let c = if i == 0 { first_cents } else { last_cents };
+            let t = Trade::new(
+                sym,
+                ts.add_nanos(i as i64 * 1_000_000_000),
+                Price::from_cents(c),
+                size,
+                i + 1,
+            );
+            b.apply_trade(&t, BOTH);
+        }
+    }
+
+    fn sid(date: NaiveDate, kind: SessionKind) -> SessionId {
+        SessionId::new(date, kind)
+    }
+
+    #[test]
+    fn a_session_ranks_from_its_first_trade_with_its_own_volume_and_prints() {
+        let thu = d(2026, 10, 15);
+        let mut b = QuoteBoard::new();
+        // RUN: overnight $1.00 to $1.20 (+20 %), pre opens $2.00 and ends $3.00 (+50 %), regular
+        // $3.00 to $3.30 (+10 %).
+        session_prints(
+            &mut b,
+            "RUN",
+            et_at(d(2026, 10, 14), 21, 0),
+            100,
+            120,
+            300,
+            10_000,
+        );
+        session_prints(&mut b, "RUN", et_at(thu, 5, 0), 200, 300, 150, 1_000);
+        session_prints(&mut b, "RUN", et_at(thu, 10, 0), 300, 330, 120, 1_000);
+        // THIN: +80 % in pre but only $19.8K traded in it (its regular volume is large).
+        session_prints(&mut b, "THIN", et_at(thu, 5, 0), 100, 180, 110, 100);
+        session_prints(&mut b, "THIN", et_at(thu, 10, 0), 180, 180, 200, 100_000);
+        // FEW: 99 prints in pre (the floor is counted within the session), 300 in regular.
+        session_prints(&mut b, "FEW", et_at(thu, 5, 0), 100, 300, 99, 10_000);
+        session_prints(&mut b, "FEW", et_at(thu, 10, 0), 300, 301, 300, 10_000);
+        // DOWN in pre: never a gainer.
+        session_prints(&mut b, "DOWN", et_at(thu, 5, 0), 500, 400, 200, 10_000);
+        // PRICY: last above $25 in regular.
+        session_prints(
+            &mut b,
+            "PRICY",
+            et_at(thu, 10, 0),
+            2_000,
+            2_600,
+            200,
+            10_000,
+        );
+
+        let pre = rank_session(&b, sid(thu, Pre), |s| s == "RUN");
+        assert_eq!(syms(pre.list(List::Gainers)), ["RUN"]);
+        let r = &pre.rows[&Arc::from("RUN")];
+        assert_eq!(r.reference, 2_000_000, "the session's first trade");
+        assert_eq!(r.change_pct, 50.0);
+        assert_eq!(r.trades, 150);
+        assert_eq!(r.volume, 150_000);
+        assert_eq!(r.dollar_volume, 450_000);
+        assert_eq!(r.prev_close, None);
+        assert!(r.halted, "flagged, as in the day list");
+        let j = r.json();
+        assert!(j.get("pc").is_none() && j["ref"] == 2_000_000 && j["halted"] == true);
+        assert!(pre.list(List::Bull).is_empty() && pre.list(List::Bear).is_empty());
+
+        // Regular: RUN +10 %, FEW +0.333 %; THIN flat in it; PRICY out of the band.
+        let reg = rank_session(&b, sid(thu, Regular), |_| false);
+        assert_eq!(syms(reg.list(List::Gainers)), ["RUN", "FEW"]);
+        assert_eq!(reg.rows[&Arc::from("RUN")].change_pct, 10.0);
+        assert_eq!(reg.rows[&Arc::from("FEW")].change_pct, 0.333);
+        assert_eq!(reg.rows[&Arc::from("FEW")].trades, 300);
+
+        // The overnight that ended at 04:00 Thursday is Thursday's.
+        let night = rank_session(&b, sid(thu, Overnight), |_| false);
+        assert_eq!(syms(night.list(List::Gainers)), ["RUN"]);
+        assert_eq!(night.rows[&Arc::from("RUN")].change_pct, 20.0);
+        // Nothing traded after-hours, and Wednesday's overnight is another session.
+        assert!(rank_session(&b, sid(thu, After), |_| false).rows.is_empty());
+        assert!(
+            rank_session(&b, sid(d(2026, 10, 14), Overnight), |_| false)
+                .rows
+                .is_empty()
+        );
+        // The day list is unchanged by the tallies: with no closes file its reference is the
+        // regular open ($3.00), the board's own rule, and the day volume is every session's.
+        let day = &rank(&b, |_| false).rows[&Arc::from("RUN")];
+        assert_eq!((day.change_pct, day.trades), (10.0, 570));
+    }
+
+    #[test]
+    fn a_session_list_keeps_its_top_twenty_five_by_change_then_dollar_volume() {
+        let thu = d(2026, 10, 15);
+        let mut b = QuoteBoard::new();
+        for i in 0..40i64 {
+            session_prints(
+                &mut b,
+                &format!("U{i:02}"),
+                et_at(thu, 16, 1),
+                100,
+                110 + i,
+                100,
+                10_000,
+            );
+        }
+        // Two equal moves: the bigger dollar volume first.
+        session_prints(&mut b, "EQA", et_at(thu, 16, 1), 100, 200, 100, 10_000);
+        session_prints(&mut b, "EQB", et_at(thu, 16, 1), 100, 200, 100, 20_000);
+        let r = rank_session(&b, sid(thu, After), |_| false);
+        let l = r.list(List::Gainers);
+        assert_eq!(l.len(), LIMIT);
+        assert_eq!(syms(&l[..3]), ["EQB", "EQA", "U39"]);
+        assert_eq!(&*l[LIMIT - 1], "U17");
+        assert_eq!(r.rows.len(), LIMIT);
+    }
+
+    #[test]
+    fn a_new_instance_of_a_session_starts_its_tally_over_and_a_late_old_print_is_ignored() {
+        let thu = d(2026, 10, 15);
+        let fri = d(2026, 10, 16);
+        let mut b = QuoteBoard::new();
+        session_prints(&mut b, "AAA", et_at(thu, 16, 30), 100, 200, 200, 10_000);
+        assert_eq!(
+            syms(rank_session(&b, sid(thu, After), |_| false).list(List::Gainers)),
+            ["AAA"]
+        );
+        // Friday's overnight (Thursday 20:00 on) does not touch Thursday's after-hours tally.
+        session_prints(&mut b, "AAA", et_at(thu, 21, 0), 200, 150, 200, 10_000);
+        assert_eq!(
+            b.session_tally("AAA", After).unwrap().id,
+            Some(sid(thu, After))
+        );
+        let night = b.session_tally("AAA", Overnight).unwrap();
+        assert_eq!(
+            (night.id, night.first),
+            (Some(sid(fri, Overnight)), Some(Price::from_cents(200)))
+        );
+        // Friday after-hours replaces Thursday's; a late Thursday after-hours print is ignored.
+        session_prints(&mut b, "AAA", et_at(fri, 16, 5), 150, 160, 1, 10);
+        let late = Trade::new("AAA", et_at(thu, 19, 0), Price::from_cents(900), 10, 999);
+        b.apply_trade(&late, BOTH);
+        let t = b.session_tally("AAA", After).unwrap();
+        assert_eq!(
+            (t.id, t.trades, t.last),
+            (Some(sid(fri, After)), 1, Some(Price::from_cents(150)))
+        );
+        // An out-of-order earlier print of the same session becomes its first.
+        let early = Trade::new("AAA", et_at(fri, 16, 1), Price::from_cents(140), 10, 1_000);
+        b.apply_trade(&early, BOTH);
+        let t = b.session_tally("AAA", After).unwrap();
+        assert_eq!(
+            (t.first, t.last, t.trades),
+            (
+                Some(Price::from_cents(140)),
+                Some(Price::from_cents(150)),
+                2
+            )
+        );
+    }
+
+    #[test]
+    fn session_tallies_survive_a_restart_and_an_old_summary_keeps_its_rows_out() {
+        let thu = d(2026, 10, 15);
+        let mut b = QuoteBoard::new();
+        session_prints(&mut b, "AAA", et_at(thu, 5, 0), 100, 200, 200, 10_000);
+        let saved = b.export();
+        assert_eq!(saved[0].sessions.len(), 1);
+        let text = serde_json::to_string(&saved).unwrap();
+        let mut again = QuoteBoard::new();
+        again.restore(&serde_json::from_str::<Vec<market_archive::LiveQuote>>(&text).unwrap());
+        assert_eq!(
+            rank_session(&again, sid(thu, Pre), |_| false),
+            rank_session(&b, sid(thu, Pre), |_| false)
+        );
+
+        // A summary from an older server has no tallies: a print after the restart must not
+        // become the session's "first", so the row stays out until its history loads.
+        let mut old = saved.clone();
+        old[0].sessions.clear();
+        let old_text = serde_json::to_string(&old).unwrap();
+        assert!(
+            !old_text.contains("sessions"),
+            "empty tallies are not written"
+        );
+        let mut restored = QuoteBoard::new();
+        restored.restore(&old);
+        session_prints(
+            &mut restored,
+            "AAA",
+            et_at(thu, 6, 0),
+            150,
+            300,
+            150,
+            10_000,
+        );
+        assert!(
+            rank_session(&restored, sid(thu, Pre), |_| false)
+                .rows
+                .is_empty()
+        );
+        restored.replace_from("AAA", &b);
+        assert_eq!(
+            syms(rank_session(&restored, sid(thu, Pre), |_| false).list(List::Gainers)),
+            ["AAA"]
+        );
+        // ...or until its trading date moves on (Friday's sessions are tallied from their start).
+        let mut rolled = QuoteBoard::new();
+        rolled.restore(&old);
+        session_prints(&mut rolled, "AAA", et_at(thu, 21, 0), 100, 150, 150, 10_000);
+        let fri_night = rank_session(&rolled, sid(d(2026, 10, 16), Overnight), |_| false);
+        assert_eq!(syms(fri_night.list(List::Gainers)), ["AAA"]);
+    }
+
+    #[test]
+    fn session_frames_carry_the_header_and_the_day_frames_carry_sessions() {
+        let thu = d(2026, 10, 15);
+        let mut b = QuoteBoard::new();
+        session_prints(&mut b, "AAA", et_at(thu, 5, 0), 100, 200, 200, 10_000);
+        let now = et_at(thu, 6, 0);
+        let (_, infos) = sessions_at(now);
+        let pre = infos[Pre as usize];
+        let r = rank_session(&b, pre.id, |_| false);
+        let snap = session_snapshot_frame(Some(1), Pre, Some(&pre), &r);
+        assert_eq!(snap["type"], "movers.session.snapshot");
+        assert_eq!(snap["session"], "pre");
+        assert_eq!(snap["date"], "2026-10-15");
+        assert_eq!(snap["state"], "live");
+        assert_eq!(snap["range"], "04:00\u{2013}09:30");
+        assert_eq!(snap["gainers"], json!(["AAA"]));
+        assert_eq!(snap["rows"][0]["ref"], 1_000_000);
+        assert!(snap.get("bull").is_none() && snap.get("bear").is_none());
+
+        // Nothing changed: no update, unless the header did (the session closed).
+        let same = diff(&r, &r);
+        assert!(
+            session_update_frame(Some(2), Pre, Some(&pre), &same, member_rows(&r), false).is_none()
+        );
+        let closed = SessionInfo {
+            state: SessionState::Closed,
+            ..pre
+        };
+        let u = session_update_frame(Some(2), Pre, Some(&closed), &same, member_rows(&r), true)
+            .unwrap();
+        assert_eq!(u["type"], "movers.session.update");
+        assert_eq!(u["state"], "closed");
+        assert_eq!(u["rows"], json!([]));
+        assert!(u.get("gainers").is_none());
+        // A change: the list whole and the row, `gone` as in the day update.
+        let entered = diff(&Ranked::default(), &r);
+        let u = session_update_frame(Some(3), Pre, Some(&pre), &entered, member_rows(&r), false)
+            .unwrap();
+        assert_eq!(u["gainers"], json!(["AAA"]));
+        assert_eq!(u["rows"][0]["symbol"], "AAA");
+        assert!(u.get("bull").is_none() && u.get("bear").is_none());
+        let left = diff(&r, &Ranked::default());
+        let u = session_update_frame(Some(4), Pre, Some(&pre), &left, json!({"rows": []}), false)
+            .unwrap();
+        assert_eq!(u["gone"], json!(["AAA"]));
+        // Without a clock the header is null.
+        let s = session_snapshot_frame(None, After, None, &Ranked::default());
+        assert!(s["date"].is_null() && s["state"].is_null() && s["range"].is_null());
+
+        // The day frames: `sessions` in the snapshot, and in an update only when it changed.
+        let sj = sessions_json(Some(now));
+        assert_eq!(sj["date"], "2026-10-15");
+        assert_eq!(sj["live"], "pre");
+        assert_eq!(
+            sj["list"][0],
+            json!({"session": "overnight", "range": "20:00\u{2013}04:00", "state": "closed"})
+        );
+        assert_eq!(sj["list"][3]["state"], "upcoming");
+        let day = rank(&b, |_| false);
+        assert_eq!(snapshot_frame(Some(1), &day, &sj)["sessions"], sj);
+        assert!(
+            snapshot_frame(Some(1), &day, &Value::Null)
+                .get("sessions")
+                .is_none()
+        );
+        let none = diff(&day, &day);
+        assert!(update_frame(Some(1), &none, member_rows(&day), None).is_none());
+        let u = update_frame(Some(1), &none, member_rows(&day), Some(&sj)).unwrap();
+        assert_eq!(u["sessions"]["live"], "pre");
+        assert!(sessions_json(None).is_null());
+        // Between sessions nothing is live.
+        assert!(sessions_json(Some(et_at(d(2026, 10, 17), 12, 0)))["live"].is_null());
+    }
+
+    /// The session line: the session's own 30 s closes, the baseline its first price.
+    #[test]
+    fn session_rows_carry_the_sessions_own_line() {
+        let thu = d(2026, 10, 15);
+        let mut e = ChartEngine::default();
+        engine_trade(&mut e, "AAA", et_at(thu, 3, 59), 100, 1);
+        engine_trade(&mut e, "AAA", et(thu, 4, 0, 5, 0).unwrap(), 200, 2);
+        engine_trade(&mut e, "AAA", et(thu, 4, 0, 40, 0).unwrap(), 250, 3);
+        e.advance_clock(et(thu, 4, 1, 1, 0).unwrap());
+        let mut b = QuoteBoard::new();
+        session_prints(
+            &mut b,
+            "AAA",
+            et(thu, 4, 0, 5, 0).unwrap(),
+            200,
+            250,
+            200,
+            10_000,
+        );
+        let r = rank_session(&b, sid(thu, Pre), |_| false);
+        let mut snap = session_snapshot_frame(Some(0), Pre, None, &r);
+        crate::day_line::decorate_session(&mut snap, &e, sid(thu, Pre), None);
+        let row = &snap["rows"][0];
+        assert_eq!(row["day_line_start"], et_at(thu, 4, 0).0);
+        assert_eq!(row["day_line"], json!([2_000_000, 2_500_000]));
+        assert_eq!(
+            row["prev_close"], 2_000_000,
+            "the baseline is the session's first trade"
+        );
+        let mut night = session_snapshot_frame(Some(0), Overnight, None, &r);
+        crate::day_line::decorate_session(&mut night, &e, sid(thu, Overnight), None);
+        assert_eq!(night["rows"][0]["day_line"], json!([1_000_000, 1_000_000]));
     }
 }

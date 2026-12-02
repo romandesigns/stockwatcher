@@ -114,6 +114,24 @@ pub struct LiveQuote {
     pub open: Option<Price>,
     pub volume: u64,
     pub trades: u64,
+    /// The row's per-session tallies (the dashboard's Top Gainers by session): the latest
+    /// instance of each session kind the symbol traded in. Absent in a file an older server
+    /// wrote; a reader then knows the tallies are missing rather than empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<LiveSessionQuote>,
+}
+
+/// One session's tally in a [`LiveQuote`]: the session's first and last OHLC-qualifying prints
+/// (execution times in UTC ns) and its counted volume and prints.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveSessionQuote {
+    pub session: market_events::SessionId,
+    pub first: Option<Price>,
+    pub first_ts: i64,
+    pub last: Option<Price>,
+    pub last_ts: i64,
+    pub volume: u64,
+    pub trades: u64,
 }
 
 /// Which data a day has, as every reader must choose it.

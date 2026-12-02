@@ -84,7 +84,7 @@ use chrono::{NaiveDate, Utc};
 use chrono_tz::America::New_York;
 use market_archive::fixture::{DEFAULT_SEED, DEFAULT_SYMBOLS, write_fixture_day};
 use market_archive::{Archive, AssetMeta, PrevCloses};
-use market_events::{MarketEvent, Price, PriceBand, SessionId, UnixNanos};
+use market_events::{MarketEvent, Price, PriceBand, SessionId, SessionKind, UnixNanos};
 use market_providers::{
     ClockMode, ClockState, Command, CommandError as ReplayCommandError, FeedItem, LinkState,
     MarketDataMode, ProviderConfig, ProviderError, ProviderInfo, ReplayHandle, Speed,
@@ -616,6 +616,9 @@ pub enum OutKind {
     /// A pre-serialized `prewatch.snapshot` (the pre-open Watch cards, `crate::prewatch`) for the
     /// connections that sent `prewatch.subscribe`.
     Prewatch(String),
+    /// A pre-serialized `movers.session.update` (Top Gainers by session, `crate::movers`) for the
+    /// connections that follow session `kind`. `Outbound::seq` is that session's generation.
+    MoversSession { kind: SessionKind, frame: String },
     /// Full bounded replacement; its cursor is independent of the chart engine sequence.
     Detection {
         epoch: String,
@@ -864,6 +867,8 @@ pub(crate) struct Inner {
     symbols: Mutex<crate::symbols::Published>,
     /// Connections that sent `symbols.subscribe`.
     symbols_subs: AtomicUsize,
+    /// Connections following each session's Top Gainers (`movers.session`), by kind index.
+    movers_session_subs: [AtomicUsize; 4],
     /// `ROCKET_WATCH` and its policy: every `Core` this market makes gets a board built from them.
     rocket_on: AtomicBool,
     rocket_policy: Mutex<crate::rocket::Policy>,
@@ -1201,6 +1206,7 @@ impl Market {
             movers_subs: AtomicUsize::new(0),
             symbols: Mutex::new(crate::symbols::Published::default()),
             symbols_subs: AtomicUsize::new(0),
+            movers_session_subs: Default::default(),
             rocket_on: AtomicBool::new(true),
             rocket_policy: Mutex::new(crate::rocket::Policy::default()),
             rocket_subs: AtomicUsize::new(0),
@@ -5289,7 +5295,13 @@ impl Market {
     /// of the last update, both bounded by the lists (`crate::movers`, "Cost and memory").
     fn movers_cost(&self) -> Value {
         let b = self.0.movers.lock().expect("movers lock");
-        json!({"rows": b.last.rows.len(), "lines": b.lines.len()})
+        let s = &b.by_session;
+        json!({
+            "rows": b.last.rows.len(),
+            "lines": b.lines.len(),
+            "session_rows": s.iter().map(|x| x.last.rows.len()).sum::<usize>(),
+            "session_lines": s.iter().map(|x| x.lines.len()).sum::<usize>(),
+        })
     }
 
     /// One ticker search over the quote board (`quotes.search.v1`, crate::quote_search), with
@@ -5331,17 +5343,47 @@ impl Market {
     /// The last ranking as a `movers.snapshot` with whole day lines, and the movers generation it
     /// is consistent with: an update with a larger one is newer than it.
     pub fn movers_snapshot(&self) -> (u64, String) {
-        let now = self.clock().map(|c| c.now);
+        let clock = self.clock().map(|c| c.now);
+        let t = clock.map(UnixNanos::millis);
         let core = self.0.core.lock().expect("core lock");
         let board = self.0.movers.lock().expect("movers lock");
-        let mut v = crate::movers::snapshot_frame(now.map(UnixNanos::millis), &board.last);
-        crate::time_marks::stamp_frame_ns(&mut v, now.map(UnixNanos::nanos));
+        // The sessions as of now, not the last tick's: a snapshot taken before the first tick
+        // (or across a session boundary) still names the live session.
+        let sessions = crate::movers::sessions_json(clock);
+        let mut v = crate::movers::snapshot_frame(t, &board.last, &sessions);
+        crate::time_marks::stamp_frame_ns(&mut v, clock.map(UnixNanos::nanos));
         let src = crate::day_line::Source {
             engine: &core.engine,
             closes: core.quotes.closes(),
         };
         crate::day_line::decorate(&mut v, src, None);
         (board.generation, v.to_string())
+    }
+
+    /// Registers a `movers.session` for `kind` (Top Gainers by session, `crate::movers`): its
+    /// session lines are read while anyone follows it.
+    pub fn movers_session_subscribe(&self, kind: SessionKind) -> MoversSessionGuard {
+        self.0.movers_session_subs[kind as usize].fetch_add(1, Ordering::Relaxed);
+        MoversSessionGuard(self.0.clone(), kind)
+    }
+
+    /// Connections currently following session `kind`'s Top Gainers.
+    pub fn movers_session_subscribers(&self, kind: SessionKind) -> usize {
+        self.0.movers_session_subs[kind as usize].load(Ordering::Relaxed)
+    }
+
+    /// Session `kind`'s last ranking as a `movers.session.snapshot` with whole session lines, and
+    /// that session's generation (as [`Market::movers_snapshot`]).
+    pub fn movers_session_snapshot(&self, kind: SessionKind) -> (u64, String) {
+        let t = self.clock().map(|c| c.now.millis());
+        let core = self.0.core.lock().expect("core lock");
+        let board = self.0.movers.lock().expect("movers lock");
+        let sb = &board.by_session[kind as usize];
+        let mut v = crate::movers::session_snapshot_frame(t, kind, sb.info.as_ref(), &sb.last);
+        if let Some(info) = sb.info {
+            crate::day_line::decorate_session(&mut v, &core.engine, info.id, None);
+        }
+        (sb.generation, v.to_string())
     }
 
     /// One movers tick (`crate::movers`): ranks the quote board once for every client, and when
@@ -5356,9 +5398,10 @@ impl Market {
 
     /// [`Market::publish_movers`] at a given wall instant (tests step it past the throttle).
     pub fn publish_movers_at(&self, now: std::time::Instant) -> bool {
-        let clock_now = self.clock().map(|c| c.now);
-        let t = clock_now.map(UnixNanos::millis);
-        let (generation, frame) = {
+        let clock = self.clock().map(|c| c.now);
+        let t = clock.map(UnixNanos::millis);
+        let mut out: Vec<Outbound> = Vec::new();
+        {
             let core = self.0.core.lock().expect("core lock");
             if core.rebuilding {
                 return false;
@@ -5367,8 +5410,11 @@ impl Market {
             if !board.throttle.ready(now) {
                 return false;
             }
-            let next = crate::movers::rank(&core.quotes, |s| core.rocket.is_halted(s));
+            let halted = |s: &str| core.rocket.is_halted(s);
+            let next = crate::movers::rank(&core.quotes, halted);
             let d = crate::movers::diff(&board.last, &next);
+            let sessions = crate::movers::sessions_json(clock);
+            let sessions_changed = sessions != board.sessions;
             let mut frame = None;
             if self.movers_subscribers() > 0 {
                 let mut all = crate::movers::member_rows(&next);
@@ -5377,25 +5423,78 @@ impl Market {
                     closes: core.quotes.closes(),
                 };
                 crate::day_line::decorate(&mut all, src, Some(&mut board.lines));
-                frame = crate::movers::update_frame(t, &d, all).map(|mut v| {
-                    crate::time_marks::stamp_frame_ns(&mut v, clock_now.map(UnixNanos::nanos));
-                    v.to_string()
-                });
+                frame =
+                    crate::movers::update_frame(t, &d, all, sessions_changed.then_some(&sessions))
+                        .map(|mut v| {
+                            crate::time_marks::stamp_frame_ns(&mut v, clock.map(UnixNanos::nanos));
+                            v.to_string()
+                        });
             }
-            if !d.is_empty() || frame.is_some() {
+            if !d.is_empty() || frame.is_some() || sessions_changed {
                 board.generation += 1;
             }
             board.last = next;
-            (board.generation, frame)
-        };
-        let Some(frame) = frame else {
-            return false;
-        };
-        let _ = self.0.tx.send(Arc::new(Outbound {
-            seq: generation,
-            kind: OutKind::Movers(frame),
-        }));
-        true
+            board.sessions = sessions;
+            if let Some(frame) = frame {
+                out.push(Outbound {
+                    seq: board.generation,
+                    kind: OutKind::Movers(frame),
+                });
+            }
+
+            // Top Gainers by session: the current trading date's four sessions (crate::movers).
+            let infos = clock
+                .map(|c| crate::movers::sessions_at(c).1)
+                .unwrap_or_default();
+            for kind in SessionKind::ALL {
+                let info = infos.iter().find(|i| i.id.kind == kind).copied();
+                let next = match info {
+                    Some(i) => crate::movers::rank_session(&core.quotes, i.id, halted),
+                    None => crate::movers::Ranked::default(),
+                };
+                let sb = &mut board.by_session[kind as usize];
+                let d = crate::movers::diff(&sb.last, &next);
+                let header_changed = info != sb.info;
+                let mut frame = None;
+                if self.movers_session_subscribers(kind) > 0 {
+                    let mut all = crate::movers::member_rows(&next);
+                    match info {
+                        Some(i) => crate::day_line::decorate_session(
+                            &mut all,
+                            &core.engine,
+                            i.id,
+                            Some(&mut sb.lines),
+                        ),
+                        None => sb.lines = Default::default(),
+                    }
+                    frame = crate::movers::session_update_frame(
+                        t,
+                        kind,
+                        info.as_ref(),
+                        &d,
+                        all,
+                        header_changed,
+                    )
+                    .map(|v| v.to_string());
+                }
+                if !d.is_empty() || frame.is_some() || header_changed {
+                    sb.generation += 1;
+                }
+                sb.last = next;
+                sb.info = info;
+                if let Some(frame) = frame {
+                    out.push(Outbound {
+                        seq: sb.generation,
+                        kind: OutKind::MoversSession { kind, frame },
+                    });
+                }
+            }
+        }
+        let sent = !out.is_empty();
+        for o in out {
+            let _ = self.0.tx.send(Arc::new(o));
+        }
+        sent
     }
 
     pub fn detection_subscribe(&self) -> DetectionGuard {
@@ -6265,6 +6364,21 @@ pub struct FavoritesGuard(Arc<Inner>);
 impl Drop for FavoritesGuard {
     fn drop(&mut self) {
         self.0.favorites_subs.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Decrements a session's Top Gainers follower count when dropped.
+pub struct MoversSessionGuard(Arc<Inner>, SessionKind);
+
+impl MoversSessionGuard {
+    pub fn kind(&self) -> SessionKind {
+        self.1
+    }
+}
+
+impl Drop for MoversSessionGuard {
+    fn drop(&mut self) {
+        self.0.movers_session_subs[self.1 as usize].fetch_sub(1, Ordering::Relaxed);
     }
 }
 
