@@ -60,3 +60,8 @@ http-body-util = "0.1.5"
 tempfile = "3.27.0"
 tokio-tungstenite = "0.30.0"
 tower = { version = "0.5.3", features = ["util"] }
+
+[features]
+# Benches only: the lib's tests on mimalloc, the production allocator, so an ingest bench
+# measures what the server's allocator costs (market_ingest_bench; tests keep the system one).
+bench-mimalloc = []

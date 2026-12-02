@@ -910,6 +910,8 @@ pub(crate) struct Inner {
     /// (wall at apply minus the reader's read time, ns; `i64::MIN` before the first).
     /// [`Market::ingest_lag_ms`].
     ingest_lag_ns: AtomicI64,
+    /// The live latency budget's histograms (`crate::latency`), logged once a minute.
+    pub(crate) latency: crate::latency::Budget,
     /// Profile reads and finished candle frames shared by the connections watching a chart
     /// (crate::profile_frames). Locked on its own, never while core is held.
     frame_cache: Mutex<crate::profile_frames::FrameCache>,
@@ -1222,6 +1224,7 @@ impl Market {
             rocket_wake: Arc::new(tokio::sync::Notify::new()),
             rocket_print_sec: AtomicI64::new(i64::MIN),
             ingest_lag_ns: AtomicI64::new(i64::MIN),
+            latency: crate::latency::Budget::default(),
             frame_cache: Mutex::new(crate::profile_frames::FrameCache::default()),
             clock_set: Mutex::new(None),
             zones_on: AtomicBool::new(true),
@@ -3041,6 +3044,9 @@ impl Market {
     fn spawn_quotes_task(&self) {
         self.spawn_detection_task();
         self.spawn_rocket_task();
+        if self.0.mode == ClockMode::Live {
+            self.spawn_latency_log();
+        }
         let weak: Weak<Inner> = Arc::downgrade(&self.0);
         tokio::spawn(async move {
             let mut n = 0u64;
@@ -3144,6 +3150,21 @@ impl Market {
                     _ = wake.notified() => {}
                     _ = tokio::time::sleep(wait) => {}
                 }
+            }
+        });
+    }
+
+    /// Once a minute, the live latency budget's distributions to the log (`crate::latency`).
+    fn spawn_latency_log(&self) {
+        let weak: Weak<Inner> = Arc::downgrade(&self.0);
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(Duration::from_secs(60));
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            every.tick().await;
+            loop {
+                every.tick().await;
+                let Some(inner) = weak.upgrade() else { break };
+                inner.latency.log_minute();
             }
         });
     }
@@ -3541,10 +3562,9 @@ impl Market {
                 if self.0.mode == ClockMode::Live
                     && let Some(r) = receive_ts(&e)
                 {
-                    self.0.ingest_lag_ns.store(
-                        crate::observe::wall_now().saturating_sub(r.nanos()),
-                        Ordering::Relaxed,
-                    );
+                    let lag = crate::observe::wall_now().saturating_sub(r.nanos());
+                    self.0.ingest_lag_ns.store(lag, Ordering::Relaxed);
+                    self.0.latency.socket_to_apply.record(lag);
                 }
                 // A continuing provider without Link messages has demonstrably delivered a
                 // fresh input again. Close only the error gap, preserve it in history, and let
@@ -3799,6 +3819,7 @@ impl Market {
                     }
                 };
                 let event_took = event_started.elapsed();
+                self.0.latency.apply.record(event_took.as_nanos() as i64);
                 if event_took >= SLOW_HOLD {
                     tracing::warn!(
                         symbol = e.symbol().unwrap_or(""),
@@ -3862,6 +3883,7 @@ impl Market {
                     // The ingest holds the core lock for this; past LAG_GRACE (2 s) the live
                     // reader starts dropping events (market_providers::alpaca_stream::client).
                     let total = held.elapsed();
+                    self.0.latency.advance.record(total.as_nanos() as i64);
                     if total >= SLOW_HOLD {
                         tracing::warn!(
                             at_ms = t.millis(),
@@ -4757,6 +4779,18 @@ impl Market {
     /// yet, during a replay's rebuild, or with the board off): the rocket task keeps a second it
     /// could not decide due. Public so tests can decide without a frame.
     pub fn decide_rocket(&self) -> bool {
+        let started = std::time::Instant::now();
+        let decided = self.decide_rocket_pass();
+        if decided {
+            self.0
+                .latency
+                .decide
+                .record(started.elapsed().as_nanos() as i64);
+        }
+        decided
+    }
+
+    fn decide_rocket_pass(&self) -> bool {
         let Some(clock) = self.clock() else {
             return false;
         };

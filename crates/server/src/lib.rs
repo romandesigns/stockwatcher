@@ -1,3 +1,10 @@
+/// Benches only (`--features bench-mimalloc`): tests otherwise run on the system allocator,
+/// so an ingest bench would measure glibc's malloc instead of the server's mimalloc
+/// (src/main.rs): on the 2026-11-25 close that alone was a third of the apply time.
+#[cfg(all(test, feature = "bench-mimalloc"))]
+#[global_allocator]
+static BENCH_ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 pub mod admit;
 pub mod alerts;
 pub mod api;
@@ -19,6 +26,7 @@ pub mod history;
 pub mod hod;
 pub mod indicators;
 pub mod insights;
+pub mod latency;
 pub mod market;
 pub mod movers;
 pub mod mp5_gate;

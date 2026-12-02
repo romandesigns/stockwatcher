@@ -62,6 +62,31 @@ fn clock_at(now: i64, events: u64) -> ClockState {
     }
 }
 
+/// A day's recorded files: the live recording (`<day>/live/*.swa`) while it is open, else the
+/// sealed day (`<day>/*.swa`, what the archiver leaves after the night's seal). Same records,
+/// same arrival order.
+fn day_dir(feed: &Archive, day: NaiveDate) -> (std::path::PathBuf, bool) {
+    let live = feed.live_dir(day);
+    if live.is_dir() {
+        (live, true)
+    } else {
+        (feed.day_dir(day), false)
+    }
+}
+
+fn day_reader(
+    feed: &Archive,
+    day: NaiveDate,
+    symbol: &str,
+    live: bool,
+) -> Result<market_archive::SymbolReader, market_archive::ArchiveError> {
+    if live {
+        feed.live_reader(day, symbol, None)
+    } else {
+        feed.reader(day, symbol)
+    }
+}
+
 #[derive(Default, Clone)]
 struct Sec {
     events: u64,
@@ -109,7 +134,7 @@ pub async fn run() {
         root: feed_root.into(),
         ..ArchiveConfig::default()
     });
-    let dir = feed.live_dir(day);
+    let (dir, live) = day_dir(&feed, day);
     let mut symbols: Vec<String> = std::fs::read_dir(&dir)
         .expect("feed live dir")
         .filter_map(|e| e.ok())
@@ -121,7 +146,7 @@ pub async fn run() {
     symbols.sort();
     let mut events: Vec<(i64, u32, u32, MarketEvent)> = Vec::new();
     for (si, s) in symbols.iter().enumerate() {
-        let Ok(r) = feed.live_reader(day, s, None) else {
+        let Ok(r) = day_reader(&feed, day, s, live) else {
             continue;
         };
         for (i, ev) in r.enumerate() {
@@ -263,9 +288,16 @@ pub async fn run() {
         row.apply_max_us = row.apply_max_us.max(us);
         n += 1;
     }
+    let played = play.elapsed().as_secs_f64();
     eprintln!(
-        "bench: played {n} events in {:.1}s",
-        play.elapsed().as_secs_f64()
+        "bench: played {n} events in {played:.1}s ({:.0} events/s, everything included)",
+        n as f64 / played
+    );
+    eprintln!(
+        "bench: per-event apply {}; clock advance {}; decide {}",
+        market.0.latency.apply.take(),
+        market.0.latency.advance.take(),
+        market.0.latency.decide.take()
     );
 
     let mut f = std::fs::File::create(&out).expect("csv");
@@ -299,5 +331,95 @@ pub async fn run() {
     eprintln!("bench: worst seconds (et,events,apply,apply_max,decide,tick,detect,busy ms):");
     for (_, l) in worst.iter().take(25) {
         eprintln!("  {l}");
+    }
+}
+
+/// Exchange → our socket, from a recording (manual): every recorded event carries its SIP
+/// timestamp (`event_ts`, the trade's own `t`) and the wall time our reader read its frame
+/// (`receive_ts`). Their difference is SIP → Alpaca → network → our socket, plus the VPS clock's
+/// NTP error (timesyncd, low ms). Reported per ET window and event kind as p50/p95/p99/max ms.
+///
+/// ```text
+/// BENCH_FEED=<root holding <day>/live/*.swa> BENCH_DAY=2026-12-01
+/// cargo test -p stockwatcher-server --release receive_latency -- --ignored --nocapture
+/// ```
+#[cfg(test)]
+#[test]
+#[ignore = "manual: reads a recorded day; see the docs"]
+fn receive_latency() {
+    let (Some(feed_root), Some(day)) = (env("BENCH_FEED"), env("BENCH_DAY")) else {
+        eprintln!("set BENCH_FEED and BENCH_DAY");
+        return;
+    };
+    let day: NaiveDate = day.parse().expect("BENCH_DAY");
+    let feed = Archive::new(ArchiveConfig {
+        root: feed_root.into(),
+        ..ArchiveConfig::default()
+    });
+    let windows: [(&str, &str, &str); 6] = [
+        ("pre 04:00-09:30", "04:00", "09:30"),
+        ("open 09:30-09:35", "09:30", "09:35"),
+        ("mid 11:00-14:00", "11:00", "14:00"),
+        ("close 15:55-16:01", "15:55", "16:01"),
+        ("close 15:59-16:00", "15:59", "16:00"),
+        ("post 16:01-20:00", "16:01", "20:00"),
+    ];
+    let bounds: Vec<(i64, i64)> = windows
+        .iter()
+        .map(|(_, a, b)| (et_ns(day, a), et_ns(day, b)))
+        .collect();
+    // [window][kind] → sampled latencies in µs (every event; a full day is ~10^8, kept as i32).
+    let mut lat: Vec<[Vec<i32>; 4]> = (0..windows.len()).map(|_| Default::default()).collect();
+    let (dir, live) = day_dir(&feed, day);
+    let mut n = 0u64;
+    for e in std::fs::read_dir(&dir).expect("feed live dir").flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Some(sym) = name.strip_suffix(".swa") else {
+            continue;
+        };
+        let Ok(r) = day_reader(&feed, day, sym, live) else {
+            continue;
+        };
+        for ev in r {
+            let Ok(ev) = ev else { break };
+            let ev = ev.event;
+            let (kind, recv) = match &ev {
+                // FINRA TRF prints (venue D) are reported up to 10 s after the trade by rule;
+                // the lit venues' prints show the transport.
+                MarketEvent::Trade(t) if t.exchange == "D" => (3, t.receive_ts),
+                MarketEvent::Trade(t) => (0, t.receive_ts),
+                MarketEvent::Quote(q) => (1, q.receive_ts),
+                MarketEvent::Status(s) => (2, s.receive_ts),
+                _ => continue,
+            };
+            let Some(recv) = recv else { continue };
+            let at = recv.0;
+            let us = ((at - ev.event_ts().0) / 1_000).clamp(i32::MIN as i64, i32::MAX as i64);
+            for (w, (a, b)) in bounds.iter().enumerate() {
+                if at >= *a && at < *b {
+                    lat[w][kind].push(us as i32);
+                }
+            }
+            n += 1;
+        }
+    }
+    eprintln!("receive latency {day}: {n} events (SIP t → our socket read, ms)");
+    for (w, (name, _, _)) in windows.iter().enumerate() {
+        for (k, kname) in ["lit", "quote", "status", "trf"].iter().enumerate() {
+            let v = &mut lat[w][k];
+            if v.is_empty() {
+                continue;
+            }
+            v.sort_unstable();
+            let p = |q: f64| v[((v.len() as f64 * q) as usize).min(v.len() - 1)] as f64 / 1e3;
+            eprintln!(
+                "  {name:18} {kname:6} n={:>9} p50={:>8.1} p95={:>8.1} p99={:>8.1} max={:>9.1}",
+                v.len(),
+                p(0.5),
+                p(0.95),
+                p(0.99),
+                *v.last().unwrap() as f64 / 1e3
+            );
+        }
     }
 }
