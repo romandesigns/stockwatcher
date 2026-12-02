@@ -718,6 +718,10 @@ pub struct Engine {
     run: RunInfo,
     evidence: EvidenceStore,
     syms: BTreeMap<String, Sym>,
+    /// `syms`' keys in order, shared by every barrier until a symbol is added or removed
+    /// ([`Engine::names`]). Each barrier used to copy all ~13k names (13 % of `advance_to` at
+    /// the 2026-11-25 close, profiled; low-latency program 2026-12-01).
+    names: Option<std::sync::Arc<Vec<String>>>,
     by_inst: HashMap<InstrumentId, String>,
     next_bar: Option<i64>,
     seq: u64,
@@ -812,6 +816,7 @@ impl Engine {
             run,
             evidence: EvidenceStore::default(),
             syms: BTreeMap::new(),
+            names: None,
             by_inst: HashMap::new(),
             next_bar: None,
             seq: 0,
@@ -1150,6 +1155,9 @@ impl Engine {
     /// coverage). Creates the symbol's state if absent, so it can be set before the first print.
     pub fn set_history_pending(&mut self, symbol: &str, pending: bool) {
         self.settle_deferred(symbol);
+        if !self.syms.contains_key(symbol) {
+            self.names = None;
+        }
         let s = self
             .syms
             .entry(symbol.to_string())
@@ -1214,6 +1222,7 @@ impl Engine {
         let Some(restored) = from.syms.remove(symbol) else {
             return Adoption::Nothing;
         };
+        from.names = None;
         from.by_inst.remove(&restored.inst);
         if let Some(why) = self.identity_gap(from) {
             self.restores.refused += 1;
@@ -1300,7 +1309,9 @@ impl Engine {
                 sym.dirty = true;
                 sym.recheck_at = i64::MAX;
                 self.by_inst.insert(sym.inst.clone(), symbol.to_string());
-                self.syms.insert(symbol.to_string(), sym);
+                if self.syms.insert(symbol.to_string(), sym).is_none() {
+                    self.names = None;
+                }
                 false
             }
         };
@@ -1350,6 +1361,7 @@ impl Engine {
         }
         match self.syms.remove(symbol) {
             Some(s) => {
+                self.names = None;
                 self.by_inst.remove(&s.inst);
                 true
             }
@@ -1552,6 +1564,7 @@ impl Engine {
         // name and instrument are copied only the first time it prints, not on every print.
         if !self.syms.contains_key(&t.symbol) {
             self.syms.insert(t.symbol.clone(), Sym::new(&t.symbol));
+            self.names = None;
         }
         let sym = self.syms.get_mut(&t.symbol).expect("inserted above");
         if !self.by_inst.contains_key(&sym.inst) {
@@ -2174,15 +2187,23 @@ impl Engine {
         due.max(b)
     }
 
+    /// Every symbol's name, in `syms`' order (the order the barrier loops always used).
+    fn names(&mut self) -> std::sync::Arc<Vec<String>> {
+        self.names
+            .get_or_insert_with(|| std::sync::Arc::new(self.syms.keys().cloned().collect()))
+            .clone()
+    }
+
     fn decide(&mut self, b: i64, tau: i64, out: &mut Vec<Decision>) {
         if self.clock_budget.is_some() {
             return self.decide_bounded(b, tau, out);
         }
         let date = trading_date(UnixNanos(b));
-        let names: Vec<String> = self.syms.keys().cloned().collect();
-        for name in names {
+        let names = self.names();
+        for name in names.iter() {
+            let name = name.as_str();
             let due = {
-                let s = &self.syms[&name];
+                let s = &self.syms[name];
                 s.dirty
                     || s.date != Some(date)
                     || b >= s.recheck_at
@@ -2190,10 +2211,10 @@ impl Engine {
                         .range(s.queued_start()..)
                         .any(|a| a.queued && a.exec < b && a.admit <= tau)
             };
-            if due && let Some(d) = self.evaluate(&name, date, b, tau) {
+            if due && let Some(d) = self.evaluate(name, date, b, tau) {
                 out.push(d);
             }
-            self.detect_symbol(&name, date, b, tau);
+            self.detect_symbol(name, date, b, tau);
         }
         self.publish_panel(b, tau);
     }
@@ -2219,11 +2240,12 @@ impl Engine {
                 d.max_micros.saturating_mul(2).max(p.max_micros),
             )
         };
-        let names: Vec<String> = self.syms.keys().cloned().collect();
+        let names = self.names();
         let mut bulk = Vec::new();
-        for name in names {
+        for name in names.iter() {
+            let name: &str = name;
             let (due, own) = {
-                let s = &self.syms[&name];
+                let s = &self.syms[name];
                 let mut prints = false;
                 let mut near = false;
                 for a in s.ledger.range(s.queued_start()..) {
@@ -2241,17 +2263,17 @@ impl Engine {
                     || s.det.has_active()
                     || s.halted
                     || s.det.halted_since.is_some()
-                    || self.watched.contains(&name);
+                    || self.watched.contains(name);
                 (due, own)
             };
             if due && !own {
-                bulk.push(name);
+                bulk.push(name.to_string());
                 continue;
             }
-            if due && let Some(d) = self.evaluate(&name, date, b, tau) {
+            if due && let Some(d) = self.evaluate(name, date, b, tau) {
                 out.push(d);
             }
-            self.detect_symbol(&name, date, b, tau);
+            self.detect_symbol(name, date, b, tau);
         }
         // In rotation: after the last bulk symbol the previous barriers reached.
         if let Some(c) = &self.bulk_cursor {
