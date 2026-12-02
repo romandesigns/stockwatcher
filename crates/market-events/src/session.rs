@@ -95,8 +95,32 @@ impl SessionId {
 }
 
 impl fmt::Display for SessionId {
+    /// `YYYY-MM-DD/<kind>`, written directly: the chart engine names a session on every
+    /// candle it emits, and chrono's `format("%Y-%m-%d")` re-parses its pattern each time (9 %
+    /// of the live ingest at the 2026-11-25 close, profiled; low-latency program 2026-12-01).
+    /// Byte-identical to that pattern for every year it prints as four digits (0000-9999); any
+    /// other year goes through chrono as before.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/{}", self.date.format("%Y-%m-%d"), self.kind)
+        let (y, m, d) = (self.date.year(), self.date.month(), self.date.day());
+        if !(0..=9999).contains(&y) {
+            return write!(f, "{}/{}", self.date.format("%Y-%m-%d"), self.kind);
+        }
+        let mut b = [0u8; 10];
+        let digit = |v: u32| b'0' + v as u8;
+        let y = y as u32;
+        b[0] = digit(y / 1000);
+        b[1] = digit(y / 100 % 10);
+        b[2] = digit(y / 10 % 10);
+        b[3] = digit(y % 10);
+        b[4] = b'-';
+        b[5] = digit(m / 10);
+        b[6] = digit(m % 10);
+        b[7] = b'-';
+        b[8] = digit(d / 10);
+        b[9] = digit(d % 10);
+        f.write_str(std::str::from_utf8(&b).expect("ascii digits"))?;
+        f.write_str("/")?;
+        f.write_str(self.kind.as_str())
     }
 }
 
@@ -616,6 +640,39 @@ mod tests {
                 assert_eq!(classify(e.add_nanos(-1)), Some(id), "{id} end-1ns");
                 assert_ne!(classify(e), Some(id), "{id} end");
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+
+    /// The direct writer is byte-identical to the chrono pattern it replaced.
+    #[test]
+    fn session_id_display_matches_chrono() {
+        let mut d = NaiveDate::from_ymd_opt(1999, 12, 25).unwrap();
+        for _ in 0..12_000 {
+            for kind in SessionKind::ALL {
+                let id = SessionId::new(d, kind);
+                assert_eq!(
+                    id.to_string(),
+                    format!("{}/{}", d.format("%Y-%m-%d"), kind),
+                    "{d:?}"
+                );
+            }
+            d = d.succ_opt().unwrap();
+        }
+        for (y, m, dd) in [
+            (1, 1, 1),
+            (999, 3, 9),
+            (9999, 12, 31),
+            (10000, 1, 1),
+            (-5, 6, 7),
+        ] {
+            let d = NaiveDate::from_ymd_opt(y, m, dd).unwrap();
+            let id = SessionId::new(d, SessionKind::Regular);
+            assert_eq!(id.to_string(), format!("{}/regular", d.format("%Y-%m-%d")));
         }
     }
 }
