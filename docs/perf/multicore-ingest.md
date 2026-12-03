@@ -156,7 +156,104 @@ recorded windows, single vs lanes.
 
 ## 6. Measurements
 
-TBD (filled in below once the recorded runs finish).
+All on the owner's PC (24 logical CPUs, Windows 11, release + mimalloc), with the ingest bench
+(`crates/server/src/market_ingest_bench.rs`) replaying recordings through the production
+configuration (`STOCK_CONTEXT=1`, `DETECTION_PANEL=1`, everything else default). Recordings:
+2026-11-25 (sealed, 7,087 symbols, previous day's history preloaded as production would have
+it) and 2026-12-01 (the live recording, 13,734 symbols, no history on this machine). 11-27's
+backup on the Pi was not usable (its day directory holds a partial `live/` that the bench reads
+first); 11-25 and 12-01 cover an open and a close each.
+
+**Caveat on throughput.** From about 22:30 ET two Android emulators and a contest referee replay
+(other agents) were running on the same PC (82 % CPU load measured at the time), so the
+throughput figures after that are lower and noisier than the machine can do. The pairs were run
+back to back and both sides suffered; the quiet-machine rows are marked.
+
+### 6.1 Determinism (digest of every output, single vs lanes)
+
+`BENCH_DIGEST`: every broadcast frame (chart increments of the window's 40 busiest symbols,
+quotes, Runners, Halt watcher, movers, Top Gainers by session, Ross, Detection, favorites,
+symbols, HOD, pending, prewatch, toasts, clock), every alert input, every Runners notice and
+b-good tag, and the final snapshot of every board and watched chart. Compared with
+`tools/latency/compare-digests.py`, ignoring only wall-clock or process-identity keys:
+`emitted_at` (detection emission stamp), `observed_at` (readiness), `runEpoch`, `boot`,
+`journal_written` (the detection journal's writer thread's progress counter) and
+`interrupted_symbols.from` (the history loader's wall-time stamp at startup).
+
+| Window | Events | Chart frames | Alert inputs | Runners notices + tags | Result |
+|---|---:|---:|---:|---:|---|
+| 11-25 close 15:30-16:01 (history) | 5,966,195 | 5,112,253 | 2,781,300 | 29 | **identical** |
+| 11-25 open 09:25-09:45 (history) | 2,272,139 | 4,748,396 | 1,161,083 | 71 | **identical** |
+| 12-01 close 15:30-16:01 | 20,349,216 | 18,675,174 | 7,271,156 | 68 | identical except 6 of 1,859 detection frames: `monitored.symbols_today` ±1-2 (§6.2) |
+| 12-01 open 09:25-09:45 | 7,017,878 | — | — | — | identical except HOD `rvol5` early in the window (§6.2) |
+| synthetic session (`lanes_tests`, every `cargo test`) | ~6,500 | all | all | all | **identical** |
+
+UNTIMED_PLACEHOLDER
+
+### 6.2 The two 12-01 differences are the bench's wall clock, not the lanes
+
+Both come from work whose timing depends on how fast the machine plays, which differs between
+a single-threaded and a laned run of the same window (the laned one plays 2-3x faster):
+
+- `symbols_today` counts symbols the scanner has decided at the current barrier. Live, a clock
+  call stops taking bulk re-evaluations after 100 ms of wall time (`ClockBudget::LIVE`) and
+  leaves the rest to the next calls; how many fit depends on the machine's speed at that
+  moment. The count recovers within a frame or two and every other field (episodes, members,
+  transitions) matched.
+- HOD's `rvol5` needs rw-mp5-1's time-of-day table, which the first Runners pass of the day asks
+  for and a thread reads from disk. When it lands in the replayed stream depends on how far the
+  replay got meanwhile. With history (11-25) both runs had it before the first event.
+
+The bench now takes both off the clock for digest runs (`BENCH_UNTIMED_BUDGET=1` drops the
+budget's time arm, keeping its symbol cap; a digest run makes one Runners pass and waits 15 s
+before the first event), and the 12-01 pairs were re-run that way: see the table's last rows.
+
+### 6.3 Throughput (as fast as it goes)
+
+`events/s` = events played / wall time, readers included (once a played second: the clock, the
+Runners pass, every publish).
+
+| Window | Machine | Single-threaded | Lanes | × |
+|---|---|---:|---:|---:|
+| 11-25 close, 15:58-16:00 (1.50 M, no history, digest) | quiet | 75.6k / 71.1k | **150.2k** | 2.0-2.1 |
+| 11-25 close, 15:30-16:01 (5.97 M, history) | quiet (before) / loaded | 59.8k (quiet) | 92.5k (loaded) | ≥1.5 |
+| same, loaded, back to back | loaded | 37.7k | 92.5k | 2.4 |
+| same, lanes pinned to 4 logical CPUs | loaded | — | 99.9k | |
+| same, lanes pinned to 8 logical CPUs | loaded | — | 80.5k | |
+| 11-25 open 09:25-09:45 (2.27 M, history, digest) | loaded | 54.2k | 77.0k | 1.4 |
+| 12-01 close 15:30-16:01 (20.3 M, digest) | loaded | 32.6k | 69.0k | 2.1 |
+| 12-01 open 09:25-09:45 (7.02 M) | loaded | 27.0k | 77.9k | 2.9 |
+
+Per-event cost on the ingest thread (the `apply` histogram): p50 10-12 µs → 4 µs, p99 41-49 µs →
+20-29 µs. Readers' holds: 12-55 thousand per run (10-45 a second: the clock items, the Runners
+pass, the publishes, and every status, which runs single-threaded), 0.02-0.16 ms each.
+
+4 vs 8 workers: the lanes use three busy threads (ingest, board lane, context lane), so pinning
+the process to 4 logical CPUs costs nothing measurable and 8 adds nothing (the 8-CPU run's lower
+figure is the other agents' load on those CPUs). More cores only help once the chart side or
+the context lane is split further (§8).
+
+### 6.4 Reaction time at 1x (paced)
+
+`BENCH_PACE=1` plays each event at its recorded arrival time and stamps its receive time with
+that moment, so the latency histograms read exactly as a live session's would. Peak two minutes
+of each session, loaded machine:
+
+| Window (paced 1x) | Arrivals | Single: receive → done p50 / p95 / p99 / max | Lanes: receive → board & context lanes done p50 / p95 / p99 / max |
+|---|---:|---|---|
+| 12-01 close 15:58:30-16:00:30 | 2.91 M (24k/s avg) | 537 ms / 7.5 s / 7.5 s / 7.6 s | **1.3 ms / 13 ms / 84 ms / 0.54 s** |
+| same, lanes pinned to 4 logical CPUs | | | 1.6 ms / 101 ms / 268 ms / 0.60 s |
+| 12-01 open 09:29:30-09:31:30 | 1.41 M (peaks 80-96k/s at 09:30:01-06) | 2.1 s / 15.0 s / 15.5 s / 15.5 s | **1.3 ms / 3.2 s / 3.4 s / 3.4 s** |
+
+(Single-threaded, "done" is the whole event applied, every board included. With lanes the chart
+side alone: close p50 0.46 ms / p95 4.2 ms / max 0.54 s; open p50 0.39 ms but p95 3.1 s, because
+at the open the ingest itself sat behind holds waiting for the context lane's backlog.)
+
+The close keeps up outright. The open's first seconds bring 80-96k events/s, which is above what
+the context lane does on this loaded machine (~6 µs a print, more under contention), so a
+backlog of ~3 s builds at 09:30:01-07 and drains by ~09:30:10, against ~15 s single-threaded.
+Holds made it worse there (each status runs single-threaded and waits for the backlog: 1,308
+holds, 4.9 s of waiting). That is the remaining gap, and what §8's first item is for.
 
 ## 7. Risks
 

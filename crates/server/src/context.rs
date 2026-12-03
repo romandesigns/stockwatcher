@@ -68,6 +68,13 @@ impl DrainReport {
 /// takes them stops holding more rather than growing).
 const SETUP_OUT_MAX: usize = 20_000;
 
+/// Benches only (`BENCH_UNTIMED_BUDGET=1`, `market_ingest_bench`): the live clock budget without
+/// its wall-time arm (the symbol cap stays), so how much bulk work a clock call takes no longer
+/// depends on how fast the machine ran it, and two runs of a recorded window decide alike.
+#[doc(hidden)]
+pub static BENCH_UNTIMED_BUDGET: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 pub(crate) struct ContextBoard {
     engine: Engine,
     /// Symbols whose previous close was offered to the engine, per trading date. Keyed by
@@ -315,7 +322,11 @@ impl ContextBoard {
         // rollover, a baseline rebuild) is spread over the next calls at the same barrier instead
         // of all in one (`stock_context::ClockBudget`). A replay decides each barrier whole.
         let engine = if live && !fixture {
-            engine.with_clock_budget(stock_context::ClockBudget::LIVE)
+            let mut budget = stock_context::ClockBudget::LIVE;
+            if BENCH_UNTIMED_BUDGET.load(std::sync::atomic::Ordering::Relaxed) {
+                budget.time = None;
+            }
+            engine.with_clock_budget(budget)
         } else {
             engine
         };
