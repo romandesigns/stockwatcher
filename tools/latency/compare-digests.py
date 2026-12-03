@@ -4,7 +4,7 @@
     python tools/latency/compare-digests.py <digest dir A> <digest dir B> [--ignore k1,k2,...]
 
 Exit 0 when every output is identical, 1 otherwise. `--ignore` names JSON keys that carry wall
-time rather than market state (stamps a frame takes when it is built or emitted); they are
+time rather than market state (`key`, or `parent.key` for a key only under `parent`) (stamps a frame takes when it is built or emitted); they are
 dropped from both sides before frames and snapshots are compared, and the report says which
 keys were ignored. Hash-only kinds (chart increments, quotes updates, the price-alert inputs) are
 compared by count and SHA-256 and cannot be normalized, so they must match byte for byte.
@@ -31,11 +31,17 @@ def load_tsv(path):
     return out
 
 
-def strip(v, ignore):
+def strip(v, ignore, parent=None):
+    """Drops ignored keys: `key` anywhere, `parent.key` only in an object held (directly or in
+    a list) under `parent`."""
     if isinstance(v, dict):
-        return {k: strip(x, ignore) for k, x in v.items() if k not in ignore}
+        return {
+            k: strip(x, ignore, k)
+            for k, x in v.items()
+            if k not in ignore and f"{parent}.{k}" not in ignore
+        }
     if isinstance(v, list):
-        return [strip(x, ignore) for x in v]
+        return [strip(x, ignore, parent) for x in v]
     return v
 
 
