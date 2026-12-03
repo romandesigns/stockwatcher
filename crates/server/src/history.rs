@@ -407,7 +407,7 @@ impl Market {
         let mut rows = 0usize;
         let order: Vec<String>;
         {
-            let mut core = self.0.core.lock().expect("core lock");
+            let mut core = self.0.core();
             for d in &days {
                 match archive.read_live_quotes(*d) {
                     Ok(Some(saved)) => {
@@ -508,7 +508,7 @@ impl Market {
     pub fn load_history(&self, symbol: &str) -> Option<u64> {
         let h = self.0.history.get()?;
         let seen = {
-            let mut core = self.0.core.lock().expect("core lock");
+            let mut core = self.0.core();
             let u = core.unloaded.get_mut(symbol)?;
             if u.loading {
                 return None;
@@ -526,7 +526,7 @@ impl Market {
         // The scanner's restore engine, built under this board's own policies and run identity.
         // Taken here, with the lock held only long enough to clone three policies.
         let (restore, burst, zones) = {
-            let core = self.0.core.lock().expect("core lock");
+            let core = self.0.core();
             (
                 core.context.as_ref().map(|cx| cx.restore_engine()),
                 core.rocket.burst_rebuilder(),
@@ -580,7 +580,7 @@ impl Market {
         let mut caught_up = false;
         for _ in 0..CATCHUP_ROUNDS {
             let (batch, _offered, over) = {
-                let mut core = self.0.core.lock().expect("core lock");
+                let mut core = self.0.core();
                 let Some(u) = core.unloaded.get_mut(symbol) else {
                     // Loaded by someone else while this ran: give the drained events back to
                     // nobody — there is no hold any more — and stop.
@@ -610,7 +610,7 @@ impl Market {
             // Still gaining: put the symbol back for the loader rather than close the gap under
             // the core lock. The replay is discarded, so the drained events go back into the hold
             // in order and the retry starts again from the archive.
-            let mut core = self.0.core.lock().expect("core lock");
+            let mut core = self.0.core();
             if let Some(u) = core.unloaded.get_mut(symbol) {
                 u.requeue(drained);
                 u.loading = false;
@@ -625,7 +625,7 @@ impl Market {
         }
 
         let seq = {
-            let mut core = self.0.core.lock().expect("core lock");
+            let mut core = self.0.core();
             // The last gap: whatever arrived between the final round and this lock. Bounded,
             // because it is one round's worth; anything larger is deferred rather than replayed
             // here, since this section blocks the whole market.
@@ -816,13 +816,13 @@ impl Market {
         // Monitoring ended: the shadow's sessions need to know, or a session the run stopped in
         // the middle of would look like one it watched to the close.
         {
-            let mut core = self.0.core.lock().expect("core lock");
+            let mut core = self.0.core();
             if let Some(cx) = core.context.as_mut() {
                 cx.stop_monitoring();
             }
         }
         let writer = h.journal_writer.lock().expect("journal writer lock").take();
-        let rows = self.0.core.lock().expect("core lock").quotes.export();
+        let rows = self.0.core().quotes.export();
         let archive = h.archive.clone();
         let recorder = h.recorder.clone();
         // One deadline for the whole shutdown. The journal is waited for only within what is
@@ -879,7 +879,7 @@ impl Market {
         let Some(h) = self.0.history.get() else {
             return;
         };
-        let rows = self.0.core.lock().expect("core lock").quotes.export();
+        let rows = self.0.core().quotes.export();
         let archive = h.archive.clone();
         tokio::task::spawn_blocking(move || save_quotes(&archive, rows));
     }
@@ -1424,6 +1424,12 @@ impl Builder {
 /// Holds back an event of a symbol not loaded yet (module docs). Returns false for every other
 /// event, which the ingest applies as usual.
 pub(crate) fn hold_unloaded(core: &mut Core, e: &MarketEvent) -> bool {
+    hold_unloaded_with(core, e, true)
+}
+
+/// [`hold_unloaded`]; `boards: false` leaves the provisional pressure and Runners rows to the
+/// caller (the ingest lanes' board lane holds those boards: `crate::lanes::BoardOp::Held`).
+pub(crate) fn hold_unloaded_with(core: &mut Core, e: &MarketEvent, boards: bool) -> bool {
     let Some(symbol) = e.symbol() else {
         return false;
     };
@@ -1452,8 +1458,10 @@ pub(crate) fn hold_unloaded(core: &mut Core, e: &MarketEvent) -> bool {
     if let MarketEvent::Trade(t) = e {
         // Provisional, like the quote row: the load replaces both with what the history built.
         quotes.apply_trade(t, Counted::from_effect(t));
-        pressure.apply_trade(t, Counted::from_effect(t));
-        rocket.apply_unrestored_trade(t, Counted::from_effect(t));
+        if boards {
+            pressure.apply_trade(t, Counted::from_effect(t));
+            rocket.apply_unrestored_trade(t, Counted::from_effect(t));
+        }
     }
     true
 }
@@ -1481,7 +1489,7 @@ pub(crate) fn session_json(market: &Market) -> Value {
     let Some(h) = market.0.history.get() else {
         return Value::Null;
     };
-    let latest = market.0.core.lock().expect("core lock").latest_trade_day;
+    let latest = market.0.core().latest_trade_day;
     let Some(day) = latest.max(h.days.last().copied()) else {
         return Value::Null;
     };
@@ -1497,7 +1505,7 @@ pub(crate) fn history_json(market: &Market) -> Value {
     let Some(h) = market.0.history.get() else {
         return Value::Null;
     };
-    let pending = market.0.core.lock().expect("core lock").unloaded.len();
+    let pending = market.0.core().unloaded.len();
     json!({
         "days": h.days.iter().map(|d| d.to_string()).collect::<Vec<_>>(),
         "symbols": h.total,
@@ -1561,9 +1569,7 @@ fn loader(weak: Weak<crate::market::Inner>, urgent: Receiver<String>, mut queue:
         // loader thread.
         let deferred = market
             .0
-            .core
-            .lock()
-            .expect("core lock")
+            .core()
             .unloaded
             .get(&symbol)
             .is_some_and(|u| !u.loading);

@@ -87,6 +87,9 @@ fn day_reader(
     }
 }
 
+#[path = "market_ingest_digest.rs"]
+mod digest;
+
 #[derive(Default, Clone)]
 struct Sec {
     events: u64,
@@ -167,12 +170,20 @@ pub async fn run() {
 
     // 2. The live market as `Market::start` configures it in production (`.env`: STOCK_CONTEXT=1,
     // DETECTION_PANEL=1; everything else at its default), without its background tasks.
+    // BENCH_LANES=1: the ingest on lanes (crate::lanes). BENCH_DIGEST=<dir>: every output
+    // captured for the determinism comparison (`digest` below); the evidence re-check, a
+    // wall-timed input, is then off (startup load only), so two runs see the same evidence.
+    let lanes = env("BENCH_LANES").is_some_and(|v| v != "0");
+    let digest_dir = env("BENCH_DIGEST").map(std::path::PathBuf::from);
     let mut cfg = MarketConfig {
         stock_context: true,
         detection_panel: true,
         meta_check: Duration::ZERO,
         ..MarketConfig::default()
     };
+    if digest_dir.is_some() {
+        cfg.evidence_check = Duration::ZERO;
+    }
     cfg.provider.archive.root = hist.into();
     let archive = Archive::new(cfg.provider.archive.clone());
     let market = Market::build(
@@ -199,10 +210,16 @@ pub async fn run() {
         },
     );
     market.configure_features(&cfg, ClockMode::Live, &archive, None);
+    market.bench_freeze_clock();
+    let mut digest = digest_dir.map(|d| digest::Digest::start(&market, d, &events));
+    if lanes {
+        market.enable_ingest_lanes();
+    }
+    eprintln!("bench: ingest lanes {}", if lanes { "on" } else { "off" });
     // Production restarted at 01:11 ET: the previous day's history was loaded long before 04:00.
     let t1 = Instant::now();
     loop {
-        let left = market.0.core.lock().expect("core lock").unloaded.len();
+        let left = market.0.core().unloaded.len();
         if left == 0 || t1.elapsed() > Duration::from_secs(1800) {
             eprintln!(
                 "bench: history loaded ({left} left) in {:.0}s",
@@ -230,7 +247,29 @@ pub async fn run() {
     let mut pause_at = env("BENCH_PAUSE_AT").map(|t| et_ns(day, &t));
     let (paused, resume) = (env("BENCH_PAUSED"), env("BENCH_RESUME"));
     let play = Instant::now();
-    for (at, _, _, e) in events {
+    let feed_wall = play;
+    let first_sec = events.first().map_or(0, |e| e.0.div_euclid(SEC));
+    // BENCH_PACE=1: play at the recorded arrival times (1x), each event's receive stamp set to
+    // the wall time it is due, so `socket_to_apply` / `socket_to_done` and the lanes' latencies
+    // are what a live session would have shown on this machine. Otherwise as fast as it goes.
+    let pace = env("BENCH_PACE").is_some_and(|v| v != "0");
+    let first_at = events.first().map_or(0, |e| e.0);
+    let wall0 = crate::observe::wall_now() + SEC / 10;
+    for (at, _, _, mut e) in events {
+        if pace {
+            let due = wall0 + (at - first_at);
+            while crate::observe::wall_now() < due {
+                std::hint::spin_loop();
+            }
+            let r = Some(UnixNanos(due));
+            match &mut e {
+                MarketEvent::Trade(x) => x.receive_ts = r,
+                MarketEvent::Quote(x) => x.receive_ts = r,
+                MarketEvent::Correction(x) => x.receive_ts = r,
+                MarketEvent::Cancel(x) => x.receive_ts = r,
+                MarketEvent::Status(x) => x.receive_ts = r,
+            }
+        }
         if let Some(p) = pause_at
             && at >= p
         {
@@ -264,13 +303,21 @@ pub async fn run() {
                 market.drain_context();
                 market.publish_context();
                 market.publish_favorites();
-                market.publish_movers();
+                // The movers' throttle runs on wall time; production ticks once a wall second,
+                // which a live day's feed second is. On feed time, a bench that plays faster than
+                // real time ranks as often as production would, and two runs rank alike.
+                market.publish_movers_at(
+                    feed_wall + Duration::from_secs((cur_sec - first_sec) as u64),
+                );
                 market.publish_symbols(tick_n);
                 tick_n += 1;
                 row.tick_us += ms(t.elapsed());
                 let t = Instant::now();
                 market.publish_detection();
                 row.detect_us += ms(t.elapsed());
+                if let Some(d) = digest.as_mut() {
+                    d.drain_alerts();
+                }
             }
             cur_sec = s;
         }
@@ -288,6 +335,8 @@ pub async fn run() {
         row.apply_max_us = row.apply_max_us.max(us);
         n += 1;
     }
+    // With lanes, the last items may still be on a lane: a reader's hold waits for them.
+    let _ = market.0.core().seq;
     let played = play.elapsed().as_secs_f64();
     eprintln!(
         "bench: played {n} events in {played:.1}s ({:.0} events/s, everything included)",
@@ -299,6 +348,27 @@ pub async fn run() {
         market.0.latency.advance.take(),
         market.0.latency.decide.take()
     );
+    if pace {
+        eprintln!(
+            "bench: paced 1x: socket -> ingest start {}; socket -> ingest done {}",
+            market.0.latency.socket_to_apply.take(),
+            market.0.latency.socket_to_done.take()
+        );
+    }
+    if let Some(l) = market.0.lanes.get() {
+        let holds = l.holds.load(std::sync::atomic::Ordering::Relaxed);
+        let wait = l.hold_wait_ns.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6;
+        eprintln!(
+            "bench: lanes: {} -> board lane done {}; -> context lane done {}; {holds} holds, {wait:.0} ms waiting to park ({:.3} ms each)",
+            if pace { "socket" } else { "ingest start" },
+            market.0.latency.board_lane.take(),
+            market.0.latency.context_lane.take(),
+            wait / holds.max(1) as f64
+        );
+    }
+    if let Some(d) = digest.take() {
+        d.finish(&market);
+    }
 
     let mut f = std::fs::File::create(&out).expect("csv");
     writeln!(

@@ -373,6 +373,10 @@ pub struct MarketConfig {
     /// `WIRES_NEWS` / `WIRES_FEEDS` / `WIRES_POLL_SECS` (live market with `STOCK_CONTEXT`):
     /// press-release wires as a news source (`crate::wires`). Off by default; no built-in feed.
     pub wires: crate::wires::WiresConfig,
+    /// `INGEST_LANES` (off by default; live market only): the per-print boards and the stock
+    /// context board on their own cores (`crate::lanes`, docs/perf/multicore-ingest.md). Off,
+    /// the ingest is the single-threaded one, unchanged.
+    pub ingest_lanes: bool,
 }
 
 impl Default for MarketConfig {
@@ -408,6 +412,7 @@ impl Default for MarketConfig {
             detection_quiet_references: None,
             evidence_check: Duration::from_secs(crate::evidence::DEFAULT_CHECK_SECS),
             wires: crate::wires::WiresConfig::default(),
+            ingest_lanes: false,
         }
     }
 }
@@ -490,6 +495,7 @@ impl MarketConfig {
         if let Some(v) = var("ADMISSION_JOURNAL") {
             c.admission_journal = on(&v);
         }
+        c.ingest_lanes = crate::lanes::lanes_from(var("INGEST_LANES").as_deref());
         c.detection_quiet_references = var("DETECTION_QUIET_REFERENCES").map(Into::into);
         if let Some(v) = var("ARCHIVE_META_CHECK_SECS") {
             c.meta_check = Duration::from_secs(v.parse().map_err(|_| {
@@ -1028,6 +1034,71 @@ pub(crate) struct Inner {
     /// l-stack-1's day state (`crate::lstack`): every offered notice, in offer order. Its own
     /// small lock, taken only in [`Market::offer_notices`], never with the core's.
     lstack: Mutex<crate::lstack::LStack>,
+    /// `INGEST_LANES`: the per-print boards and the stock context board on their own cores
+    /// (`crate::lanes`, docs/perf/multicore-ingest.md); set once, before the ingest starts.
+    pub(crate) lanes: std::sync::OnceLock<crate::lanes::Lanes>,
+    /// Benches only ([`Market::bench_freeze_clock`]): no wall-time extrapolation of the live
+    /// clock, so a replayed decision does not depend on how long the bench took to get there.
+    clock_frozen: AtomicBool,
+}
+
+/// The core, locked, with every lane's state checked in (`crate::lanes`): what every reader of
+/// `Core` takes ([`Inner::core`]). Without lanes it is the plain lock.
+pub(crate) struct CoreGuard<'a> {
+    g: std::sync::MutexGuard<'a, Core>,
+    lanes: Option<&'a crate::lanes::Lanes>,
+}
+
+impl Drop for CoreGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(l) = self.lanes {
+            l.release(&mut self.g);
+        }
+    }
+}
+
+impl std::ops::Deref for CoreGuard<'_> {
+    type Target = Core;
+    fn deref(&self) -> &Core {
+        &self.g
+    }
+}
+
+impl std::ops::DerefMut for CoreGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Core {
+        &mut self.g
+    }
+}
+
+/// The lanes held without the core lock (`Market::apply` running an unusual item through the
+/// single-threaded code, which takes the lock itself, as often as it needs).
+struct LaneHold<'a>(&'a Inner, &'a crate::lanes::Lanes);
+
+impl Drop for LaneHold<'_> {
+    fn drop(&mut self) {
+        let mut g = self.0.core.lock().expect("core lock");
+        self.1.release(&mut g);
+    }
+}
+
+impl Inner {
+    /// Locks the core for a reader: with lanes, first holds them, so every field is the state
+    /// the single-threaded ingest would have at this point (`crate::lanes`, "Readers").
+    pub(crate) fn core(&self) -> CoreGuard<'_> {
+        let mut g = self.core.lock().expect("core lock");
+        let lanes = self.lanes.get();
+        if let Some(l) = lanes {
+            l.hold(&mut g);
+        }
+        CoreGuard { g, lanes }
+    }
+
+    fn hold_lanes(&self) -> Option<LaneHold<'_>> {
+        let l = self.lanes.get()?;
+        let mut g = self.core.lock().expect("core lock");
+        l.hold(&mut g);
+        Some(LaneHold(self, l))
+    }
 }
 
 /// What the market reads from the archive besides the replayed day itself: the root's optional
@@ -1329,11 +1400,13 @@ impl Market {
             alerts: std::sync::OnceLock::new(),
             status_first: std::sync::OnceLock::new(),
             lstack: Mutex::new(crate::lstack::LStack::new()),
+            lanes: std::sync::OnceLock::new(),
+            clock_frozen: AtomicBool::new(false),
         }));
         let board = market.new_context_board();
         let rocket = market.new_rocket_board();
         {
-            let mut core = market.0.core.lock().expect("core lock");
+            let mut core = market.0.core();
             core.context = board;
             core.rocket = rocket;
             core.zones = market.new_zone_board();
@@ -1357,7 +1430,7 @@ impl Market {
     pub fn set_volume_shelves(&self, on: bool) {
         self.0.zones_on.store(on, Ordering::Relaxed);
         let board = self.new_zone_board();
-        self.0.core.lock().expect("core lock").zones = board;
+        self.0.core().zones = board;
     }
 
     /// Live: opens the volume shelves' forward log in `dir` (`ARCHIVE_ROOT/zones`), prunes it to
@@ -1369,7 +1442,7 @@ impl Market {
         log.prune(today);
         let keys = crate::zones::logged_keys(log.dir(), today);
         tracing::info!(dir = %log.dir().display(), logged = keys.len(), "volume shelves: forward log opened");
-        let mut core = self.0.core.lock().expect("core lock");
+        let mut core = self.0.core();
         if !core.zones.enabled() {
             return;
         }
@@ -1400,7 +1473,7 @@ impl Market {
         let board = self.new_rocket_board();
         let zones = self.new_zone_board();
         {
-            let mut core = self.0.core.lock().expect("core lock");
+            let mut core = self.0.core();
             core.rocket = board;
             core.zones = zones;
         }
@@ -1437,12 +1510,7 @@ impl Market {
             crate::rocket::burst::STRATEGY,
             crate::rocket::burst::VERSION
         );
-        self.0
-            .core
-            .lock()
-            .expect("core lock")
-            .rocket
-            .enable_burst(policy);
+        self.0.core().rocket.enable_burst(policy);
     }
 
     /// Live: turns on the N1 shadow detector (`crate::n1_live`) with `archive` for its daily
@@ -1459,7 +1527,7 @@ impl Market {
             config = crate::n1_live::logic::CONFIG,
             "n1 shadow: detector on (Engine A T2-c6 entrant N1, shadow beside production; N1_LIVE=0 turns it off)"
         );
-        self.0.core.lock().expect("core lock").rocket.enable_n1();
+        self.0.core().rocket.enable_n1();
     }
 
     /// Live: turns on Engine A T2-c4's additions (`crate::c4_live`) with `archive` for the daily
@@ -1475,7 +1543,7 @@ impl Market {
             config = crate::c4_live::logic::CONFIG,
             "c4: Engine A T2-c4 on (F1u, HALT add-on 09:30-11:30 ET, POST<1 prune; C4_LIVE=0 turns it off)"
         );
-        self.0.core.lock().expect("core lock").rocket.enable_c4();
+        self.0.core().rocket.enable_c4();
     }
 
     /// Live: turns on research v2's x-halt-1 (`crate::xhalt_live`) with `archive` for the daily
@@ -1492,7 +1560,7 @@ impl Market {
             version = crate::xhalt_live::logic::VERSION,
             "x-halt-1: detector on (research v2 resumed-up after a halt; XHALT_LIVE=0 turns it off, the detectors switch holds its notices)"
         );
-        self.0.core.lock().expect("core lock").rocket.enable_xhalt();
+        self.0.core().rocket.enable_xhalt();
     }
 
     /// Live: turns on research v2's x-float-1 (`crate::xfloat_live`) with `archive` for the
@@ -1505,7 +1573,7 @@ impl Market {
         if let Some(a) = archive {
             let _ = self.0.n1_archive.set(a);
         }
-        let mut core = self.0.core.lock().expect("core lock");
+        let mut core = self.0.core();
         // Without the stock-context engine there is no float, and x-float-1 never fires.
         tracing::info!(
             config = crate::xfloat_live::logic::CONFIG,
@@ -1527,12 +1595,7 @@ impl Market {
             x_ctx = crate::gap_ctx::logic::XCTX_CONFIG,
             "gap/ctx: v2 finalists x-gap-1 and x-ctx-1 on (switch them in the `detectors` settings; GAP_CTX_LIVE=0 removes them)"
         );
-        self.0
-            .core
-            .lock()
-            .expect("core lock")
-            .rocket
-            .enable_gap_ctx();
+        self.0.core().rocket.enable_gap_ctx();
     }
 
     /// Whether each input-driven v2 detector sends today (`/api/health` `detectors`): as of the
@@ -1557,13 +1620,7 @@ impl Market {
             let t = std::time::Instant::now();
             let table = crate::gap_ctx::load_table(&archive, date);
             tracing::info!(%date, ms = t.elapsed().as_millis() as u64, "gap/ctx: table read");
-            market
-                .0
-                .core
-                .lock()
-                .expect("core lock")
-                .rocket
-                .set_gap_ctx_table(table);
+            market.0.core().rocket.set_gap_ctx_table(table);
         });
     }
 
@@ -1597,7 +1654,7 @@ impl Market {
             level = crate::rw2_live::logic::LEVEL_CONFIG,
             "rw2: v2 finalists rw2-vwapr-1 and rw2-level-1 on (switch them in the `detectors` settings; RW2_LIVE=0 removes them)"
         );
-        self.0.core.lock().expect("core lock").rocket.enable_rw2();
+        self.0.core().rocket.enable_rw2();
     }
 
     /// Live: turns on the HOD Momentum scanner (`crate::hod`) with `archive` for its daily facts
@@ -1608,7 +1665,7 @@ impl Market {
             return;
         }
         let _ = self.0.hod_archive.set(archive);
-        let mut core = self.0.core.lock().expect("core lock");
+        let mut core = self.0.core();
         core.hod.enable();
         tracing::info!(
             policy = core.hod.policy().id.as_str(),
@@ -1619,7 +1676,7 @@ impl Market {
 
     /// The `detectors."hod-1"` runtime switch (`crate::hod::follow`).
     pub fn set_hod_runtime_on(&self, on: bool) {
-        let mut core = self.0.core.lock().expect("core lock");
+        let mut core = self.0.core();
         if core.hod.enabled() {
             tracing::info!(on, "hod: runtime switch");
         }
@@ -1631,7 +1688,7 @@ impl Market {
     /// next 15 s barrier; boards built later start under it.
     pub fn set_ross_news_required(&self, required: bool) {
         let before = self.0.ross_news_required.swap(required, Ordering::Relaxed);
-        let mut core = self.0.core.lock().expect("core lock");
+        let mut core = self.0.core();
         let changed = core
             .context
             .as_mut()
@@ -1662,12 +1719,7 @@ impl Market {
             return;
         }
         let band = (self.0.band.min.to_f64(), self.0.band.max.to_f64());
-        self.0
-            .core
-            .lock()
-            .expect("core lock")
-            .pending
-            .enable(band, grace_secs);
+        self.0.core().pending.enable(band, grace_secs);
         tracing::info!(
             band_min = band.0,
             band_max = band.1,
@@ -1682,7 +1734,7 @@ impl Market {
         if !self.0.rocket_on.load(Ordering::Relaxed) || self.0.mode != ClockMode::Live {
             return;
         }
-        let mut core = self.0.core.lock().expect("core lock");
+        let mut core = self.0.core();
         core.rocket.enable_prewatch();
         if core.rocket.prewatch().enabled() {
             tracing::info!(
@@ -1696,13 +1748,7 @@ impl Market {
 
     /// The pre-open Watch cards as a `prewatch.snapshot` frame.
     pub fn prewatch_snapshot(&self) -> String {
-        self.0
-            .core
-            .lock()
-            .expect("core lock")
-            .rocket
-            .prewatch()
-            .snapshot_frame()
+        self.0.core().rocket.prewatch().snapshot_frame()
     }
 
     pub fn prewatch_subscribe(&self) -> PrewatchGuard {
@@ -1725,12 +1771,7 @@ impl Market {
 
     /// The News pending cards as a `pending.snapshot` frame.
     pub fn pending_snapshot(&self) -> String {
-        self.0
-            .core
-            .lock()
-            .expect("core lock")
-            .pending
-            .snapshot_frame()
+        self.0.core().pending.snapshot_frame()
     }
 
     pub fn pending_subscribe(&self) -> PendingGuard {
@@ -1753,7 +1794,7 @@ impl Market {
 
     /// The HOD panel as a `hod.snapshot` frame.
     pub fn hod_snapshot(&self) -> String {
-        self.0.core.lock().expect("core lock").hod.snapshot_frame()
+        self.0.core().hod.snapshot_frame()
     }
 
     pub fn hod_subscribe(&self) -> HodGuard {
@@ -1791,13 +1832,7 @@ impl Market {
                 let policy = crate::hod::Policy::shipped();
                 let table = crate::hod::load_table(&archive, &policy, date);
                 tracing::info!(%date, ms = t.elapsed().as_millis() as u64, "hod: facts read");
-                market
-                    .0
-                    .core
-                    .lock()
-                    .expect("core lock")
-                    .hod
-                    .set_table(table);
+                market.0.core().hod.set_table(table);
             });
         }
     }
@@ -1813,13 +1848,7 @@ impl Market {
             let t = std::time::Instant::now();
             let table = crate::rw2_live::load_table(&archive, date);
             tracing::info!(%date, ms = t.elapsed().as_millis() as u64, "rw2: table read");
-            market
-                .0
-                .core
-                .lock()
-                .expect("core lock")
-                .rocket
-                .set_rw2_table(table);
+            market.0.core().rocket.set_rw2_table(table);
         });
     }
 
@@ -1854,7 +1883,7 @@ impl Market {
             config = crate::mp5_gate::logic::CONFIG_SHA256,
             "rw-mp5-1: Signals crossings gated (A-G9 in play or prior runner, 5 s B0 dedup); switch `detectors` -> rw-mp5-1"
         );
-        self.0.core.lock().expect("core lock").mp5.enable();
+        self.0.core().mp5.enable();
     }
 
     /// The anti-spike guard's facts for a notice of `symbol` at `at_ns` (`crate::alerts::spike`):
@@ -1875,7 +1904,7 @@ impl Market {
             return *f;
         }
         let to = UnixNanos(at_ns);
-        let core = self.0.core.lock().expect("core lock");
+        let core = self.0.core();
         let low = core
             .engine
             .trade_window(symbol, UnixNanos(at_ns - LOW_WINDOW_NS), to)
@@ -1911,13 +1940,7 @@ impl Market {
         price: f64,
         a_ns: i64,
     ) -> (crate::mp5_gate::Verdict, Option<i64>) {
-        let v = self
-            .0
-            .core
-            .lock()
-            .expect("core lock")
-            .mp5
-            .verdict(symbol, price, a_ns);
+        let v = self.0.core().mp5.verdict(symbol, price, a_ns);
         let t0 = crate::mp5_gate::day_of(market_events::session::trading_date(
             market_events::UnixNanos(a_ns),
         ))
@@ -1937,13 +1960,7 @@ impl Market {
             let t = std::time::Instant::now();
             let table = crate::mp5_gate::load_table(&archive, date);
             tracing::info!(%date, ms = t.elapsed().as_millis() as u64, "rw-mp5-1: table read");
-            market
-                .0
-                .core
-                .lock()
-                .expect("core lock")
-                .mp5
-                .set_table(std::sync::Arc::new(table));
+            market.0.core().mp5.set_table(std::sync::Arc::new(table));
         });
     }
 
@@ -1979,7 +1996,7 @@ impl Market {
             pick = crate::bgood::version(crate::bgood::model2()),
             "b-good: on (research v2 b-good-1 confidence tag, b-good-2 model picks; BGOOD_LIVE=0 turns it off, the `detectors` settings switch each at runtime)"
         );
-        self.0.core.lock().expect("core lock").rocket.enable_bgood();
+        self.0.core().rocket.enable_bgood();
     }
 
     /// b-good's work after a tick (never under the core lock): tags to the confidence stage
@@ -2020,13 +2037,7 @@ impl Market {
                 let splits = load_splits(&archive);
                 let inputs = crate::bgood::load_inputs(&archive, date, &splits);
                 tracing::info!(%date, ms = t.elapsed().as_millis() as u64, "b-good: inputs read");
-                market
-                    .0
-                    .core
-                    .lock()
-                    .expect("core lock")
-                    .rocket
-                    .set_bgood_inputs(inputs);
+                market.0.core().rocket.set_bgood_inputs(inputs);
             });
         }
     }
@@ -2042,20 +2053,14 @@ impl Market {
             let t = std::time::Instant::now();
             let table = crate::n1_live::load_facts(&archive, date);
             tracing::info!(%date, ms = t.elapsed().as_millis() as u64, "n1 shadow: facts read");
-            market
-                .0
-                .core
-                .lock()
-                .expect("core lock")
-                .rocket
-                .set_n1_facts(table);
+            market.0.core().rocket.set_n1_facts(table);
         });
     }
 
     /// Live with bursts on: the symbols the burst detector holds and how many of them still wait
     /// for their day to be rebuilt after a restart (`crate::rocket::burst`, "After a restart").
     pub fn burst_symbols(&self) -> Option<(usize, usize)> {
-        let core = self.0.core.lock().expect("core lock");
+        let core = self.0.core();
         core.rocket.burst().map(|b| (b.symbols(), b.unrestored()))
     }
 
@@ -2065,7 +2070,7 @@ impl Market {
     /// tick. It is an attribution aid, not the heap: the chart engine's candles are counted in
     /// symbols, not bytes.
     pub fn memory_report(&self) -> Value {
-        let core = self.0.core.lock().expect("core lock");
+        let core = self.0.core();
         let (zone_syms, zone_confirmed, zone_bytes) = core.zones.cost();
         let held: usize = core.unloaded.values().map(|u| u.held_len()).sum();
         serde_json::json!({
@@ -2089,17 +2094,12 @@ impl Market {
 
     /// Read-only Runners adoption/facts readiness, independent of strategy thresholds.
     pub fn runner_readiness(&self) -> Value {
-        self.0.core.lock().expect("core lock").rocket.readiness()
+        self.0.core().rocket.readiness()
     }
 
     /// Counted expired sided prints, separate from history/readiness provenance.
     pub fn pressure_expired_prints_dropped(&self) -> u64 {
-        self.0
-            .core
-            .lock()
-            .expect("core lock")
-            .pressure
-            .expired_prints_dropped()
+        self.0.core().pressure.expired_prints_dropped()
     }
 
     /// Loads a trading date's running-entry facts (`crate::rocket::running::facts`) on a
@@ -2109,12 +2109,7 @@ impl Market {
         let Some(archive) = self.0.running_archive.get().cloned() else {
             // Known absent differs from not loaded. Preserve the documented fallback only
             // after explicitly completing this date's facts request.
-            self.0
-                .core
-                .lock()
-                .expect("core lock")
-                .rocket
-                .set_running_facts(date, HashMap::new());
+            self.0.core().rocket.set_running_facts(date, HashMap::new());
             return;
         };
         let market = self.clone();
@@ -2122,13 +2117,7 @@ impl Market {
             let t = std::time::Instant::now();
             let facts = crate::rocket::running::facts(&archive, date);
             tracing::info!(%date, symbols = facts.len(), ms = t.elapsed().as_millis() as u64, "runners running entry: facts loaded");
-            market
-                .0
-                .core
-                .lock()
-                .expect("core lock")
-                .rocket
-                .set_running_facts(date, facts);
+            market.0.core().rocket.set_running_facts(date, facts);
         });
     }
 
@@ -2143,13 +2132,7 @@ impl Market {
             let t = std::time::Instant::now();
             let adv = crate::rocket::burst::facts::adv30(&archive, date);
             tracing::info!(%date, symbols = adv.len(), ms = t.elapsed().as_millis() as u64, "buying bursts: ADV30 loaded");
-            market
-                .0
-                .core
-                .lock()
-                .expect("core lock")
-                .rocket
-                .set_burst_adv(date, adv);
+            market.0.core().rocket.set_burst_adv(date, adv);
         });
     }
 
@@ -2179,7 +2162,7 @@ impl Market {
             return;
         }
         let run = {
-            let core = self.0.core.lock().expect("core lock");
+            let core = self.0.core();
             core.context.as_ref().map(|c| c.run_id().to_string())
         };
         let Some(run) = run else {
@@ -2188,7 +2171,7 @@ impl Market {
         let Some(m) = self.notice_memory(&run) else {
             return;
         };
-        let mut core = self.0.core.lock().expect("core lock");
+        let mut core = self.0.core();
         if let Some(cx) = core.context.as_mut().filter(|c| c.run_id() == run) {
             cx.restore_notice_memory(&m);
         }
@@ -2233,12 +2216,7 @@ impl Market {
             days = loaded.days.len(),
             "rocket watch: forward log opened"
         );
-        self.0
-            .core
-            .lock()
-            .expect("core lock")
-            .rocket
-            .restore(today, loaded);
+        self.0.core().rocket.restore(today, loaded);
         let _ = self.0.rocket_log.set(log);
     }
 
@@ -2280,15 +2258,7 @@ impl Market {
         }?;
         // Enabling a board during a lazy restore must not briefly assess the held tail as a
         // whole day's trustworthy history. This guard exists before any print or barrier.
-        let pending: Vec<String> = self
-            .0
-            .core
-            .lock()
-            .expect("core lock")
-            .unloaded
-            .keys()
-            .cloned()
-            .collect();
+        let pending: Vec<String> = self.0.core().unloaded.keys().cloned().collect();
         for symbol in pending {
             board.set_history_pending(&symbol, true);
         }
@@ -2394,7 +2364,7 @@ impl Market {
     pub fn set_stock_context(&self, on: bool) {
         self.0.context_on.store(on, Ordering::Relaxed);
         let board = self.new_context_board();
-        self.0.core.lock().expect("core lock").context = board;
+        self.0.core().context = board;
         self.refresh_detection(true);
     }
 
@@ -2531,7 +2501,7 @@ impl Market {
             return Err("documentary fixture status requires a fixture market".into());
         }
         {
-            let mut core = self.0.core.lock().expect("core lock");
+            let mut core = self.0.core();
             if let Some(board) = core.context.as_mut() {
                 board.detection_status(symbol, UnixNanos(at), up, reason);
             }
@@ -2636,7 +2606,7 @@ impl Market {
             .detection_quiet_refs
             .lock()
             .expect("quiet references") = Arc::new(prior);
-        if let Some(board) = self.0.core.lock().expect("core lock").context.as_mut() {
+        if let Some(board) = self.0.core().context.as_mut() {
             for reference in added {
                 board.add_detection_quiet_reference(reference);
             }
@@ -2659,12 +2629,31 @@ impl Market {
             runtime.reset(false, self.detection_source());
         }
         let board = self.new_context_board();
-        self.0.core.lock().expect("core lock").context = board;
+        self.0.core().context = board;
         self.refresh_detection(true);
     }
 
     /// Connects the price alerts (crate::alerts) to this market. Only the live market gets one:
     /// alerts watch the live market only. A second call is ignored.
+    /// Runs this market's ingest on lanes from now on (`crate::lanes`, `INGEST_LANES`): once,
+    /// before the first item, after the features are configured. Doing nothing a second time.
+    pub fn enable_ingest_lanes(&self) {
+        if self.0.lanes.get().is_some() {
+            return;
+        }
+        let mut core = self.0.core.lock().expect("core lock");
+        let lanes = crate::lanes::Lanes::start(self, &mut core);
+        if self.0.lanes.set(lanes).is_err() {
+            unreachable!("checked above, under the core lock");
+        }
+        tracing::info!("ingest lanes on: boards and stock context on their own cores");
+    }
+
+    /// Whether this market's ingest runs on lanes.
+    pub fn ingest_lanes(&self) -> bool {
+        self.0.lanes.get().is_some()
+    }
+
     pub fn attach_alerts(&self, sink: Arc<crate::alerts::AlertSink>) {
         let _ = self.0.alerts.set(sink);
     }
@@ -2698,7 +2687,7 @@ impl Market {
     pub(crate) fn alert_seed(&self, symbol: &str) -> Option<crate::alerts::eval::Seed> {
         use market_events::SessionKind;
         let snap = {
-            let core = self.0.core.lock().expect("core lock");
+            let core = self.0.core();
             core.engine
                 .snapshot(symbol, Timeframe::S15, Some(self.0.bin))?
         };
@@ -2742,7 +2731,7 @@ impl Market {
             .into_iter()
             .find(|t| t.secs() * 1000 == tf_ms)?;
         let snap = {
-            let core = self.0.core.lock().expect("core lock");
+            let core = self.0.core();
             core.engine.snapshot(symbol, tf, Some(self.0.bin))?
         };
         let candles: Vec<i64> = snap.candles.iter().map(|c| c.t).collect();
@@ -2864,7 +2853,7 @@ impl Market {
                 if cfg.detection_panel {
                     market.configure_detection(true, Some(&archive.root().join("detection")));
                     let at = unavailable_detection_clock(cfg, mode);
-                    if let Some(cx) = market.0.core.lock().expect("core lock").context.as_mut() {
+                    if let Some(cx) = market.0.core().context.as_mut() {
                         cx.detection_status(None, at, false, "provider_unavailable");
                     }
                     market.refresh_detection(true);
@@ -2910,6 +2899,9 @@ impl Market {
             },
         );
         market.configure_features(cfg, mode, &archive, session.recorder.clone());
+        if cfg.ingest_lanes && mode == ClockMode::Live {
+            market.enable_ingest_lanes();
+        }
         if let Some(lane) = session.statuses.take() {
             tokio::spawn(status_lane(lane, market.clone()));
         }
@@ -3246,6 +3238,9 @@ impl Market {
                 every.tick().await;
                 let Some(inner) = weak.upgrade() else { break };
                 inner.latency.log_minute();
+                if let Some(l) = inner.lanes.get() {
+                    l.log_minute();
+                }
             }
         });
     }
@@ -3320,6 +3315,7 @@ impl Market {
             .clock_set
             .lock()
             .expect("clock stamp")
+            .filter(|_| !self.0.clock_frozen.load(Ordering::Relaxed))
             .map_or(Duration::ZERO, |t| t.elapsed())
             .min(CLOCK_EXTRAPOLATION_MAX);
         clock.now.0.saturating_add(since.as_nanos() as i64)
@@ -3436,7 +3432,7 @@ impl Market {
                     );
                     let idx = Arc::new(idx);
                     *self.0.closes.lock().expect("closes lock") = idx.clone();
-                    let mut core = self.0.core.lock().expect("core lock");
+                    let mut core = self.0.core();
                     core.quotes.set_closes(idx);
                     // A step of its own in the sequence: the rows it changed go out in the next
                     // `quotes.update`, stamped with this seq, and a connection forwards only
@@ -3452,12 +3448,7 @@ impl Market {
         }
         if assets_changed || closes_changed {
             let luld = self.luld_inputs();
-            self.0
-                .core
-                .lock()
-                .expect("core lock")
-                .engine
-                .set_luld_inputs(Some(luld));
+            self.0.core().engine.set_luld_inputs(Some(luld));
         }
         assets_changed || closes_changed
     }
@@ -3523,6 +3514,13 @@ impl Market {
     /// market clock (the Runners board, the shelves, fast moves) ever ticked in it: its shelves
     /// held every print they were given, and their bounds went unmeasured.
     #[doc(hidden)]
+    /// Benches only: decide at the provider's clock exactly, never extrapolated by the wall time
+    /// since it was set (`Market::decision_now`), so two runs of a recorded window decide alike.
+    #[doc(hidden)]
+    pub fn bench_freeze_clock(&self) {
+        self.0.clock_frozen.store(true, Ordering::Relaxed);
+    }
+
     pub fn bench_set_clock(&self, now: UnixNanos) {
         *self.0.clock_set.lock().expect("clock stamp") = Some(std::time::Instant::now());
         *self.0.clock.lock().expect("clock lock") = Some(ClockState {
@@ -3596,7 +3594,7 @@ impl Market {
     /// True when `symbol`'s latest price-qualifying trade at the clock is inside the band.
     /// A symbol with no such trade yet is not a candidate.
     pub fn is_candidate(&self, symbol: &str) -> bool {
-        let core = self.0.core.lock().expect("core lock");
+        let core = self.0.core();
         Self::candidate_in(&core, self.0.band, symbol)
             || (self.known(&core, symbol) && self.candidates_out_of_scope()(symbol))
     }
@@ -3705,7 +3703,7 @@ impl Market {
     /// list clients get; out-of-band stocks never reach them.
     pub fn symbols(&self) -> Vec<String> {
         let outside = self.candidates_out_of_scope();
-        let core = self.0.core.lock().expect("core lock");
+        let core = self.0.core();
         self.all_symbols(&core)
             .into_iter()
             .filter(|s| Self::candidate_in(&core, self.0.band, s) || outside(s))
@@ -3713,6 +3711,265 @@ impl Market {
     }
 
     fn apply(&self, item: FeedItem) {
+        let Some(lanes) = self.0.lanes.get() else {
+            return self.apply_single(item);
+        };
+        match item {
+            // The market's bulk: prints and quotes take the lanes' path. A print after a
+            // provider error carries the recovery's status call, which the single path makes.
+            FeedItem::Event(e @ (MarketEvent::Trade(_) | MarketEvent::Quote(_)))
+                if !self.0.detection_error_recovery.load(Ordering::Relaxed) =>
+            {
+                self.apply_lanes(lanes, e)
+            }
+            // Everything else (statuses, corrections, cancels, clock marks, the replay's control
+            // items, link changes) is rare: run with the lanes held, through the very code the
+            // single-threaded ingest runs, which then sees every board as it would.
+            item => {
+                let _hold = self.0.hold_lanes();
+                self.apply_single(item);
+            }
+        }
+    }
+
+    /// The ingest's part of a print or quote with the lanes on (`crate::lanes`): the calls
+    /// [`Market::apply_single`] makes, in the same order, with the board and context calls sent
+    /// to their lanes instead of made here. The lanes' ops are sent under the core lock, so a
+    /// hold's park lands exactly between two items.
+    fn apply_lanes(&self, lanes: &crate::lanes::Lanes, e: MarketEvent) {
+        use crate::lanes::{BoardOp, ContextOp};
+        let mut lag = None;
+        if self.0.mode == ClockMode::Live
+            && let Some(r) = receive_ts(&e)
+        {
+            let l = crate::observe::wall_now().saturating_sub(r.nanos());
+            self.0.ingest_lag_ns.store(l, Ordering::Relaxed);
+            self.0.latency.socket_to_apply.record(l);
+            lag = Some(l);
+        }
+        let qualifying = match &e {
+            MarketEvent::Trade(t) if t.effect().updates_ohlc => {
+                Some((t.symbol.clone(), t.price, t.event_ts.millis()))
+            }
+            _ => None,
+        };
+        let context_closes = ((self.0.context_on.load(Ordering::Relaxed)
+            || self.0.detection_on.load(Ordering::Relaxed))
+            && matches!(e, MarketEvent::Trade(_)))
+        .then(|| self.current_closes());
+        let e = Arc::new(e);
+        let event_started = std::time::Instant::now();
+        // What the lanes measure their latency from: the reader's receive stamp when there is a
+        // sane one (a recorded day replayed has stamps from its own day), else the start here.
+        let arrived = lag
+            .filter(|l| (0..60_000_000_000).contains(l))
+            .and_then(|l| event_started.checked_sub(Duration::from_nanos(l as u64)))
+            .unwrap_or(event_started);
+        let (seq, ups, rebuilding) = {
+            let mut core = self.0.core.lock().expect("core lock");
+            for s in lanes.take_load_requests() {
+                crate::history::request_load(self, &mut core, &s);
+            }
+            if let Some((symbol, price, _)) = &qualifying {
+                core.last_price.insert(symbol.clone(), *price);
+                if let MarketEvent::Trade(t) = &*e
+                    && let Some(s) = t.session
+                {
+                    core.latest_trade_day = core.latest_trade_day.max(Some(s.date));
+                }
+            }
+            let context_present = lanes.context_present.load(Ordering::Relaxed);
+            // The board rows of a held print are the board lane's (BoardOp::Held).
+            let held = crate::history::hold_unloaded_with(&mut core, &e, false);
+            let preload = self.0.history.get().is_some_and(|h| h.preload);
+            let mut ask_load = false;
+            if held && let Some(symbol) = e.symbol() {
+                // As in `apply_single`; the bursts' and shelves' want is the board lane's to
+                // judge (it holds those boards), and it asks through `take_load_requests`.
+                let ross_wants = context_present && preload;
+                if self.0.detection_on.load(Ordering::Relaxed) || ross_wants {
+                    crate::history::request_load(self, &mut core, symbol);
+                } else {
+                    ask_load = true;
+                }
+            }
+            let journal = self.0.admissions.get();
+            let capture_due = lanes.capture_due.load(Ordering::Relaxed) && context_present;
+            if held {
+                if !core.rebuilding {
+                    self.offer_alerts(&e, &[], None);
+                }
+                if let Some(j) = journal
+                    && crate::admit::is_fact_input(&e)
+                {
+                    j.record(&e, None, crate::observe::wall_now());
+                }
+                core.seq += 1;
+                let (seq, rebuilding) = (core.seq, core.rebuilding);
+                if matches!(&*e, MarketEvent::Trade(_)) {
+                    lanes.send_board(BoardOp::Held {
+                        seq,
+                        e: e.clone(),
+                        ask_load,
+                        preload,
+                        at: arrived,
+                    });
+                }
+                if context_present {
+                    match (&*e, &context_closes) {
+                        (MarketEvent::Trade(t), Some(closes)) => {
+                            lanes.send_context(ContextOp::Trade {
+                                seq,
+                                counted: Counted::from_effect(t),
+                                e: e.clone(),
+                                closes: closes.clone(),
+                                held: true,
+                                rebuilding,
+                                at: arrived,
+                            })
+                        }
+                        _ => {
+                            if let Some(symbol) = e.symbol() {
+                                lanes.send_context(ContextOp::Pending {
+                                    seq,
+                                    symbol: symbol.to_string(),
+                                    rebuilding,
+                                });
+                            }
+                        }
+                    }
+                }
+                (seq, Vec::new(), rebuilding)
+            } else {
+                let candles = match &*e {
+                    MarketEvent::Trade(t) => {
+                        core.chart_watch.contains_key(&t.symbol)
+                            || core.indicators.has_symbol(&t.symbol)
+                            || core.chart_context.has_symbol(&t.symbol)
+                    }
+                    _ => true,
+                };
+                let (ups, revision) = core.engine.apply_revising_with(&e, candles);
+                if !core.rebuilding {
+                    self.offer_alerts(&e, &ups, revision.as_ref());
+                }
+                let mut counted = None;
+                if let MarketEvent::Trade(t) = &*e
+                    && let Some(ChartUpdate::Tape(row)) = ups.first()
+                {
+                    let c = Counted::from_tape(&row.counted);
+                    core.quotes.apply_trade(t, c);
+                    self.wake_rocket(t.event_ts.0);
+                    counted = Some(c);
+                }
+                let mut lulds = Vec::new();
+                for u in &ups {
+                    match u {
+                        ChartUpdate::Luld(l) => lulds.push(l.clone()),
+                        // Only a status halts (ChartEngine::apply_status), and statuses take the
+                        // single path; a halt here would be a new engine behaviour.
+                        ChartUpdate::Halt(h) => {
+                            debug_assert!(false, "a print or quote produced a halt");
+                            tracing::error!(symbol = %h.symbol, "ingest lanes: a print or quote produced a halt; the boards miss it");
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(rev) = &revision {
+                    core.quotes.apply_revision(rev);
+                }
+                if let Some(j) = journal
+                    && crate::admit::is_fact_input(&e)
+                {
+                    let v = match (&*e, ups.first()) {
+                        (MarketEvent::Trade(_), Some(ChartUpdate::Tape(row))) => {
+                            let c = Counted::from_tape(&row.counted);
+                            Some((c.ohlc, c.volume))
+                        }
+                        _ => None,
+                    };
+                    j.record(&e, v, crate::observe::wall_now());
+                }
+                core.seq += 1;
+                let (seq, rebuilding) = (core.seq, core.rebuilding);
+                match counted {
+                    Some(counted) => {
+                        lanes.send_board(BoardOp::Trade {
+                            seq,
+                            e: e.clone(),
+                            counted,
+                            lulds,
+                            at: arrived,
+                        });
+                        match &context_closes {
+                            Some(closes) if context_present => {
+                                lanes.send_context(ContextOp::Trade {
+                                    seq,
+                                    e: e.clone(),
+                                    counted,
+                                    closes: closes.clone(),
+                                    held: false,
+                                    rebuilding,
+                                    at: arrived,
+                                })
+                            }
+                            _ if capture_due => {
+                                lanes.send_context(ContextOp::Capture { seq, rebuilding })
+                            }
+                            _ => {}
+                        }
+                    }
+                    None => {
+                        if !lulds.is_empty() {
+                            lanes.send_board(BoardOp::Lulds {
+                                seq,
+                                lulds,
+                                at: arrived,
+                            });
+                        }
+                        if capture_due {
+                            lanes.send_context(ContextOp::Capture { seq, rebuilding });
+                        }
+                    }
+                }
+                (
+                    seq,
+                    Self::serialize_unless_rebuilding(&mut core, ups),
+                    rebuilding,
+                )
+            }
+        };
+        let event_took = event_started.elapsed();
+        self.0.latency.apply.record(event_took.as_nanos() as i64);
+        if let Some(l) = lag {
+            self.0
+                .latency
+                .socket_to_done
+                .record(l.saturating_add(event_took.as_nanos() as i64));
+        }
+        if event_took >= SLOW_HOLD {
+            tracing::warn!(
+                symbol = e.symbol().unwrap_or(""),
+                total_ms = event_took.as_millis() as u64,
+                updates = ups.len(),
+                "slow event apply (core lock wait included)"
+            );
+        }
+        if !rebuilding {
+            self.send_all(seq, ups);
+            // After the tape row went out, so a client sees the print before its fill.
+            if let Some((symbol, price, t)) = qualifying {
+                let mut paper = self.0.paper.lock().expect("paper lock");
+                let out = paper.on_trade(&symbol, price, t);
+                if out.changed {
+                    self.publish_paper(&paper, &out.fills);
+                }
+            }
+        }
+        // No `refresh_detection(false)`: the context lane captures after each of its ops.
+    }
+
+    fn apply_single(&self, item: FeedItem) {
         // FeedItem::Link does not carry provider receipt time. For a live connection change,
         // this wrapper samples actual local admission before taking core; replay/fixture uses
         // the run clock. The distinction is recorded as an input/telemetry limitation.
@@ -3725,9 +3982,7 @@ impl Market {
                     .and_then(|i| i.day)
                     .and_then(|day| market_events::session::et(day, 4, 0, 0, 0));
                 self.0
-                    .core
-                    .lock()
-                    .expect("core lock")
+                    .core()
                     .engine
                     .clock()
                     .or(fallback)
@@ -3736,12 +3991,14 @@ impl Market {
         });
         match item {
             FeedItem::Event(e) => {
+                let mut socket_lag = None;
                 if self.0.mode == ClockMode::Live
                     && let Some(r) = receive_ts(&e)
                 {
                     let lag = crate::observe::wall_now().saturating_sub(r.nanos());
                     self.0.ingest_lag_ns.store(lag, Ordering::Relaxed);
                     self.0.latency.socket_to_apply.record(lag);
+                    socket_lag = Some(lag);
                 }
                 // A continuing provider without Link messages has demonstrably delivered a
                 // fresh input again. Close only the error gap, preserve it in history, and let
@@ -3773,7 +4030,7 @@ impl Market {
                 .then(|| self.current_closes());
                 let event_started = std::time::Instant::now();
                 let (seq, ups, rebuilding) = {
-                    let mut core = self.0.core.lock().expect("core lock");
+                    let mut core = self.0.core();
                     if recover_error && let Some(cx) = core.context.as_mut() {
                         cx.detection_status(
                             None,
@@ -4008,6 +4265,12 @@ impl Market {
                 };
                 let event_took = event_started.elapsed();
                 self.0.latency.apply.record(event_took.as_nanos() as i64);
+                if let Some(l) = socket_lag {
+                    self.0
+                        .latency
+                        .socket_to_done
+                        .record(l.saturating_add(event_took.as_nanos() as i64));
+                }
                 if event_took >= SLOW_HOLD {
                     tracing::warn!(
                         symbol = e.symbol().unwrap_or(""),
@@ -4037,7 +4300,7 @@ impl Market {
             }
             FeedItem::Advance(t) => {
                 let (seq, ups, rebuilding) = {
-                    let mut core = self.0.core.lock().expect("core lock");
+                    let mut core = self.0.core();
                     // A clock advance decides which barrier folds the prints admitted before it,
                     // so it is part of the order a restore has to reproduce.
                     if let Some(j) = self.0.admissions.get() {
@@ -4107,7 +4370,7 @@ impl Market {
                     // A seek rebuilds stock context from the re-read day, like the candles.
                     let board = self.new_context_board();
                     let rocket = self.new_rocket_board();
-                    let mut core = self.0.core.lock().expect("core lock");
+                    let mut core = self.0.core();
                     let seq = core.seq + 1;
                     // The slots keep their studies across the rebuild; only the values go (they
                     // were computed over the old engine), and the resync snapshots rebuild them.
@@ -4155,7 +4418,7 @@ impl Market {
             // over the finished state). Before, a forward seek rebuilt from 04:00, which at
             // ~6x real time during the session took tens of minutes on a whole-market day.
             FeedItem::FastForward(_) => {
-                self.0.core.lock().expect("core lock").rebuilding = true;
+                self.0.core().rebuilding = true;
                 // Time travel resets the account, forward too (the same contract as a seek).
                 let mut paper = self.0.paper.lock().expect("paper lock");
                 paper.reset();
@@ -4167,7 +4430,7 @@ impl Market {
                 *self.0.clock_set.lock().expect("clock stamp") = Some(std::time::Instant::now());
                 *self.0.clock.lock().expect("clock lock") = Some(c);
                 let (seq, resync) = {
-                    let mut core = self.0.core.lock().expect("core lock");
+                    let mut core = self.0.core();
                     if let Some(cx) = core.context.as_mut() {
                         cx.advance(now);
                     }
@@ -4247,7 +4510,7 @@ impl Market {
                         && !self.0.detection_link_down.load(Ordering::Relaxed),
                     Ordering::Relaxed,
                 );
-                if let Some(cx) = self.0.core.lock().expect("core lock").context.as_mut() {
+                if let Some(cx) = self.0.core().context.as_mut() {
                     cx.detection_status(
                         None,
                         status_at.expect("status time"),
@@ -4277,7 +4540,7 @@ impl Market {
                     }
                     LinkState::Connecting => {}
                 }
-                if let Some(cx) = self.0.core.lock().expect("core lock").context.as_mut() {
+                if let Some(cx) = self.0.core().context.as_mut() {
                     match l.state {
                         LinkState::Up => cx.detection_status(
                             None,
@@ -4485,7 +4748,7 @@ impl Market {
         // Looked up before taking the paper lock: `known` needs the core lock, and the two are
         // never nested. "Known" is the full symbol list, candidates or not.
         let known = {
-            let core = self.0.core.lock().expect("core lock");
+            let core = self.0.core();
             self.known(&core, &order.symbol)
         };
         let now = self.paper_now();
@@ -4543,7 +4806,7 @@ impl Market {
     ) -> Result<SnapshotOut, SnapshotError> {
         let clock_state = self.clock();
         let clock = clock_state.as_ref().map(clock_info);
-        let mut guard = self.0.core.lock().expect("core lock");
+        let mut guard = self.0.core();
         let core = &mut *guard;
         // The quick mode ([`ReplayScope`]): a stock of the day it does not read yet gets an empty
         // chart now and is scoped in; the rebuild's resync then sends the real one.
@@ -4609,9 +4872,7 @@ impl Market {
     pub fn chart_watch(&self, symbol: &str) -> ChartWatch {
         *self
             .0
-            .core
-            .lock()
-            .expect("core lock")
+            .core()
             .chart_watch
             .entry(symbol.to_string())
             .or_default() += 1;
@@ -4624,12 +4885,7 @@ impl Market {
     /// Counts a slot's `studies` in the indicator registry's demand until the lease is dropped
     /// (the slot changes its studies, unsubscribes, or the connection ends, however it ends).
     pub fn indicators_acquire(&self, studies: Studies) -> IndicatorLease {
-        self.0
-            .core
-            .lock()
-            .expect("core lock")
-            .indicators
-            .acquire(&studies);
+        self.0.core().indicators.acquire(&studies);
         IndicatorLease {
             inner: self.0.clone(),
             studies,
@@ -4639,19 +4895,14 @@ impl Market {
     /// A `chart.indicators` frame alone (`chart.indicators.set`, or a slot whose candles shared
     /// another slot's snapshot), with the engine seq it is consistent with.
     pub fn indicators_snapshot(&self, studies: &Studies) -> (u64, String) {
-        let mut guard = self.0.core.lock().expect("core lock");
+        let mut guard = self.0.core();
         let core = &mut *guard;
         (core.seq, core.indicators.snapshot(&core.engine, studies))
     }
 
     /// Counts a slot's levels or zones demand (crate::chart_context) until the lease is dropped.
     pub fn context_acquire(&self, key: ContextKey) -> ContextLease {
-        self.0
-            .core
-            .lock()
-            .expect("core lock")
-            .chart_context
-            .acquire(&key);
+        self.0.core().chart_context.acquire(&key);
         ContextLease {
             inner: self.0.clone(),
             key,
@@ -4661,7 +4912,7 @@ impl Market {
     /// A `chart.levels` frame for `key`, computed afresh, with the engine seq it is current to: a
     /// broadcast `Levels` with a larger seq is newer.
     pub fn levels_snapshot(&self, key: &LevelsKey) -> (u64, String) {
-        let mut guard = self.0.core.lock().expect("core lock");
+        let mut guard = self.0.core();
         let Core {
             engine,
             quotes,
@@ -4675,7 +4926,7 @@ impl Market {
 
     /// A `chart.zones` frame for `key`, computed afresh, with the engine seq it is current to.
     pub fn zones_snapshot(&self, key: &ChartKey) -> (u64, String) {
-        let mut guard = self.0.core.lock().expect("core lock");
+        let mut guard = self.0.core();
         let core = &mut *guard;
         let json = core
             .chart_context
@@ -4688,7 +4939,7 @@ impl Market {
     /// other slots hold: from the 1 Hz broadcast tick. Public so tests can tick.
     pub fn flush_chart_zones(&self) {
         let (seq, frames) = {
-            let mut guard = self.0.core.lock().expect("core lock");
+            let mut guard = self.0.core();
             let Core {
                 engine,
                 quotes,
@@ -4775,7 +5026,7 @@ impl Market {
             return Some(hit);
         }
         let (core_seq, rows) = {
-            let core = self.0.core.lock().expect("core lock");
+            let core = self.0.core();
             (core.seq, core.engine.profile_rows(symbol, session, bin)?)
         };
         let read = crate::profile_frames::ProfileRead {
@@ -4917,7 +5168,7 @@ impl Market {
     pub fn quotes_snapshot(&self) -> (u64, String) {
         let t = self.clock().map(|c| c.now);
         let (seq, rows) = {
-            let core = self.0.core.lock().expect("core lock");
+            let core = self.0.core();
             (core.seq, core.quotes.snapshot(self.0.band))
         };
         (seq, self.quotes_frame("quotes.snapshot", t, &rows, &[]))
@@ -4933,7 +5184,7 @@ impl Market {
     pub fn publish_quotes(&self) -> bool {
         let t = self.clock().map(|c| c.now);
         let (seq, changes) = {
-            let mut core = self.0.core.lock().expect("core lock");
+            let mut core = self.0.core();
             if core.rebuilding {
                 return false;
             }
@@ -4967,7 +5218,7 @@ impl Market {
     /// roll): part of the halt notices' coverage (`crate::alerts::halts`). Asked only at a halt or
     /// resume status, so the core lock is taken a handful of times a day.
     pub fn on_runners_board(&self, symbol: &str) -> bool {
-        let core = self.0.core.lock().expect("core lock");
+        let core = self.0.core();
         core.rocket.alerts().iter().any(|a| &*a.symbol == symbol)
     }
 
@@ -4977,7 +5228,7 @@ impl Market {
         let clock = self.clock();
         let t = clock.as_ref().map(|c| c.now.millis());
         let tau = clock.as_ref().map_or(0, |c| c.now.0);
-        let mut core = self.0.core.lock().expect("core lock");
+        let mut core = self.0.core();
         if !core.rocket.enabled() {
             return (core.seq, crate::rocket::disabled_frame("rocket.snapshot"));
         }
@@ -5080,7 +5331,7 @@ impl Market {
         };
         let now = self.decision_now(&clock);
         let (log, notices, adv_wanted, facts_wanted, n1_wanted, zones_log, mp5_hod, bgood) = {
-            let mut core = self.0.core.lock().expect("core lock");
+            let mut core = self.0.core();
             if core.rebuilding || !core.rocket.enabled() {
                 return false;
             }
@@ -5274,7 +5525,7 @@ impl Market {
             return false;
         };
         let (seq, frame, events) = {
-            let mut core = self.0.core.lock().expect("core lock");
+            let mut core = self.0.core();
             if core.rebuilding || !core.rocket.enabled() {
                 // The rows are being rebuilt from the tape: their appearance is not news.
                 self.0.runner_events.lock().expect("runner events").reset();
@@ -5358,7 +5609,7 @@ impl Market {
         // research v2 b-good reads every notice offered (all sources): its alert context and
         // b-good-1's tags (crate::bgood). A brief core lock, as set_runner_spread's.
         {
-            let mut core = self.0.core.lock().expect("core lock");
+            let mut core = self.0.core();
             if core.rocket.bgood().is_some() {
                 core.rocket.bgood_record(&notices);
             }
@@ -5381,7 +5632,7 @@ impl Market {
             return;
         }
         let (seq, rebuilding) = {
-            let core = self.0.core.lock().expect("core lock");
+            let core = self.0.core();
             (core.seq, core.rebuilding)
         };
         if rebuilding {
@@ -5408,34 +5659,19 @@ impl Market {
     /// the row shows it from the next `rocket.update` (the body changed, so one goes out).
     /// Display only. Takes the core lock briefly, from the stage's task, never from ingest.
     pub fn set_runner_spread(&self, alert_id: &str, bp: i32) {
-        self.0
-            .core
-            .lock()
-            .expect("core lock")
-            .rocket
-            .set_spread(alert_id, bp);
+        self.0.core().rocket.set_spread(alert_id, bp);
     }
 
     /// A Runners row whose notice had no live quote at fire time (`crate::spread::Priced`): the
     /// row shows the "No live quote" chip from the next `rocket.update`.
     pub fn set_runner_no_quote(&self, alert_id: &str) {
-        self.0
-            .core
-            .lock()
-            .expect("core lock")
-            .rocket
-            .set_no_quote(alert_id);
+        self.0.core().rocket.set_no_quote(alert_id);
     }
 
     /// A Runners row b-good-1 tagged high confidence (`crate::alerts`, "Confidence"): the row shows
     /// it from the next `rocket.update`. Takes the core lock briefly, from the alerts task.
     pub fn set_runner_confidence(&self, alert_id: &str) {
-        self.0
-            .core
-            .lock()
-            .expect("core lock")
-            .rocket
-            .set_confidence(alert_id);
+        self.0.core().rocket.set_confidence(alert_id);
     }
 
     /// Tests only: [`Market::spike_facts`] answers `facts` for `symbol` from now on (see
@@ -5453,12 +5689,7 @@ impl Market {
     /// shows (or drops) the "Spiking" chip from the next `rocket.update`. Takes the core lock
     /// briefly, from the alerts task.
     pub fn set_runner_spike(&self, alert_id: &str, spiking: bool) {
-        self.0
-            .core
-            .lock()
-            .expect("core lock")
-            .rocket
-            .set_spike(alert_id, spiking);
+        self.0.core().rocket.set_spike(alert_id, spiking);
     }
 
     /// Registers a `pressure.subscribe` (the quotes guard's twin).
@@ -5540,7 +5771,7 @@ impl Market {
     pub fn favorites_snapshot(&self) -> (u64, String) {
         let clock = self.clock();
         let tau = clock.as_ref().map_or(0, |c| c.now.0);
-        let core = self.0.core.lock().expect("core lock");
+        let core = self.0.core();
         let (list, generation) = {
             let b = self.0.favorites.lock().expect("favorites lock");
             (b.list.clone(), b.generation)
@@ -5568,7 +5799,7 @@ impl Market {
         let clock = self.clock();
         let tau = clock.as_ref().map_or(0, |c| c.now.0);
         let (seq, frame) = {
-            let mut core = self.0.core.lock().expect("core lock");
+            let mut core = self.0.core();
             let mut board = self.0.favorites.lock().expect("favorites lock");
             if let Some(cx) = core.context.as_mut()
                 && cx.favorites() != board.list.as_slice()
@@ -5641,7 +5872,7 @@ impl Market {
     ) -> Option<(Option<UnixNanos>, crate::quote_search::Results)> {
         let t = self.clock().map(|c| c.now);
         let assets = self.assets();
-        let core = self.0.core.lock().expect("core lock");
+        let core = self.0.core();
         if core.rebuilding {
             return None;
         }
@@ -5672,7 +5903,7 @@ impl Market {
     pub fn movers_snapshot(&self) -> (u64, String) {
         let clock = self.clock().map(|c| c.now);
         let t = clock.map(UnixNanos::millis);
-        let core = self.0.core.lock().expect("core lock");
+        let core = self.0.core();
         let board = self.0.movers.lock().expect("movers lock");
         // The sessions as of now, not the last tick's: a snapshot taken before the first tick
         // (or across a session boundary) still names the live session.
@@ -5703,7 +5934,7 @@ impl Market {
     /// that session's generation (as [`Market::movers_snapshot`]).
     pub fn movers_session_snapshot(&self, kind: SessionKind) -> (u64, String) {
         let t = self.clock().map(|c| c.now.millis());
-        let core = self.0.core.lock().expect("core lock");
+        let core = self.0.core();
         let board = self.0.movers.lock().expect("movers lock");
         let sb = &board.by_session[kind as usize];
         let mut v = crate::movers::session_snapshot_frame(t, kind, sb.info.as_ref(), &sb.last);
@@ -5729,7 +5960,7 @@ impl Market {
         let t = clock.map(UnixNanos::millis);
         let mut out: Vec<Outbound> = Vec::new();
         {
-            let core = self.0.core.lock().expect("core lock");
+            let core = self.0.core();
             if core.rebuilding {
                 return false;
             }
@@ -5868,13 +6099,27 @@ impl Market {
         let Some(runtime) = self.0.detection.get() else {
             return;
         };
-        let _delivery = self
-            .0
-            .detection_delivery
-            .lock()
-            .expect("detection delivery");
+        // Without lanes: delivery, then core (the order this was built with). With lanes the
+        // context lane captures holding delivery but never core, so core (which parks that lane
+        // between two ops, delivery free) must come first here, or a hold would wait on a lane
+        // waiting on this.
+        let (_delivery, mut core);
+        if self.0.lanes.get().is_some() {
+            core = self.0.core();
+            _delivery = self
+                .0
+                .detection_delivery
+                .lock()
+                .expect("detection delivery");
+        } else {
+            _delivery = self
+                .0
+                .detection_delivery
+                .lock()
+                .expect("detection delivery");
+            core = self.0.core();
+        }
         let Some((capture, watermark, rebuilding, gains, cue)) = ({
-            let mut core = self.0.core.lock().expect("core lock");
             let watermark = core.seq;
             let rebuilding = core.rebuilding;
             let capture = core.context.as_mut().and_then(|c| c.take_detection(force));
@@ -5902,7 +6147,89 @@ impl Market {
         }) else {
             return;
         };
+        drop(core);
         self.offer_notices(cue);
+        self.deliver_detection(runtime, capture, watermark, rebuilding, gains);
+    }
+
+    /// The context lane's `refresh_detection(false)` after one of its ops (`crate::lanes`): the
+    /// same capture, taken from the board the lane holds, delivered under `detection_delivery`
+    /// as before. Returns the cue notices it decided, for the board lane to offer in order.
+    pub(crate) fn capture_on_lane(
+        &self,
+        cx: &mut ContextBoard,
+        seq: u64,
+        rebuilding: bool,
+    ) -> Option<Vec<crate::rocket::Notice>> {
+        if !self.0.detection_on.load(Ordering::Relaxed) {
+            return None;
+        }
+        let runtime = self.0.detection.get()?;
+        let _delivery = self
+            .0
+            .detection_delivery
+            .lock()
+            .expect("detection delivery");
+        // Not forced: no snapshot, so no day gains to join (they are read only for one).
+        let capture = cx.take_detection(false)?;
+        let cue = cx.take_cue_notices();
+        self.deliver_detection(runtime, capture, seq, rebuilding, serde_json::Map::new());
+        (!cue.is_empty()).then_some(cue)
+    }
+
+    /// The board lane's `offer_notices` for the context lane's cue notices of op `seq`
+    /// (`crate::lanes`): b-good records them on the board the lane holds, then they go where
+    /// [`Market::offer_notices`] sends them.
+    pub(crate) fn offer_notices_from_lane(
+        &self,
+        rocket: &mut crate::rocket::RocketBoard,
+        seq: u64,
+        rebuilding: bool,
+        notices: Vec<crate::rocket::Notice>,
+    ) {
+        if notices.is_empty() {
+            return;
+        }
+        if self.0.mode != ClockMode::Live {
+            if rebuilding {
+                return;
+            }
+            let day = self.clock().and_then(|c| c.day);
+            for n in &notices {
+                let _ = self.0.tx.send(Arc::new(Outbound {
+                    seq,
+                    kind: OutKind::Practice(crate::practice::frame(n, day)),
+                }));
+            }
+            return;
+        }
+        // l-stack-1 reads them exactly as [`Market::offer_notices`] does (same verdict, same
+        // place in the offer order): the board lane applies cue notices in `seq` order, so its
+        // picks land where the single-threaded ingest would put them.
+        let notices = {
+            let switches = crate::alerts::detectors::Switches::parse(None);
+            let desk = crate::alerts::DeskKinds::default();
+            let mut l = self.0.lstack.lock().expect("lstack lock");
+            l.observe_all(notices, |n| desk.wants(n) && !switches.holds(n.kind))
+        };
+        if rocket.bgood().is_some() {
+            rocket.bgood_record(&notices);
+        }
+        if let Some(sink) = self.alert_sink() {
+            for n in notices {
+                sink.offer_runner(n);
+            }
+        }
+    }
+
+    fn deliver_detection(
+        &self,
+        runtime: &crate::detection::Runtime,
+        capture: crate::detection::CoreCapture,
+        watermark: u64,
+        rebuilding: bool,
+        gains: serde_json::Map<String, Value>,
+    ) {
         let ross_on = self.0.context_on.load(Ordering::Relaxed);
         let mut context: serde_json::Map<String, Value> = capture.context.iter().map(|d| {
             let catalyst = match d.pillars.iter().find(|p| p.pillar == stock_context::PillarId::News).map(|p| p.state) {
@@ -5947,7 +6274,7 @@ impl Market {
             return;
         };
         let seq = {
-            let core = self.0.core.lock().expect("core lock");
+            let core = self.0.core();
             if core.rebuilding {
                 return;
             }
@@ -5997,7 +6324,7 @@ impl Market {
     /// The Ross Panel as a `ross.snapshot` frame (`enabled: false` with `STOCK_CONTEXT` off), with
     /// the engine seq it is consistent with.
     pub fn ross_snapshot(&self) -> (u64, String) {
-        let core = self.0.core.lock().expect("core lock");
+        let core = self.0.core();
         let readiness = self.0.readiness.lock().expect("readiness lock").clone();
         // The members' whole day lines (crate::day_line), read here at serialization time.
         let lines = crate::day_line::Source {
@@ -6017,7 +6344,7 @@ impl Market {
 
     /// A symbol's latest stock-context decision as a `context.decision` frame.
     pub fn context_decision(&self, symbol: &str) -> String {
-        let core = self.0.core.lock().expect("core lock");
+        let core = self.0.core();
         let cx = core
             .context
             .as_ref()
@@ -6055,7 +6382,7 @@ impl Market {
     ) -> crate::context::DrainReport {
         let sink = &self.0.observations;
         let (took, total, tel, cue, transitions) = {
-            let mut core = self.0.core.lock().expect("core lock");
+            let mut core = self.0.core();
             let Some(cx) = core.context.as_mut() else {
                 return Default::default();
             };
@@ -6217,7 +6544,7 @@ impl Market {
             return;
         }
         let (seq, frame, snap) = {
-            let mut core = self.0.core.lock().expect("core lock");
+            let mut core = self.0.core();
             if core.rebuilding {
                 return;
             }
@@ -6268,7 +6595,7 @@ impl Market {
     pub fn pressure_snapshot(&self) -> (u64, String) {
         let t = self.clock().map(|c| c.now);
         let (seq, cards) = {
-            let core = self.0.core.lock().expect("core lock");
+            let core = self.0.core();
             (core.seq, core.pressure_cards.clone())
         };
         (seq, pressure_frame("pressure.snapshot", t, &cards))
@@ -6284,7 +6611,7 @@ impl Market {
         };
         let band = self.0.band;
         let (seq, cards, appeared) = {
-            let mut core = self.0.core.lock().expect("core lock");
+            let mut core = self.0.core();
             if core.rebuilding {
                 return false;
             }
@@ -6424,7 +6751,7 @@ impl Market {
         let clock = self.clock();
         let info = self.info();
         let info = info.as_deref();
-        let seq = self.0.core.lock().expect("core lock").seq;
+        let seq = self.0.core().seq;
         json!({
             "mode": self.0.mode.as_str(),
             "status": *self.0.status.lock().expect("status lock"),
@@ -6461,7 +6788,7 @@ impl Market {
     /// from one pass under the core lock.
     fn symbol_parts(&self) -> (bool, Vec<String>, usize) {
         let outside = self.candidates_out_of_scope();
-        let core = self.0.core.lock().expect("core lock");
+        let core = self.0.core();
         let all = self.all_symbols(&core);
         let total = all.len();
         let candidates = all
@@ -7148,6 +7475,10 @@ async fn ingest(mut items: mpsc::Receiver<FeedItem>, market: Market, sim: Option
 #[path = "market_latency_tests.rs"]
 mod latency_tests;
 
+#[cfg(test)]
+#[path = "lanes_tests.rs"]
+mod lanes_tests;
+
 // Not test-only: `tests/ingest_bench.rs` runs it under the production allocator (mimalloc), which
 // a lib unit test cannot set. Manual; does nothing unless its BENCH_* variables are set.
 #[doc(hidden)]
@@ -7521,7 +7852,7 @@ mod tests {
             let (sink, _inputs, mut notices) = crate::alerts::AlertSink::for_test();
             market.attach_alerts(sink.clone());
             {
-                let mut core = market.0.core.lock().expect("core lock");
+                let mut core = market.0.core();
                 for s in ["A", "B", "C"] {
                     core.rocket.inject_notice(notice(s));
                 }
@@ -7594,7 +7925,7 @@ mod tests {
                     assert_eq!(f["practice"], true);
                 }
                 // Mid-seek: the re-read's decisions are the past, so nothing is offered.
-                market.0.core.lock().expect("core lock").rebuilding = true;
+                market.0.core().rebuilding = true;
                 market.offer_notices(vec![notice("LATE")]);
                 assert!(rx.try_recv().is_err(), "a rebuild sends no practice frame");
                 assert!(offered.try_recv().is_err());
@@ -7610,16 +7941,7 @@ mod tests {
         let market = Market::idle(ClockMode::Replay, "test", None);
         market.set_rocket_watch(true, crate::rocket::Policy::default());
         market.enable_burst(crate::rocket::burst::BurstPolicy::default(), None);
-        assert!(
-            market
-                .0
-                .core
-                .lock()
-                .expect("core lock")
-                .rocket
-                .burst()
-                .is_some()
-        );
+        assert!(market.0.core().rocket.burst().is_some());
         let clock = ClockState {
             mode: ClockMode::Replay,
             now: UnixNanos(1_792_670_400_000_000_000),
@@ -7633,14 +7955,7 @@ mod tests {
         };
         market.apply(FeedItem::Reset(clock));
         assert!(
-            market
-                .0
-                .core
-                .lock()
-                .expect("core lock")
-                .rocket
-                .burst()
-                .is_some(),
+            market.0.core().rocket.burst().is_some(),
             "a seek's new board keeps the burst detector"
         );
     }
@@ -7671,7 +7986,7 @@ mod tests {
             let market = Market::idle(mode, "test", None);
             market.set_rocket_watch(true, crate::rocket::Policy::default());
             market.enable_burst(policy, None);
-            let core = market.0.core.lock().expect("core lock");
+            let core = market.0.core();
             assert_eq!(core.rocket.burst().is_some(), on, "{mode:?}");
         }
     }
@@ -7696,7 +8011,7 @@ mod tests {
         let market = Market::idle(ClockMode::Replay, "test", None);
         market.set_stock_context(true);
         assert!(
-            market.0.core.lock().expect("core lock").context.is_some(),
+            market.0.core().context.is_some(),
             "the default band is the pillar policy's band, so a board exists"
         );
         let mut reads = 0u32;
@@ -7876,7 +8191,7 @@ mod tests {
             .expect("valid")
             .nanos();
         {
-            let mut core = market.0.core.lock().expect("core lock");
+            let mut core = market.0.core();
             let cx = core.context.as_mut().expect("a board");
             let closes = market_archive::PrevCloses::default();
             let counted = crate::quotes::Counted {

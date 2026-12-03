@@ -136,14 +136,7 @@ async fn measure(mode: ClockMode) -> Vec<(f64, f64)> {
                     break wall();
                 }
             } else {
-                let flagged = market
-                    .0
-                    .core
-                    .lock()
-                    .expect("core lock")
-                    .rocket
-                    .symbol_context(sym, None)
-                    .is_some();
+                let flagged = market.0.core().rocket.symbol_context(sym, None).is_some();
                 if flagged {
                     break wall();
                 }
@@ -242,7 +235,7 @@ async fn a_seek_into_a_paused_replay_still_decides_the_board() {
     };
     market.apply(FeedItem::Clock(clock(ClockMode::Replay, at(10, 0, 0, 500))));
     market.spawn_quotes_task();
-    let decision = |m: &Market| m.0.core.lock().expect("core lock").rocket.decision_ns();
+    let decision = |m: &Market| m.0.core().rocket.decision_ns();
     assert!(
         eventually(Duration::from_secs(2), || decision(&market) > 0).await,
         "the board decides before the seek"
