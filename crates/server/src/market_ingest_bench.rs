@@ -184,6 +184,9 @@ pub async fn run() {
     if digest_dir.is_some() {
         cfg.evidence_check = Duration::ZERO;
     }
+    if env("BENCH_UNTIMED_BUDGET").is_some_and(|v| v != "0") {
+        crate::context::BENCH_UNTIMED_BUDGET.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     cfg.provider.archive.root = hist.into();
     let archive = Archive::new(cfg.provider.archive.clone());
     let market = Market::build(
@@ -212,6 +215,18 @@ pub async fn run() {
     market.configure_features(&cfg, ClockMode::Live, &archive, None);
     market.bench_freeze_clock();
     let mut digest = digest_dir.map(|d| digest::Digest::start(&market, d, &events));
+    // With a digest: one Runners pass at the window's start, then a pause, so the day tables
+    // its detectors load on their own threads (rw-mp5-1's time-of-day table, the HOD facts,
+    // N1's facts...) are in before the first event rather than landing wherever the playback
+    // has got to by then, which depends on how fast it plays.
+    if digest.is_some()
+        && let Some(first) = events.first()
+    {
+        let t = first.0.div_euclid(SEC) * SEC;
+        market.apply(FeedItem::Clock(clock_at(t, 0)));
+        market.decide_rocket();
+        tokio::time::sleep(Duration::from_secs(15)).await;
+    }
     if lanes {
         market.enable_ingest_lanes();
     }
