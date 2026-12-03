@@ -109,6 +109,10 @@ use serde_json::{Map, Value, json};
 
 use crate::quotes::{QuoteBoard, ScanRow, SessionScanRow};
 
+/// `welcome.features` entry: this server ranks Top Gainers per trading session and takes
+/// `movers.session` (module docs, "Top Gainers by trading session"). Clients send that frame only
+/// to a server that lists it, so a newer phone against an older server never gets an error back.
+pub const SESSION_FEATURE: &str = "movers.session.v1";
 /// The price band every list keeps ($0.10–$25, the Ross Panel's band).
 pub const BAND: PriceBand = PriceBand::DEFAULT;
 /// Fewer prints than this is not a market yet: one stray print must not top a list.

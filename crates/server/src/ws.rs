@@ -254,7 +254,7 @@
 //! - Top Gainers by trading session (owner, 2026-12-02; crates/server/src/movers.rs, "Top Gainers
 //!   by trading session"): the snapshot and updates carry `sessions {date, live, list}`, and
 //!   client `movers.session {session}` (`overnight`/`pre`/`regular`/`after`, or null), after
-//!   `movers.subscribe`, follows one session: `movers.session.snapshot {t, session, date, state,
+//!   `movers.subscribe` and only to a server whose welcome lists `"movers.session.v1"`, follows one session: `movers.session.snapshot {t, session, date, state,
 //!   range, gainers, rows}` at once, then `movers.session.update` (the day update's shape) when
 //!   it changed. Only that session's frames reach the connection; `movers.unsubscribe` ends both.
 //!
@@ -1583,6 +1583,7 @@ async fn session(mut socket: WebSocket, state: AppState) {
             crate::prewatch::FEATURE,
             crate::practice::FEATURE,
             crate::detection::DELTA_FEATURE,
+            crate::movers::SESSION_FEATURE,
         ],
     };
     // Subscribed before the paper snapshot below, so no change can fall between the two (at

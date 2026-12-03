@@ -170,6 +170,18 @@ async fn movers_subscribe_gets_the_lists_with_lines_then_updates() {
 #[tokio::test]
 async fn movers_session_follows_one_session() {
     let s = stack().await;
+    // The welcome advertises it: clients send `movers.session` only to a server that lists it.
+    let (mut probe, _) = tokio_tungstenite::connect_async(&s.url).await.unwrap();
+    send(&mut probe, json!({"type": "hello", "client": "test"})).await;
+    let welcome = next(&mut probe, |m| m["type"] == "welcome").await;
+    assert!(
+        welcome["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("movers.session.v1")),
+        "{welcome}"
+    );
+    drop(probe);
     let mut ws = connect(&s.url).await;
     let mut day_only = connect(&s.url).await;
     send(&mut day_only, json!({"type": "movers.subscribe"})).await;
