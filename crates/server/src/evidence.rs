@@ -1160,7 +1160,7 @@ impl Market {
         // Every symbol with a decision today, then the loader decides which of them need
         // reading: off the core lock, so a disk read never happens under it.
         let all = {
-            let core = self.0.core.lock().expect("core lock");
+            let core = self.0.core();
             match core.context.as_ref() {
                 Some(cx) => cx.decided_symbols(usize::MAX, &std::collections::BTreeSet::new()),
                 None => return,
@@ -1209,7 +1209,7 @@ impl Market {
         let at = crate::observe::wall_now();
         let warmups = self.warmup_stats();
         let mut r = {
-            let core = self.0.core.lock().expect("core lock");
+            let core = self.0.core();
             match core.context.as_ref() {
                 Some(cx) => cx.readiness(at),
                 None => return,
@@ -1248,7 +1248,7 @@ impl Market {
         // the symbols behind it (and the queue's dedup is never consulted under the core lock).
         let asked = ev.warmups.asked_for(day);
         let missing = {
-            let core = self.0.core.lock().expect("core lock");
+            let core = self.0.core();
             match core.context.as_ref() {
                 Some(cx) => cx.missing_evidence(WARMUP_SCAN_MAX, &asked),
                 None => return,
@@ -1327,7 +1327,7 @@ impl Market {
             return;
         };
         let cursor = {
-            let core = self.0.core.lock().expect("core lock");
+            let core = self.0.core();
             match core.context.as_ref() {
                 Some(cx) => cx.evidence_cursor(),
                 None => return,
@@ -1336,7 +1336,7 @@ impl Market {
         let Some(batch) = ev.log.lock().expect("evidence log lock").since(cursor) else {
             return;
         };
-        let mut core = self.0.core.lock().expect("core lock");
+        let mut core = self.0.core();
         // The News pending cards (crate::pending) read the same stories as they land: each id
         // once, so a new log generation re-delivering the day costs a set lookup per item.
         if core.pending.enabled() && !batch.news.is_empty() {

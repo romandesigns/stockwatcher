@@ -26,6 +26,7 @@ pub mod history;
 pub mod hod;
 pub mod indicators;
 pub mod insights;
+pub mod lanes;
 pub mod latency;
 pub mod market;
 pub mod movers;

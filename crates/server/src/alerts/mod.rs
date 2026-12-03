@@ -204,6 +204,32 @@ impl AlertSink {
         });
         (sink, rx, rrx)
     }
+
+    /// The ingest bench's digest (`market_ingest_bench`): a sink with room for a whole recorded
+    /// window, its b-good tags included, whose ends the bench drains itself.
+    #[doc(hidden)]
+    pub(crate) fn for_bench(
+        capacity: usize,
+    ) -> (
+        Arc<AlertSink>,
+        mpsc::Receiver<Input>,
+        mpsc::Receiver<crate::rocket::Notice>,
+        mpsc::Receiver<crate::bgood::TagRequest>,
+    ) {
+        let (tx, rx) = mpsc::channel(capacity);
+        let (rtx, rrx) = mpsc::channel(capacity);
+        let (ttx, trx) = mpsc::channel(capacity);
+        let sink = Arc::new(AlertSink {
+            tx,
+            dropped: AtomicU64::new(0),
+            runners: rtx,
+            runners_dropped: AtomicU64::new(0),
+            pressure_watch: Mutex::new(Arc::from(Vec::new())),
+            tags: Some(ttx),
+            tags_dropped: AtomicU64::new(0),
+        });
+        (sink, rx, rrx, trx)
+    }
 }
 
 enum Command {

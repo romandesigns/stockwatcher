@@ -133,6 +133,17 @@ pub struct Budget {
     pub apply: Hist,
     pub advance: Hist,
     pub decide: Hist,
+    /// The reader's receive stamp → the ingest done with the event (its charts, quotes and alert
+    /// inputs are out): `socket_to_apply` plus `apply`, per event. Single-threaded this is when
+    /// every board has the event too.
+    pub socket_to_done: Hist,
+    /// With `INGEST_LANES` (`crate::lanes`): the reader's receive stamp (or, without one, the
+    /// ingest starting the event) → the board lane done with the print: when the Runners board,
+    /// the Halt watcher, the shelves, rw-mp5-1 and HOD have it.
+    pub board_lane: Hist,
+    /// With `INGEST_LANES`: the same, to the context lane done with it, its detection capture
+    /// included (the Ross and Detection Panels have it).
+    pub context_lane: Hist,
 }
 
 impl Budget {
@@ -146,6 +157,18 @@ impl Budget {
         );
         if s.n == 0 && a.n == 0 {
             return;
+        }
+        let done = self.socket_to_done.take();
+        let (bl, cl) = (self.board_lane.take(), self.context_lane.take());
+        if bl.n > 0 || cl.n > 0 {
+            tracing::info!(
+                socket_to_done = %done,
+                board_lane = %bl,
+                context_lane = %cl,
+                board_lane_p99_ms = bl.p99_ms,
+                context_lane_p99_ms = cl.p99_ms,
+                "ingest lanes latency (last minute, ms)"
+            );
         }
         tracing::info!(
             socket_to_apply = %s,
