@@ -185,10 +185,14 @@ b-good tag, and the final snapshot of every board and watched chart. Compared wi
 | 11-25 close 15:30-16:01 (history) | 5,966,195 | 5,112,253 | 2,781,300 | 29 | **identical** |
 | 11-25 open 09:25-09:45 (history) | 2,272,139 | 4,748,396 | 1,161,083 | 71 | **identical** |
 | 12-01 close 15:30-16:01 | 20,349,216 | 18,675,174 | 7,271,156 | 68 | identical except 6 of 1,859 detection frames: `monitored.symbols_today` ±1-2 (§6.2) |
-| 12-01 open 09:25-09:45 | 7,017,878 | — | — | — | identical except HOD `rvol5` early in the window (§6.2) |
+| 12-01 open 09:25-09:45 | 7,017,878 | 17,032,097 | 2,718,452 | 268 | identical except HOD `rvol5` early in the window (§6.2) |
 | synthetic session (`lanes_tests`, every `cargo test`) | ~6,500 | all | all | all | **identical** |
 
-UNTIMED_PLACEHOLDER
+| 12-01 close, re-run off the wall clock (§6.2) | 20,349,216 | 18,675,174 | 7,271,156 | 68 | **identical** |
+| 12-01 open, re-run off the wall clock (§6.2) | 7,017,878 | 17,032,097 | 2,718,452 | 268 | **identical** |
+
+Control: two single-threaded runs of the 11-25 close differ in exactly the ignored keys and
+nothing else, so the ignore list is what varies between any two runs, lanes or not.
 
 ### 6.2 The two 12-01 differences are the bench's wall clock, not the lanes
 
@@ -206,7 +210,20 @@ a single-threaded and a laned run of the same window (the laned one plays 2-3x f
 
 The bench now takes both off the clock for digest runs (`BENCH_UNTIMED_BUDGET=1` drops the
 budget's time arm, keeping its symbol cap; a digest run makes one Runners pass and waits 15 s
-before the first event), and the 12-01 pairs were re-run that way: see the table's last rows.
+before the first event), and the 12-01 pairs were re-run that way: the last rows of the table
+above.
+
+How to run one comparison (any recorded day):
+
+```text
+BENCH_ARCHIVE=<fresh archive copy: metadata + the previous day only> BENCH_FEED=<feed root>
+BENCH_DAY=2026-12-01 BENCH_FROM=15:30 BENCH_TO=16:01 BENCH_DIGEST=<dir> BENCH_UNTIMED_BUDGET=1
+BENCH_LANES=0|1  cargo test -p stockwatcher-server --release --features bench-mimalloc --lib   ingest_bench::ingest_bench -- --ignored --nocapture --test-threads=1
+python tools/latency/compare-digests.py <dir A> <dir B>   --ignore boot,observed_at,runEpoch,emitted_at,interrupted_symbols.from,journal_written
+```
+
+Each run needs its own fresh archive copy: the market writes into it (notice memory, detection
+journal, ledgers) and reads some of that back at start.
 
 ### 6.3 Throughput (as fast as it goes)
 
