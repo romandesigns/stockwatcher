@@ -131,6 +131,16 @@ describe("ReplayBar", () => {
     expect(html).toContain('tabindex="0"');
   });
 
+  test("the day chip says when only the chart's stock is replayed (replay.scope.v1)", () => {
+    const days = [{ value: "2026-10-23", label: "Fri Oct 23", longLabel: "Friday, October 23", fixture: false, symbols: 7000 }];
+    const quick = render({ clock: { ...clock, scope: "chart" }, days, day: "2026-10-23", onDayChange: () => {}, onScopeChange: () => {} });
+    expect(quick).toContain(">1 stock<");
+    expect(quick).toContain("this stock only, change");
+    const whole = render({ clock: { ...clock, scope: "market" }, days, day: "2026-10-23", onDayChange: () => {}, onScopeChange: () => {} });
+    expect(whole).not.toContain(">1 stock<");
+    expect(whole).not.toContain("this stock only");
+  });
+
   test("live or before the clock: nothing to control", () => {
     const live = render({ clock: { ...clock, mode: "live" } });
     expect(live).toContain('aria-disabled="true"');

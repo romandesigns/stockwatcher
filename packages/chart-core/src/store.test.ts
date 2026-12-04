@@ -160,6 +160,17 @@ describe("ChartStore", () => {
     expect(store.getClock()).toEqual({ mode: "replay", now: 1, speed: 2, playing: false });
   });
 
+  test("a clock without the replay's mode (a snapshot's) keeps the last one named", () => {
+    const store = new ChartStore();
+    store.applyClock({ mode: "replay", now: 1, speed: 2, playing: false, scope: "chart" });
+    store.applyClock({ mode: "replay", now: 2, speed: 2, playing: true });
+    expect(store.getClock()).toEqual({ mode: "replay", now: 2, speed: 2, playing: true, scope: "chart" });
+    store.applySnapshot(fixtureSnapshot());
+    expect(store.getClock()?.scope).toBe("chart");
+    store.applyClock({ mode: "replay", now: 3, speed: 2, playing: true, scope: "market" });
+    expect(store.getClock()?.scope).toBe("market");
+  });
+
   test("listeners fire on change and can unsubscribe", () => {
     const store = new ChartStore();
     let calls = 0;

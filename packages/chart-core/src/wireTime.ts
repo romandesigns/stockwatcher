@@ -99,6 +99,7 @@ export function preferNsTimes(m: ChartMessage): ChartMessage {
       break;
     case "replay.clock":
       m.clock.now = wireMs(m.clock.now, m.clock.nowNs);
+      if (m.scope === "chart" || m.scope === "market") m.clock.scope = m.scope;
       break;
     case "tape.trade":
       m.t = wireMs(m.t, m.tsNs);

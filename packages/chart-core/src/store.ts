@@ -526,7 +526,7 @@ export class ChartStore {
   applySnapshot(snap: ChartSnapshot): void {
     const key = seriesKey(snap.symbol, snap.timeframe);
     this.series.set(key, applySnapshot(this.series.get(key), snap, this.opts));
-    if (snap.clock) this.clock = snap.clock;
+    if (snap.clock) this.clock = keepScope(snap.clock, this.clock);
     this.emit();
   }
 
@@ -552,7 +552,7 @@ export class ChartStore {
   }
 
   applyClock(clock: Clock): void {
-    this.clock = clock;
+    this.clock = keepScope(clock, this.clock);
     this.emit();
   }
 
@@ -609,4 +609,9 @@ export class ChartStore {
   private notify(): void {
     for (const fn of this.listeners) fn();
   }
+}
+
+/** A clock without the replay's mode (a snapshot's) keeps the mode the last `replay.clock` named. */
+function keepScope(next: Clock, prev: Clock | null): Clock {
+  return next.scope || !prev?.scope ? next : { ...next, scope: prev.scope };
 }

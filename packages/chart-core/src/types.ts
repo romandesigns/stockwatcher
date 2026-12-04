@@ -149,7 +149,16 @@ export interface Clock {
   /** Replay speed multiplier; 0 means "max" (client convention, see ReplayControl). */
   speed: number;
   playing: boolean;
+  /**
+   * A replay's mode (`replay.scope.v1`, crates/server/src/market.rs `ReplayScope`): `chart`
+   * replays only the stocks on the charts (a day switch or a new stock starts in moments),
+   * `market` the whole market (every panel, a minute or more per day switch). Absent from live
+   * clocks and older servers. Carried by `replay.clock` only; a snapshot's clock keeps the last.
+   */
+  scope?: ReplayScope;
 }
+
+export type ReplayScope = "chart" | "market";
 
 /** A trading halt (docs/architecture/halts-luld-fills.md). end null = still halted. */
 export interface Halt {
@@ -291,6 +300,8 @@ export interface TapeTrade {
 export interface ClockMessage {
   type: "replay.clock";
   clock: Clock;
+  /** The replay's mode (newer servers), copied into `clock.scope` on parse (wireTime.ts). */
+  scope?: ReplayScope;
 }
 
 /** A halt started, or (same start, end set) resumed. Sent to every subscriber of the symbol. */
@@ -488,9 +499,11 @@ export const MAX_CHARTS_PER_CONNECTION = 4;
  *   REPLAY_START time of day: the paper account resets and every
  *   subscription gets a fresh snapshot. `error unknown_day` /
  *   `day_unavailable` mean nothing changed.
+ * - `scope`: "chart" (only the charts' stocks, quick) or "market" (every stock), `replay.scope.v1`.
+ *   Same day, same time; the paper account stays.
  */
 export interface ReplayControl {
   type: "replay.control";
-  action: "play" | "pause" | "step" | "stepInterval" | "seek" | "speed" | "day";
+  action: "play" | "pause" | "step" | "stepInterval" | "seek" | "speed" | "day" | "scope";
   value?: number | string;
 }

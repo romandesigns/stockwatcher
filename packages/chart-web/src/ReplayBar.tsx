@@ -31,13 +31,14 @@ import {
   type ReplayAlert,
   type ReplayBarLayout,
   type ReplayDayOption,
+  type ReplayScope,
   type SessionBand,
 } from "@stockwatcher/chart-core";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "./Icon.tsx";
 import { ReplayScrubber } from "./ReplayScrubber.tsx";
 import { Button } from "./ui/button.tsx";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "./ui/dropdown-menu.tsx";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
 import { ToggleGroup, ToggleGroupItem } from "./ui/toggle-group.tsx";
 import { cn, TOUCH_HIT } from "./ui/utils.ts";
@@ -79,6 +80,12 @@ export interface ReplayBarProps {
    * 2026-10-23). The date reads "Loading Oct 22…" until `day` becomes it.
    */
   pendingDay?: string | null;
+  /**
+   * Replay only the charts' stocks (`chart`, quick: a day or a stock starts in moments) or the
+   * whole market (`market`, every panel, a minute or more per day). Chosen in the day menu; with
+   * no handler (an older server) the menu has no such choice.
+   */
+  onScopeChange?: (scope: ReplayScope) => void;
   /** Force an artboard (tests, catalogs); otherwise the bar's own width picks it (replayBarLayout). */
   layout?: ReplayBarLayout;
   /**
@@ -158,11 +165,19 @@ function useExpanded(controlled: boolean | undefined, onChange: ((v: boolean) =>
   return [value, set] as const;
 }
 
-function DayButton({ day, days, onDayChange, onOpenChange, pendingDay, clock, className }: { day: string | null | undefined; days?: readonly ReplayDayOption[]; onDayChange?: (day: string) => void; onOpenChange?: (open: boolean) => void; pendingDay?: string | null; clock: Clock | null; className: string }) {
+/** The day menu's mode rows (ReplayBarProps.onScopeChange). */
+const SCOPE_OPTIONS: readonly { value: ReplayScope; label: string; hint: string }[] = [
+  { value: "chart", label: "This stock", hint: "starts at once" },
+  { value: "market", label: "Whole market", hint: "every panel" },
+];
+
+function DayButton({ day, days, onDayChange, onOpenChange, onScopeChange, pendingDay, clock, className }: { day: string | null | undefined; days?: readonly ReplayDayOption[]; onDayChange?: (day: string) => void; onOpenChange?: (open: boolean) => void; onScopeChange?: (scope: ReplayScope) => void; pendingDay?: string | null; clock: Clock | null; className: string }) {
   const chip = cn("inline-flex shrink-0 items-center gap-2 rounded-[10px] bg-secondary px-3 text-[13px] text-foreground", className);
   const current = days?.find((d) => d.value === day);
   const loading = pendingDay && pendingDay !== day ? pendingDay : null;
   const live = clock?.mode === "live";
+  const scope = clock?.scope;
+  const quick = scope === "chart";
   if (!clock || live || !day || !days?.length || !onDayChange) {
     // Nothing to pick (live, an older server): the date as a quiet chip.
     const text = day ? (current?.label ?? formatDayKey(day)) : clock ? formatEtDate(clock.now) : "—";
@@ -176,11 +191,12 @@ function DayButton({ day, days, onDayChange, onOpenChange, pendingDay, clock, cl
   return (
     <DropdownMenu onOpenChange={(open) => onOpenChange?.(open)}>
       <DropdownMenuTrigger
-        aria-label={loading ? `Replay day ${current?.longLabel ?? formatDayKey(day)}, loading ${formatDayKey(loading)}` : `Replay day ${current?.longLabel ?? formatDayKey(day)}, change`}
+        aria-label={`${loading ? `Replay day ${current?.longLabel ?? formatDayKey(day)}, loading ${formatDayKey(loading)}` : `Replay day ${current?.longLabel ?? formatDayKey(day)}`}${quick ? ", this stock only" : ""}, change`}
         className={cn(chip, "relative cursor-pointer outline-none transition-colors duration-150 hover:bg-bg-raised focus-visible:ring-2 focus-visible:ring-ring data-popup-open:bg-bg-raised", TOUCH_HIT)}
       >
         <Icon name="calendar" />
         {loading ? <span className="motion-safe:animate-pulse">Loading {formatDayKey(loading)}…</span> : <span className="tabular-nums">{current?.label ?? formatDayKey(day)}</span>}
+        {quick && <span className="text-[11px] text-muted-foreground">1 stock</span>}
         <span className="flex-1" />
         <Icon name="chevronDown" width={12} height={12} className="text-muted-foreground" />
       </DropdownMenuTrigger>
@@ -195,6 +211,20 @@ function DayButton({ day, days, onDayChange, onOpenChange, pendingDay, clock, cl
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
+        {onScopeChange && scope && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuRadioGroup value={scope} onValueChange={(v) => (v === "chart" || v === "market") && v !== scope && onScopeChange(v)}>
+              <DropdownMenuLabel>Replay</DropdownMenuLabel>
+              {SCOPE_OPTIONS.map((o) => (
+                <DropdownMenuRadioItem key={o.value} value={o.value} closeOnClick aria-label={`${o.label}, ${o.hint}`}>
+                  <span className="flex-1">{o.label}</span>
+                  <span className="text-[10px] text-text-faint">{o.hint}</span>
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -296,7 +326,7 @@ export function ReplayBar(props: ReplayBarProps) {
     </Button>
   );
   const control = compact ? "h-11 rounded-xl" : "h-9";
-  const dayButton = (extra?: string) => <DayButton day={props.day} days={props.days} onDayChange={props.onDayChange} onOpenChange={props.onDayMenuOpenChange} pendingDay={pendingDay} clock={clock} className={cn(control, extra)} />;
+  const dayButton = (extra?: string) => <DayButton day={props.day} days={props.days} onDayChange={props.onDayChange} onOpenChange={props.onDayMenuOpenChange} onScopeChange={props.onScopeChange} pendingDay={pendingDay} clock={clock} className={cn(control, extra)} />;
   const tickerButton = (extra?: string) => (
     <Button variant="secondary" className={cn(control, "gap-2 rounded-[10px] px-3 text-[13px] font-normal", compact && "rounded-xl", extra)} aria-label={`${symbol || "No ticker"}${price ? `, ${price}` : ""}: search tickers`} onClick={onTickerClick}>
       <Icon name="search" />

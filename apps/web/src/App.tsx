@@ -12,6 +12,7 @@ import {
   sessionBands,
   tradingDayOf,
   type ChartOptions,
+  type ReplayScope,
 } from "@stockwatcher/chart-core";
 import { PROFILE_BINS } from "@stockwatcher/app-state";
 import { detectionOverlays } from "@stockwatcher/shared";
@@ -300,6 +301,8 @@ function PracticeApp({ choice, feed }: { choice: SourceChoice; feed: ChartFeed }
       feed.control({ action: "day", value: day });
     },
     onDayMenuOpenChange: (open: boolean) => open && replayDays.refresh(),
+    // Only the charts' stocks (quick) or the whole market; same day and time, the account stays.
+    onScopeChange: (scope: ReplayScope) => feed.control({ action: "scope", value: scope }),
   };
   const shownDay = replayDay ?? clockDay;
   const dayLabel = shownDay ? (dayOptions.find((d) => d.value === shownDay)?.label ?? formatDayKey(shownDay)) : null;
