@@ -22,6 +22,8 @@ hex = "0.4.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.10.9"
+# Only to say loudly that a damaged recorded file was set aside (crate::live, quarantine).
+tracing = "0.1.44"
 zstd = "0.14.3"
 
 [dev-dependencies]

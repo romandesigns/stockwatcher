@@ -2487,6 +2487,7 @@ dependencies = [
  "sha2",
  "stock-context",
  "tempfile",
+ "tracing",
  "zstd",
 ]
 

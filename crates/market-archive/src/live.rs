@@ -64,6 +64,38 @@
 //!   a `torn_tail` record to the day's coverage file (`crate::coverage`): the cut frame held
 //!   events that are now missing from the recording.
 //!
+//! # Only a genuine torn tail is ever cut
+//!
+//! [`repair_tail`] truncates only when nothing after the last whole frame walks as a frame: the
+//! partial frame a killed write leaves at the very end. A span that does not walk **followed by
+//! whole frames** is damage, not a torn tail: it returns [`ArchiveError::Damaged`] and changes no
+//! byte. The checkpoint length it is given is only a hint where to start; a hint that does not
+//! land on a frame makes it walk the file from the header instead of cutting there.
+//!
+//! This is the 2026-10-26 incident. A second server (a `--help` typed into the live container)
+//! appended whole frames to the same files for about two minutes. Each writer counts its file's
+//! length itself, so the first one's checkpoints no longer fell on frame boundaries; the restart
+//! "repaired" seven files at those offsets, splitting a frame mid-file, and the seal's
+//! `repair_tail(path, 0)` then cut everything from the split on (10 MB, 77% of AZTR), failed to
+//! decode what was left and aborted the whole day, on every retry.
+//!
+//! # Damaged files are quarantined
+//!
+//! A file sealing cannot repair, open or decode is renamed aside in place, unchanged, to
+//! `<SYMBOL>.swa.corrupt-<unix seconds>`: no longer `.swa`, so readers, the sealer and the
+//! manifest skip it, while the durable copy (which copies every file of an original) still keeps
+//! its bytes. It is logged as an error and recorded as a `quarantined` coverage record, and the
+//! rest of the day seals. The writer does the same with a file it cannot reopen and starts the
+//! symbol afresh, instead of stopping the whole recording.
+//!
+//! # One writer per day
+//!
+//! [`LiveWriter::open`] takes an exclusive advisory lock on `live/.writer.lock` (`flock` on Linux,
+//! `LockFileEx` on Windows, through `std::fs::File::try_lock`) and holds it until the writer is
+//! dropped; the OS releases it when the process dies. A second writer, in this process or
+//! another, gets [`ArchiveError::Locked`] and never appends. Sealing takes the same lock, so it
+//! never rewrites files another process is still writing.
+//!
 //! Symbol-less events (market-wide statuses) are not recorded: nothing downstream uses them.
 
 use crate::archive::{read_manifest_file, write_atomic, write_manifest_file};
@@ -319,6 +351,8 @@ impl Archive {
     /// [`Archive::seal_live`] of the recording in `dir` (`live/`, or a preserved original moved
     /// before it was sealed).
     pub(crate) fn seal_dir(&self, day: NaiveDate, dir: &Path) -> Result<DayManifest, ArchiveError> {
+        // Nobody may append while the files are rewritten (module docs, "One writer per day").
+        let _lock = lock_dir(dir)?;
         let manifest_path = dir.join(crate::format::MANIFEST);
         let mut m = read_manifest_file(&manifest_path)?.unwrap_or_else(|| new_live_manifest(day));
         let rd = std::fs::read_dir(dir).map_err(|e| ArchiveError::io(dir, e))?;
@@ -334,28 +368,21 @@ impl Archive {
         files.sort();
         m.symbols.clear();
         for path in files {
-            let before = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            let kept = repair_tail(&path, 0)?;
-            let reader = SymbolReader::open(&path)?;
-            let header = reader.header().clone();
-            let symbol = header.symbol.clone();
-            if kept < before {
-                self.note_torn_tail(day, &symbol, kept, before - kept);
-            }
-            let mut entry = SymbolEntry {
-                symbol: symbol.clone(),
-                file: path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                ..SymbolEntry::default()
+            let stem = path
+                .file_stem()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let (symbol, header, events, entry) = match self.seal_read(day, &path) {
+                Ok(x) => x,
+                // The file's data is bad: set it aside untouched and seal the rest (module docs).
+                // An I/O error is not a verdict on the data: it aborts, and the seal is retried.
+                Err(e @ (ArchiveError::Damaged { .. } | ArchiveError::Format { .. })) => {
+                    self.quarantine(day, &path, &stem, &e.to_string())?;
+                    continue;
+                }
+                Err(e) => return Err(e),
             };
-            let mut events = Vec::new();
-            for r in reader {
-                let e = r?.event;
-                count_event(&mut entry, &e);
-                events.push(e);
-            }
+            let mut entry = entry;
             compact(&path, &header, &events);
             let (sha, bytes) = crate::archive::sha256_file(&path)?;
             entry.bytes = bytes;
@@ -366,6 +393,85 @@ impl Archive {
         m.live = Some(LiveDay { sealed: true });
         write_manifest_file(&manifest_path, &m)?;
         Ok(m)
+    }
+
+    /// One file of [`Archive::seal_dir`]: its torn tail cut (only a genuine one, [`repair_tail`]),
+    /// then every record decoded and counted. Changes nothing but the tail.
+    fn seal_read(
+        &self,
+        day: NaiveDate,
+        path: &Path,
+    ) -> Result<(String, FileHeader, Vec<MarketEvent>, SymbolEntry), ArchiveError> {
+        let before = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        let kept = repair_tail(path, 0)?;
+        let reader = SymbolReader::open(path)?;
+        let header = reader.header().clone();
+        let symbol = header.symbol.clone();
+        if kept < before {
+            self.note_torn_tail(day, &symbol, kept, before - kept);
+        }
+        let mut entry = SymbolEntry {
+            symbol: symbol.clone(),
+            file: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            ..SymbolEntry::default()
+        };
+        let mut events = Vec::new();
+        for r in reader {
+            let e = r?.event;
+            count_event(&mut entry, &e);
+            events.push(e);
+        }
+        Ok((symbol, header, events, entry))
+    }
+
+    /// Renames a damaged recorded file aside in place, byte for byte (module docs, "Damaged files
+    /// are quarantined"): `<name>.corrupt-<unix seconds>`, never over an existing file. Logs it
+    /// and records it in the day's coverage (best effort). Returns the new name.
+    pub(crate) fn quarantine(
+        &self,
+        day: NaiveDate,
+        path: &Path,
+        symbol: &str,
+        reason: &str,
+    ) -> Result<String, ArchiveError> {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let mut new = format!("{name}.corrupt-{ts}");
+        let mut n = 1;
+        while path.with_file_name(&new).exists() {
+            new = format!("{name}.corrupt-{ts}-{n}");
+            n += 1;
+        }
+        let to = path.with_file_name(&new);
+        let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        std::fs::rename(path, &to).map_err(|e| ArchiveError::io(path, e))?;
+        tracing::error!(
+            %day,
+            symbol,
+            file = %to.display(),
+            bytes,
+            reason,
+            "live recording: damaged file quarantined (renamed aside untouched; the day carries on without it)"
+        );
+        let _ = self.append_coverage(
+            day,
+            &[CoverageRecord::now(CoverageEvent::Quarantined {
+                symbol: symbol.to_string(),
+                file: new.clone(),
+                bytes,
+                reason: reason.to_string(),
+            })],
+        );
+        Ok(new)
     }
 
     /// Records a truncated torn tail in the day's coverage (best effort: the repair itself must
@@ -441,10 +547,79 @@ fn new_live_manifest(day: NaiveDate) -> DayManifest {
     m
 }
 
-/// Truncates a recorded file to its last whole zstd frame and returns its length. `from` is a
-/// length known to end on a frame (the last checkpoint), so only what follows it is scanned; 0
-/// scans from the header. Frames are walked by their headers (`find_frame_compressed_size`), never
-/// decompressed. A file too short to hold its header is emptied back to a bare header.
+/// Name of the writer lock inside a recording's directory (module docs, "One writer per day").
+pub const WRITER_LOCK: &str = ".writer.lock";
+
+/// Takes the exclusive writer lock of a recording directory; released when the file is dropped
+/// (or the process dies). [`ArchiveError::Locked`] when another writer holds it.
+fn lock_dir(dir: &Path) -> Result<File, ArchiveError> {
+    let path = dir.join(WRITER_LOCK);
+    let f = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| ArchiveError::io(&path, e))?;
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(std::fs::TryLockError::WouldBlock) => Err(ArchiveError::Locked(path)),
+        Err(std::fs::TryLockError::Error(e)) => Err(ArchiveError::io(&path, e)),
+    }
+}
+
+/// A zstd frame's magic number as it is stored (0xFD2FB528, little-endian).
+const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+
+/// The whole zstd frame starting at `buf[at..]`, if one does: its compressed length. Frames are
+/// walked by their block headers (`find_frame_compressed_size`), never decompressed.
+fn frame_at(buf: &[u8], at: usize) -> Option<usize> {
+    match zstd::zstd_safe::find_frame_compressed_size(&buf[at..]) {
+        Ok(n) if n > 0 && at + n <= buf.len() => Some(n),
+        _ => None,
+    }
+}
+
+/// Walks whole frames from the start of `buf`: `(where the walk stopped, where the last frame it
+/// accepted began)`.
+fn walk_frames(buf: &[u8]) -> (usize, Option<usize>) {
+    let (mut pos, mut last) = (0usize, None);
+    while pos < buf.len() {
+        match frame_at(buf, pos) {
+            Some(n) => {
+                last = Some(pos);
+                pos += n;
+            }
+            None => break,
+        }
+    }
+    (pos, last)
+}
+
+/// Whether a whole frame starts anywhere in `buf` after `after` (exclusive).
+fn whole_frame_after(buf: &[u8], after: usize) -> bool {
+    let from = after + 1;
+    if from >= buf.len() {
+        return false;
+    }
+    buf[from..]
+        .windows(4)
+        .enumerate()
+        .any(|(i, w)| w == ZSTD_MAGIC && frame_at(buf, from + i).is_some())
+}
+
+/// Truncates a recorded file to its last whole zstd frame **when what follows it is a genuine
+/// torn tail**, and returns the length kept (module docs, "Only a genuine torn tail is ever cut").
+///
+/// `from` is a hint: a length that should end on a frame (the last checkpoint), so a healthy file
+/// is checked from there without re-reading the day; 0 starts at the header. If no frame starts
+/// at the hint, the whole file is walked from the header instead: a hint off the frame boundaries
+/// (2026-10-26: two writers on one file) is never a place to cut.
+///
+/// What follows the last whole frame is cut only if no whole frame starts anywhere after the
+/// beginning of that last frame (a span the walk took for a frame may itself hide damage: the
+/// header-only walk can misparse a split frame's remains as one), and that last frame decodes.
+/// Otherwise the file is left byte-identical and [`ArchiveError::Damaged`] is returned. A file
+/// too short for its header, or not a `.swa`, is a `Format` error and is not touched either.
 pub fn repair_tail(path: &Path, from: u64) -> Result<u64, ArchiveError> {
     let io = |e| ArchiveError::io(path, e);
     let mut f = OpenOptions::new()
@@ -468,26 +643,57 @@ pub fn repair_tail(path: &Path, from: u64) -> Result<u64, ArchiveError> {
     if header_end > len {
         return Err(ArchiveError::format(path, "truncated header"));
     }
-    let start = if from >= header_end && from <= len {
-        from
-    } else {
-        header_end
+    let read_from = |f: &mut File, at: u64| -> Result<Vec<u8>, ArchiveError> {
+        f.seek(SeekFrom::Start(at)).map_err(io)?;
+        let mut rest = Vec::with_capacity((len - at) as usize);
+        f.read_to_end(&mut rest).map_err(io)?;
+        Ok(rest)
     };
-    f.seek(SeekFrom::Start(start)).map_err(io)?;
-    let mut rest = Vec::with_capacity((len - start) as usize);
-    f.read_to_end(&mut rest).map_err(io)?;
-    let mut pos = 0usize;
-    while pos < rest.len() {
-        match zstd::zstd_safe::find_frame_compressed_size(&rest[pos..]) {
-            Ok(n) if n > 0 && pos + n <= rest.len() => pos += n,
-            _ => break,
+    // The hint, when a frame starts there (or it is the end): only what follows is examined.
+    let mut start = header_end;
+    let mut rest = None;
+    if from > header_end && from <= len {
+        let tail = read_from(&mut f, from)?;
+        if tail.is_empty() || frame_at(&tail, 0).is_some() {
+            start = from;
+            rest = Some(tail);
         }
     }
-    let good = start + pos as u64;
-    if good < len {
-        f.set_len(good).map_err(io)?;
-        f.sync_all().map_err(io)?;
+    let rest = match rest {
+        Some(r) => r,
+        None => read_from(&mut f, header_end)?,
+    };
+    let (pos, last) = walk_frames(&rest);
+    if pos == rest.len() {
+        return Ok(len);
     }
+    let good = start + pos as u64;
+    let damaged = |why: String| ArchiveError::Damaged {
+        path: path.to_path_buf(),
+        message: format!(
+            "{why} after the whole frames ending at byte {good} of {len}; nothing was cut"
+        ),
+    };
+    // Whole frames after the stop: the stop is damage in the middle, not the end being written.
+    let scan_after = last.unwrap_or(pos);
+    if whole_frame_after(&rest, scan_after) {
+        return Err(damaged(
+            "whole frames follow a span that does not walk".into(),
+        ));
+    }
+    // The frame before the cut must really be one, or the cut would fall inside data.
+    if let Some(b) = last {
+        let ok = zstd::stream::read::Decoder::new(&rest[b..pos])
+            .and_then(|mut d| std::io::copy(&mut d, &mut std::io::sink()))
+            .is_ok();
+        if !ok {
+            return Err(damaged(
+                "the last frame before the stop does not decode".into(),
+            ));
+        }
+    }
+    f.set_len(good).map_err(io)?;
+    f.sync_all().map_err(io)?;
     Ok(good)
 }
 
@@ -508,8 +714,11 @@ struct LiveSym {
 }
 
 /// Appends a live recording of one day (module docs). Synchronous file I/O: run it on its own
-/// thread. Not safe for two processes on the same day (there is one live market per archive).
+/// thread. One per day: it holds the day's writer lock for its lifetime (module docs, "One writer
+/// per day"), so a second one, in any process, is refused rather than appending.
 pub struct LiveWriter {
+    /// The day's writer lock (`live/.writer.lock`), released on drop.
+    _lock: File,
     archive: Archive,
     day: NaiveDate,
     dir: PathBuf,
@@ -541,6 +750,9 @@ impl LiveWriter {
         }
         let dir = archive.live_dir(day);
         std::fs::create_dir_all(&dir).map_err(|e| ArchiveError::io(&dir, e))?;
+        // Before reading or writing anything of the day: a second writer must never append
+        // (2026-10-26, module docs).
+        let lock = lock_dir(&dir)?;
         ensure_floor(&dir, floor)?;
         let mut manifest = archive
             .live_manifest(day)?
@@ -549,6 +761,7 @@ impl LiveWriter {
         manifest.live = Some(LiveDay { sealed: false });
         write_manifest_file(&archive.live_manifest_path(day), &manifest)?;
         Ok(LiveWriter {
+            _lock: lock,
             archive: archive.clone(),
             day,
             dir,
@@ -701,13 +914,32 @@ impl LiveWriter {
         let path = self.archive.live_path(self.day, symbol);
         let s = self.syms.get_mut(symbol).expect("present");
         if s.len.is_none() {
-            let len = if path.exists() {
+            let mut existing = None;
+            if path.exists() {
                 let before = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                let kept = repair_tail(&path, s.entry.bytes)?;
-                if kept < before {
-                    self.archive
-                        .note_torn_tail(self.day, symbol, kept, before - kept);
+                match repair_tail(&path, s.entry.bytes) {
+                    Ok(kept) => {
+                        if kept < before {
+                            self.archive
+                                .note_torn_tail(self.day, symbol, kept, before - kept);
+                        }
+                        existing = Some(kept);
+                    }
+                    // Damaged before its end: set aside untouched, and the symbol starts a new
+                    // file rather than the whole recording stopping (module docs).
+                    Err(e @ (ArchiveError::Damaged { .. } | ArchiveError::Format { .. })) => {
+                        self.archive
+                            .quarantine(self.day, &path, symbol, &e.to_string())?;
+                        s.entry = SymbolEntry {
+                            symbol: symbol.to_string(),
+                            file: format!("{symbol}.{EXT}"),
+                            ..SymbolEntry::default()
+                        };
+                    }
+                    Err(e) => return Err(e),
                 }
+            }
+            let len = if let Some(kept) = existing {
                 kept
             } else {
                 let header = encode_header(&FileHeader {
@@ -1004,6 +1236,274 @@ mod tests {
         assert_eq!(a.ready_days().unwrap(), [day()]);
         // And stays refused afterwards.
         assert!(LiveWriter::open(&a, day(), 0, "test").is_err());
+    }
+
+    /// Records `frames` flushes of `per` trades each for `sym` with the crate's own writer and
+    /// returns the frame boundaries (the header's end, then each frame's end).
+    fn framed(a: &Archive, sym: &str, frames: u64, per: u64) -> Vec<u64> {
+        let mut w = LiveWriter::open(a, day(), 0, "test").unwrap();
+        let mut ends = vec![w.barrier(sym).unwrap().1];
+        for f in 0..frames {
+            for i in 0..per {
+                w.append(&trade(sym, f * per + i)).unwrap();
+            }
+            ends.push(w.barrier(sym).unwrap().1);
+        }
+        w.finish().unwrap();
+        ends
+    }
+
+    /// The header length of a file the writer made (where its first frame starts).
+    fn header_end(path: &Path) -> u64 {
+        let b = std::fs::read(path).unwrap();
+        16 + u64::from(u32::from_le_bytes([b[12], b[13], b[14], b[15]]))
+    }
+
+    fn seqs(a: &Archive, sym: &str) -> Vec<u64> {
+        read(a, sym, None)
+            .0
+            .iter()
+            .map(|e| match e {
+                MarketEvent::Trade(t) => t.source_seq,
+                _ => u64::MAX,
+            })
+            .collect()
+    }
+
+    /// A killed write leaves a partial last frame: that, and only that, is cut, from the header
+    /// or from a checkpoint alike.
+    #[test]
+    fn repair_tail_cuts_a_genuine_torn_tail() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = archive(tmp.path());
+        let ends = framed(&a, "AAA", 6, 300);
+        let path = a.live_path(day(), "AAA");
+        let whole = std::fs::read(&path).unwrap();
+        assert_eq!(whole.len() as u64, ends[6]);
+        for (from, cut) in [(0, 9usize), (ends[3], 9), (ends[5], 200), (ends[2], 1)] {
+            std::fs::write(&path, &whole[..whole.len() - cut]).unwrap();
+            assert_eq!(repair_tail(&path, from).unwrap(), ends[5], "from {from}");
+            assert_eq!(std::fs::read(&path).unwrap(), whole[..ends[5] as usize]);
+        }
+        // A whole file is left alone, whatever the hint.
+        std::fs::write(&path, &whole).unwrap();
+        for from in [0, ends[1], ends[6]] {
+            assert_eq!(repair_tail(&path, from).unwrap(), ends[6]);
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), whole);
+    }
+
+    /// Damage in the middle (whole frames after it) is never cut: the file stays byte-identical
+    /// and the error says so. The shapes of 2026-10-26: a frame split by a cut at a misaligned
+    /// checkpoint with the next run's frames appended after it, a garbled span between frames,
+    /// and bytes overwritten across a frame boundary.
+    #[test]
+    fn a_damaged_span_mid_file_is_left_byte_identical() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = archive(tmp.path());
+        let ends: Vec<usize> = framed(&a, "AAA", 8, 400)
+            .into_iter()
+            .map(|e| e as usize)
+            .collect();
+        let path = a.live_path(day(), "AAA");
+        let whole = std::fs::read(&path).unwrap();
+        let frame = ends[4] - ends[3];
+        assert!(frame > 1_000, "frames big enough to split ({frame} B)");
+        let split =
+            |keep: usize| -> Vec<u8> { [&whole[..ends[3] + keep], &whole[ends[4]..]].concat() };
+        let garbled_between = |n: usize| -> Vec<u8> {
+            let junk: Vec<u8> = (0..n).map(|i| (i * 37 + 11) as u8).collect();
+            [&whole[..ends[3]], &junk[..], &whole[ends[3]..]].concat()
+        };
+        let overwritten = |n: usize| -> Vec<u8> {
+            let mut b = whole.clone();
+            for (i, x) in b[ends[3] - n / 2..ends[3] + n / 2].iter_mut().enumerate() {
+                *x = (i * 53 + 7) as u8;
+            }
+            b
+        };
+        let shapes = [
+            ("split frame, 73 B kept", split(73)),
+            ("split frame, most kept", split(frame - 41)),
+            ("73 B garbled between frames", garbled_between(73)),
+            ("5,409 B garbled between frames", garbled_between(5_409)),
+            ("73 B overwritten across a boundary", overwritten(73)),
+        ];
+        for (what, bytes) in shapes {
+            for from in [0u64, ends[2] as u64, ends[3] as u64 + 17] {
+                std::fs::write(&path, &bytes).unwrap();
+                let r = repair_tail(&path, from);
+                assert!(
+                    matches!(r, Err(ArchiveError::Damaged { .. })),
+                    "{what}, from {from}: {r:?}"
+                );
+                assert_eq!(std::fs::read(&path).unwrap(), bytes, "{what}: untouched");
+            }
+        }
+    }
+
+    /// A checkpoint off the frame boundaries (two writers on one file) is not a place to cut: the
+    /// file is walked from its header instead, and a whole file stays whole.
+    #[test]
+    fn a_misaligned_checkpoint_is_never_cut() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = archive(tmp.path());
+        let ends = framed(&a, "AAA", 5, 300);
+        let path = a.live_path(day(), "AAA");
+        let whole = std::fs::read(&path).unwrap();
+        for from in [
+            ends[1] + 1,
+            ends[2] + 37,
+            ends[4] - 3,
+            header_end(&path) + 5,
+        ] {
+            assert_eq!(repair_tail(&path, from).unwrap(), ends[5], "from {from}");
+            assert_eq!(std::fs::read(&path).unwrap(), whole);
+        }
+        // With a genuine torn tail as well, the cut is at the real last frame, not the hint.
+        std::fs::write(&path, &whole[..whole.len() - 5]).unwrap();
+        assert_eq!(repair_tail(&path, ends[2] + 37).unwrap(), ends[4]);
+        assert_eq!(std::fs::read(&path).unwrap(), whole[..ends[4] as usize]);
+    }
+
+    /// Sealing sets a damaged file aside untouched (renamed off `.swa`) and seals the rest:
+    /// one file split mid-file (fails the repair) and one with a garbled frame body (walks, but
+    /// does not decode).
+    #[test]
+    fn sealing_quarantines_a_damaged_file_and_seals_the_rest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = archive(tmp.path());
+        let ends: Vec<usize> = framed(&a, "BBB", 6, 300)
+            .into_iter()
+            .map(|e| e as usize)
+            .collect();
+        framed(&a, "CCC", 6, 300);
+        let mut w = LiveWriter::open(&a, day(), 0, "test").unwrap();
+        for i in 0..1_000 {
+            w.append(&trade(if i % 2 == 0 { "AAA" } else { "DDD" }, i))
+                .unwrap();
+            if i % 250 == 249 {
+                w.flush().unwrap();
+            }
+        }
+        w.finish().unwrap();
+        let bbb = a.live_path(day(), "BBB");
+        let whole = std::fs::read(&bbb).unwrap();
+        let split = [&whole[..ends[2] + 73], &whole[ends[3]..]].concat();
+        std::fs::write(&bbb, &split).unwrap();
+        let ccc = a.live_path(day(), "CCC");
+        let mut garbled = std::fs::read(&ccc).unwrap();
+        let mid = garbled.len() / 2;
+        for x in &mut garbled[mid..mid + 64] {
+            *x ^= 0x5A;
+        }
+        std::fs::write(&ccc, &garbled).unwrap();
+
+        let m = a.seal_live(day()).unwrap();
+        assert_eq!(m.symbols.keys().collect::<Vec<_>>(), ["AAA", "DDD"]);
+        assert_eq!(m.symbols["AAA"].events, 500);
+        assert_eq!(
+            a.day_data(day()),
+            Some(DayData::Provisional { sealed: true })
+        );
+        assert!(a.verify_in(day(), &a.live_dir(day()), &m).unwrap().ok());
+        // Set aside byte for byte, under a name nothing reads as a symbol file.
+        let aside = |sym: &str| -> Vec<PathBuf> {
+            std::fs::read_dir(a.live_dir(day()))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| {
+                    let n = p.file_name().unwrap().to_string_lossy().into_owned();
+                    n.starts_with(&format!("{sym}.swa.corrupt-"))
+                })
+                .collect()
+        };
+        let (b, c) = (aside("BBB"), aside("CCC"));
+        assert_eq!((b.len(), c.len()), (1, 1));
+        assert_eq!(std::fs::read(&b[0]).unwrap(), split);
+        assert_eq!(std::fs::read(&c[0]).unwrap(), garbled);
+        assert!(!bbb.exists() && !ccc.exists());
+        assert!(matches!(
+            a.live_reader(day(), "BBB", None),
+            Err(ArchiveError::NotFound(_))
+        ));
+        let log = a.read_coverage(day()).unwrap().unwrap();
+        let quarantined: Vec<&str> = log
+            .records
+            .iter()
+            .filter_map(|r| match &r.event {
+                CoverageEvent::Quarantined { symbol, .. } => Some(symbol.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(quarantined, ["BBB", "CCC"]);
+        assert!(
+            !log.records
+                .iter()
+                .any(|r| matches!(r.event, CoverageEvent::TornTail { .. }))
+        );
+        // Sealed is sealed: a second pass changes nothing and finds nothing more to set aside.
+        let again = a.seal_live(day()).unwrap();
+        assert_eq!(again.symbols.len(), 2);
+        assert_eq!(aside("BBB").len(), 1);
+    }
+
+    /// One writer per day: a second one is refused while the first lives (in another process
+    /// this is the same `flock`), and so is sealing; dropping the first releases it.
+    #[test]
+    fn a_second_writer_on_the_same_day_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = archive(tmp.path());
+        let mut w = LiveWriter::open(&a, day(), 0, "test").unwrap();
+        w.append(&trade("AAA", 1)).unwrap();
+        w.sync().unwrap();
+        let before = std::fs::read(a.live_path(day(), "AAA")).unwrap();
+        assert!(matches!(
+            LiveWriter::open(&a, day(), 0, "second"),
+            Err(ArchiveError::Locked(_))
+        ));
+        assert!(matches!(a.seal_live(day()), Err(ArchiveError::Locked(_))));
+        assert_eq!(std::fs::read(a.live_path(day(), "AAA")).unwrap(), before);
+        // Another day is another lock.
+        let other = LiveWriter::open(&a, day().succ_opt().unwrap(), 0, "test").unwrap();
+        drop(other);
+        drop(w);
+        let mut w = LiveWriter::open(&a, day(), 0, "test").unwrap();
+        w.append(&trade("AAA", 2)).unwrap();
+        w.finish().unwrap();
+        assert_eq!(seqs(&a, "AAA"), [1, 2]);
+    }
+
+    /// A file damaged mid-file when the writer reopens it is set aside and the symbol starts a
+    /// new file; the recording carries on.
+    #[test]
+    fn reopening_a_damaged_file_sets_it_aside_and_keeps_recording() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = archive(tmp.path());
+        let ends: Vec<usize> = framed(&a, "AAA", 4, 300)
+            .into_iter()
+            .map(|e| e as usize)
+            .collect();
+        let path = a.live_path(day(), "AAA");
+        let whole = std::fs::read(&path).unwrap();
+        // Damaged before the checkpoint's end, and the checkpoint is off the frames too.
+        let split = [&whole[..ends[1] + 73], &whole[ends[2]..]].concat();
+        std::fs::write(&path, &split).unwrap();
+        let mut w = LiveWriter::open(&a, day(), 0, "test").unwrap();
+        w.append(&trade("AAA", 5_000)).unwrap();
+        w.append(&trade("BBB", 5_001)).unwrap();
+        w.finish().unwrap();
+        assert_eq!(seqs(&a, "AAA"), [5_000]);
+        let m = a.live_manifest(day()).unwrap().unwrap();
+        assert_eq!(m.symbols["AAA"].events, 1);
+        assert_eq!(m.symbols["BBB"].events, 1);
+        let aside: Vec<_> = std::fs::read_dir(a.live_dir(day()))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().contains("AAA.swa.corrupt-"))
+            .collect();
+        assert_eq!(aside.len(), 1);
+        assert_eq!(std::fs::read(&aside[0]).unwrap(), split);
     }
 
     #[test]

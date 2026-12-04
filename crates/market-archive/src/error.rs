@@ -26,6 +26,15 @@ pub enum ArchiveError {
     NotFound(PathBuf),
     /// The day has (or is getting) imported data: a live recording never writes into it.
     DayIsFinal(chrono::NaiveDate),
+    /// A recorded file is damaged before its end (whole frames follow a span that does not walk):
+    /// not a torn tail, so nothing was cut (`crate::live::repair_tail`).
+    Damaged {
+        path: PathBuf,
+        message: String,
+    },
+    /// Another writer (another process, or another writer in this one) holds the directory's
+    /// lock; nothing was written (`crate::live`, "One writer per day").
+    Locked(PathBuf),
 }
 
 impl ArchiveError {
@@ -66,6 +75,18 @@ impl fmt::Display for ArchiveError {
             ArchiveError::DayIsFinal(d) => write!(
                 f,
                 "{d} is imported (or being imported): the live recording does not write into it"
+            ),
+            ArchiveError::Damaged { path, message } => {
+                write!(
+                    f,
+                    "{}: damaged mid-file, left untouched: {message}",
+                    path.display()
+                )
+            }
+            ArchiveError::Locked(p) => write!(
+                f,
+                "{}: held by another writer (a second process on the same archive?); refusing to write",
+                p.display()
             ),
         }
     }

@@ -29,6 +29,7 @@
 //! | `drop` | events were dropped between `from` and `to` (`stage`: `stream` = the socket reader shed them, so the market never saw them; `recorder` = only the recording lost them) |
 //! | `recording_stopped` | the recorder stopped writing the day (file error, space floor, the import started it) |
 //! | `torn_tail` | a symbol's file had a torn last frame (a killed process); `cut_bytes` were truncated |
+//! | `quarantined` | a symbol's file was damaged mid-file or undecodable when sealed; renamed aside (`file`) untouched, so the recording of that symbol is unverified for the day |
 //!
 //! Outside the coverage directory on purpose: a day directory is replaced by the import and
 //! removed by the rolling window, and coverage must exist even for a day nothing was recorded on
@@ -154,6 +155,16 @@ pub enum CoverageEvent {
         /// Length kept (the last whole frame's end).
         kept_bytes: u64,
         cut_bytes: u64,
+    },
+    /// A recorded file that could not be sealed (damaged mid-file, or undecodable) was renamed
+    /// aside, byte for byte, instead of being cut or blocking the day (`crate::live`, "Damaged
+    /// files are quarantined"). The recording holds none of the symbol's events for the day.
+    Quarantined {
+        symbol: String,
+        /// The file's new name, beside where it was.
+        file: String,
+        bytes: u64,
+        reason: String,
     },
 }
 
@@ -687,6 +698,13 @@ pub fn classify(
             CoverageEvent::TornTail { symbol: s, .. } => {
                 if rec && s == symbol {
                     torn.push(t);
+                }
+            }
+            // How much of the day the set-aside file held is not known from here: nothing vouches
+            // for the symbol's recording any more.
+            CoverageEvent::Quarantined { symbol: s, .. } => {
+                if rec && s == symbol {
+                    unplaceable = true;
                 }
             }
         }

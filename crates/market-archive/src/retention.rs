@@ -713,6 +713,7 @@ mod tests {
     use crate::writer::FsyncPolicy;
     use crate::{ArchiveConfig, LiveWriter};
     use market_events::{MarketEvent, Price, Trade, UnixNanos};
+    use std::collections::BTreeMap;
 
     fn d(s: &str) -> NaiveDate {
         s.parse().unwrap()
@@ -892,6 +893,137 @@ mod tests {
             .apply_original_retention(today(), &policy(Some(dest.clone())))
             .unwrap();
         assert!(s.copied.is_empty() && s.released.is_empty());
+    }
+
+    /// The 2026-10-26 shape, end to end: an original moved unsealed with seven files split
+    /// mid-file (a cut at a misaligned checkpoint, then the next run's frames) beside healthy
+    /// ones and one genuine torn tail. Housekeeping's seal sets the seven aside untouched, cuts
+    /// only the torn tail, seals the rest; verification, the durable copy and readers take the
+    /// day with those symbols missing.
+    #[test]
+    fn an_original_with_mid_file_damage_seals_without_cutting_and_copies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = archive(tmp.path());
+        let day = d("2026-10-26");
+        let damaged = ["AZTR", "BE", "CLRO", "CRWD", "PRSO", "SRTM", "STNE"];
+        let healthy = ["AAPL", "AMD", "ZZZZ"];
+        let all: Vec<&str> = damaged
+            .iter()
+            .chain(&healthy)
+            .chain(&["TORN"])
+            .copied()
+            .collect();
+        // Frame ends per symbol: header, then one per flush.
+        let mut ends: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        let mut w = LiveWriter::open(&a, day, 0, "test").unwrap();
+        for sym in &all {
+            ends.insert(sym, vec![w.barrier(sym).unwrap().1 as usize]);
+        }
+        for f in 0..5u64 {
+            for sym in &all {
+                for i in 0..200 {
+                    w.append(&trade(sym, f * 200 + i)).unwrap();
+                }
+                let len = w.barrier(sym).unwrap().1 as usize;
+                ends.get_mut(sym).unwrap().push(len);
+            }
+        }
+        w.finish().unwrap();
+        let mut expect = BTreeMap::new();
+        for (k, sym) in damaged.iter().enumerate() {
+            let p = a.live_path(day, sym);
+            let b = std::fs::read(&p).unwrap();
+            let e = &ends[sym];
+            let keep = [73, 5_409, 200, 1_000, 3_000, 150, 2_500][k].min(e[3] - e[2] - 1);
+            let split = [&b[..e[2] + keep], &b[e[3]..]].concat();
+            std::fs::write(&p, &split).unwrap();
+            expect.insert(sym.to_string(), split);
+        }
+        let torn = a.live_path(day, "TORN");
+        let b = std::fs::read(&torn).unwrap();
+        std::fs::write(&torn, &b[..b.len() - 11]).unwrap();
+        import(&a, day, 1);
+        assert!(
+            !a.original_manifest(day)
+                .unwrap()
+                .unwrap()
+                .live
+                .unwrap()
+                .sealed
+        );
+
+        assert!(a.seal_original(day).unwrap());
+        let m = a.original_manifest(day).unwrap().unwrap();
+        assert!(m.live.unwrap().sealed);
+        assert_eq!(
+            m.symbols.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["AAPL", "AMD", "TORN", "ZZZZ"]
+        );
+        for s in healthy {
+            assert_eq!(m.symbols[s].events, 1_000, "{s} complete");
+        }
+        assert_eq!(m.symbols["TORN"].events, 800, "only the torn frame cut");
+        // Every damaged file is beside the day, byte for byte, and no longer a .swa.
+        let dir = a.original_dir(day);
+        for sym in damaged {
+            assert!(!dir.join(format!("{sym}.swa")).exists());
+            let aside: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| {
+                    p.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with(&format!("{sym}.swa.corrupt-"))
+                })
+                .collect();
+            assert_eq!(aside.len(), 1, "{sym}");
+            assert_eq!(std::fs::read(&aside[0]).unwrap(), expect[sym], "{sym}");
+            assert!(a.original_reader(day, sym).is_err());
+        }
+        // Compacted, so not byte-identical, but every event is there.
+        for s in healthy {
+            assert_eq!(a.original_reader(day, s).unwrap().count(), 1_000);
+        }
+        assert!(a.verify_original(day).unwrap().ok());
+        let log = a.read_coverage(day).unwrap().unwrap();
+        let q = log
+            .records
+            .iter()
+            .filter(|r| matches!(r.event, CoverageEvent::Quarantined { .. }))
+            .count();
+        assert_eq!(q, 7);
+        let torn: Vec<_> = log
+            .records
+            .iter()
+            .filter_map(|r| match &r.event {
+                CoverageEvent::TornTail { symbol, .. } => Some(symbol.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(torn, ["TORN"]);
+        // Sealed now: housekeeping leaves it alone from here.
+        assert!(!a.seal_original(day).unwrap());
+
+        // The durable copy keeps the set-aside files too, and verifies what the manifest lists.
+        let dest = tmp.path().join("research");
+        std::fs::create_dir_all(&dest).unwrap();
+        let dm = a
+            .durable_copy(day, &dest, &policy(Some(dest.clone())))
+            .unwrap();
+        assert_eq!(dm.records, 3 * 1_000 + 800);
+        assert!(a.durable_copy_present(day, &dest));
+        for sym in damaged {
+            assert!(
+                std::fs::read_dir(dest.join("2026-10-26"))
+                    .unwrap()
+                    .any(|e| e
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(&format!("{sym}.swa.corrupt-")))
+            );
+        }
     }
 
     #[test]
