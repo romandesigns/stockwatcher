@@ -242,6 +242,12 @@ async fn serve(config: Config) -> std::io::Result<()> {
     let settings = Settings::open(config.data_dir.join("settings"))?;
     // Live and replay side by side (the dashboard reads live, the chart page practises on replay).
     let (markets, sim) = Markets::start(&config.market);
+    // The Practice page's quick mode outlives a restart (every deploy): the last choice is kept
+    // beside the settings and put back here, which cuts the startup's whole-market rebuild short.
+    markets
+        .replay
+        .restore_scope(config.data_dir.join("replay-scope"))
+        .await;
     // The Ross Panel's news switch before anything is restored or decided: a restore is adopted
     // only into a board under the same panel policy, so the follower below must not be the
     // first to set it.

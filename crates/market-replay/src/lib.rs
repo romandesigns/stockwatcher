@@ -78,7 +78,9 @@ pub use driver::{
 pub use marks::MarkClock;
 pub use merge::Merger;
 pub use pacing::Speed;
-pub use source::{ArchiveDaySource, EventSource, EventStream, SourceInfo, VecSource, day_bounds};
+pub use source::{
+    ArchiveDaySource, EventSource, EventStream, Scope, SourceInfo, VecSource, day_bounds, in_scope,
+};
 
 use chrono::NaiveDate;
 use market_events::{MarketEvent, UnixNanos};

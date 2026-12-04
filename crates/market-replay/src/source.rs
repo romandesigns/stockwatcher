@@ -4,7 +4,11 @@ use chrono::NaiveDate;
 use market_archive::{Archive, DayData};
 use market_events::session::sessions_for;
 use market_events::{MarketEvent, UnixNanos};
+use std::collections::BTreeSet;
 use std::sync::Arc;
+
+/// The symbols a scoped replay reads ([`EventSource::scoped`]); `None` = every symbol of the day.
+pub type Scope = Option<Arc<BTreeSet<String>>>;
 
 /// One symbol's events in arrival order.
 pub type EventStream = Box<dyn Iterator<Item = Result<MarketEvent, String>> + Send>;
@@ -27,6 +31,19 @@ pub trait EventSource: Send + Sync + 'static {
             self.label()
         ))
     }
+    /// The same day restricted to `scope`'s symbols (`None` = the whole market again): the
+    /// Practice page's quick "this stock" mode ([`crate::Command::Scope`]). `open` then returns
+    /// only those symbols' streams, while [`EventSource::symbols`] still lists the whole day, so
+    /// a consumer can tell a symbol of the day that is outside the scope from one the day does
+    /// not have. Day switches ([`EventSource::for_day`]) keep the scope. Default: not scopable.
+    fn scoped(&self, scope: Scope) -> Result<Arc<dyn EventSource>, String> {
+        let _ = scope;
+        Err(format!("{} cannot be scoped to some symbols", self.label()))
+    }
+    /// The scope this source reads ([`EventSource::scoped`]); `None` = every symbol.
+    fn scope(&self) -> Scope {
+        None
+    }
     /// What a consumer needs to know about this source, as one value.
     fn info(&self) -> SourceInfo {
         SourceInfo {
@@ -34,8 +51,14 @@ pub trait EventSource: Send + Sync + 'static {
             label: self.label(),
             symbols: self.symbols(),
             fixture: self.fixture(),
+            scope: self.scope().map(|s| s.iter().cloned().collect()),
         }
     }
+}
+
+/// Whether `symbol` is read under `scope`.
+pub fn in_scope(scope: &Scope, symbol: &str) -> bool {
+    scope.as_ref().is_none_or(|s| s.contains(symbol))
 }
 
 /// A source's description, carried by [`crate::FeedItem::Source`] on a day switch.
@@ -47,6 +70,9 @@ pub struct SourceInfo {
     pub symbols: Vec<String>,
     /// Every stream is fixture data (never market evidence).
     pub fixture: bool,
+    /// The symbols a scoped replay reads, sorted ([`EventSource::scoped`]); `None` = all of
+    /// `symbols`.
+    pub scope: Option<Vec<String>>,
 }
 
 /// `[first session start, last session end)` of a trading day (overnight 20:00 the evening before
@@ -66,6 +92,7 @@ pub struct ArchiveDaySource {
     symbols: Vec<String>,
     fixture: bool,
     provisional: bool,
+    scope: Scope,
 }
 
 impl ArchiveDaySource {
@@ -93,6 +120,7 @@ impl ArchiveDaySource {
             symbols: m.symbols.keys().cloned().collect(),
             fixture: m.fixture,
             provisional,
+            scope: None,
         })
     }
 
@@ -111,10 +139,13 @@ impl EventSource for ArchiveDaySource {
         // The import may have replaced the recording since this source was made: a seek then
         // opens the import (same day, complete and corrected), never the deleted recording.
         if self.provisional && self.archive.is_final(self.day) {
-            return ArchiveDaySource::new(self.archive.clone(), self.day)?.open();
+            let mut fresh = ArchiveDaySource::new(self.archive.clone(), self.day)?;
+            fresh.scope = self.scope.clone();
+            return fresh.open();
         }
         self.symbols
             .iter()
+            .filter(|s| in_scope(&self.scope, s))
             .map(|s| {
                 let r = if self.provisional {
                     self.archive.live_reader(self.day, s, None)
@@ -145,7 +176,24 @@ impl EventSource for ArchiveDaySource {
     /// Another day of the same archive. The manifest is read here, so a missing day or a
     /// non-trading day fails before the driver touches its running day.
     fn for_day(&self, day: NaiveDate) -> Result<Arc<dyn EventSource>, String> {
-        Ok(Arc::new(ArchiveDaySource::new(self.archive.clone(), day)?))
+        let mut next = ArchiveDaySource::new(self.archive.clone(), day)?;
+        next.scope = self.scope.clone();
+        Ok(Arc::new(next))
+    }
+
+    fn scoped(&self, scope: Scope) -> Result<Arc<dyn EventSource>, String> {
+        Ok(Arc::new(ArchiveDaySource {
+            archive: self.archive.clone(),
+            day: self.day,
+            symbols: self.symbols.clone(),
+            fixture: self.fixture,
+            provisional: self.provisional,
+            scope,
+        }))
+    }
+
+    fn scope(&self) -> Scope {
+        self.scope.clone()
     }
 
     fn label(&self) -> String {
@@ -169,7 +217,63 @@ pub struct VecSource {
     pub fixture: bool,
 }
 
+/// A [`VecSource`] scoped to some of its symbols ([`EventSource::scoped`]).
+struct ScopedVec {
+    inner: Arc<VecSource>,
+    scope: Scope,
+}
+
+impl EventSource for ScopedVec {
+    fn open(&self) -> Result<Vec<EventStream>, String> {
+        Ok(self
+            .inner
+            .streams
+            .iter()
+            .filter(|(s, _)| in_scope(&self.scope, s))
+            .map(|(_, v)| Box::new(v.clone().into_iter().map(Ok)) as EventStream)
+            .collect())
+    }
+
+    fn day(&self) -> NaiveDate {
+        self.inner.day
+    }
+
+    fn symbols(&self) -> Vec<String> {
+        self.inner.symbols()
+    }
+
+    fn fixture(&self) -> bool {
+        self.inner.fixture
+    }
+
+    fn label(&self) -> String {
+        self.inner.label()
+    }
+
+    fn scoped(&self, scope: Scope) -> Result<Arc<dyn EventSource>, String> {
+        Ok(Arc::new(ScopedVec {
+            inner: self.inner.clone(),
+            scope,
+        }))
+    }
+
+    fn scope(&self) -> Scope {
+        self.scope.clone()
+    }
+}
+
 impl EventSource for VecSource {
+    fn scoped(&self, scope: Scope) -> Result<Arc<dyn EventSource>, String> {
+        Ok(Arc::new(ScopedVec {
+            inner: Arc::new(VecSource {
+                day: self.day,
+                streams: self.streams.clone(),
+                fixture: self.fixture,
+            }),
+            scope,
+        }))
+    }
+
     fn open(&self) -> Result<Vec<EventStream>, String> {
         Ok(self
             .streams

@@ -764,3 +764,155 @@ async fn a_replay_behind_wall_time_drops_the_debt_instead_of_sprinting() {
     drop(h);
     drain.abort();
 }
+
+/// What a symbol's own events are, in a linear play of `src` to `to`.
+fn events_for(src: &Arc<dyn EventSource>, to: UnixNanos, symbol: &str) -> Vec<MarketEvent> {
+    let mut core = ReplayCore::new(src.clone(), 1_000_000_000).unwrap();
+    events_of(&run_core_to(&mut core, to))
+        .into_iter()
+        .filter(|e| e.symbol() == Some(symbol))
+        .collect()
+}
+
+/// Reads items until the first `Clock` after a `Reset` (a rebuild's end), returning them all.
+async fn until_rebuilt(rx: &mut tokio::sync::mpsc::Receiver<FeedItem>) -> Vec<FeedItem> {
+    let mut items = Vec::new();
+    let mut reset = false;
+    while let Some(i) = rx.recv().await {
+        reset |= matches!(i, FeedItem::Reset(_));
+        let done = reset && matches!(i, FeedItem::Clock(_));
+        items.push(i);
+        if done {
+            return items;
+        }
+    }
+    panic!("stream ended");
+}
+
+/// The Practice page's quick mode (owner, 2026-12-03: "clicking the play button takes a long
+/// time"): a scope rebuilds the same day at the same instant on the scoped symbols only, and
+/// what it replays is exactly those symbols' events of a whole-market play, so the scoped
+/// stock's chart is the whole market's.
+#[tokio::test]
+async fn a_scope_rebuilds_the_same_instant_on_the_scoped_symbols_only() {
+    let (_tmp, src) = fixture_source();
+    let at = et(day(), 10, 5, 0, 0).unwrap();
+    let (h, mut rx) = spawn(
+        src.clone(),
+        ReplayOptions {
+            start: Some(at),
+            autoplay: false,
+            ..ReplayOptions::default()
+        },
+    )
+    .unwrap();
+    until_rebuilt(&mut rx).await;
+    let scoped = tokio::spawn({
+        let h = h.clone();
+        async move { h.command(Command::Scope(Some(vec!["FXLO".into()]))).await }
+    });
+    let items = until_rebuilt(&mut rx).await;
+    let s = scoped.await.unwrap().unwrap();
+    assert_eq!(s.now, at, "same instant");
+    assert!(!s.playing, "paused before, paused after");
+    let FeedItem::Source(info) = &items[0] else {
+        panic!("expected Source first, got {:?}", items[0]);
+    };
+    assert_eq!(info.day, day());
+    assert_eq!(info.scope.as_deref(), Some(&["FXLO".to_string()][..]));
+    assert_eq!(
+        info.symbols,
+        ["FXLO", "FXMD", "SMPL"],
+        "the whole day is still listed"
+    );
+    assert!(matches!(&items[1], FeedItem::Reset(c) if c.now == at));
+    let replayed = events_of(&items);
+    assert!(!replayed.is_empty());
+    assert_eq!(replayed, events_for(&src, at, "FXLO"));
+    let mut scoped_engine = ChartEngine::default();
+    feed(&mut scoped_engine, &items);
+    assert_same_state(
+        &scoped_engine,
+        &linear_engine(&src, at),
+        &["FXLO".to_string()],
+    );
+
+    // Back to the whole market: every symbol again, at the same instant.
+    let whole = tokio::spawn({
+        let h = h.clone();
+        async move { h.command(Command::Scope(None)).await }
+    });
+    let items = until_rebuilt(&mut rx).await;
+    whole.await.unwrap().unwrap();
+    assert!(matches!(&items[0], FeedItem::Source(i) if i.scope.is_none()));
+    let mut core = ReplayCore::new(src.clone(), 1_000_000_000).unwrap();
+    assert_eq!(events_of(&items), events_of(&run_core_to(&mut core, at)));
+}
+
+#[tokio::test]
+async fn a_day_switch_keeps_the_scope_and_a_playing_scope_keeps_playing() {
+    let (_tmp, src, other) = two_day_source();
+    let (h, mut rx) = spawn(
+        src.clone(),
+        ReplayOptions {
+            speed: Speed::Times(1),
+            autoplay: true,
+            ..ReplayOptions::default()
+        },
+    )
+    .unwrap();
+    let drain = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        while let Some(i) = rx.recv().await {
+            if let FeedItem::Source(info) = &i {
+                seen.push(info.clone());
+            }
+            if let FeedItem::Event(e) = &i
+                && !seen.is_empty()
+            {
+                assert_eq!(e.symbol(), Some("SMPL"), "only the scope is replayed");
+            }
+            if seen.len() == 2 {
+                return seen;
+            }
+        }
+        panic!("stream ended");
+    });
+    let s = h
+        .command(Command::Scope(Some(vec!["SMPL".into()])))
+        .await
+        .unwrap();
+    assert!(s.playing);
+    let s = h.command(Command::Day(other)).await.unwrap();
+    assert!(s.playing);
+    assert_eq!(s.day, Some(other));
+    let seen = drain.await.unwrap();
+    assert_eq!(seen[1].day, other);
+    assert_eq!(seen[1].scope.as_deref(), Some(&["SMPL".to_string()][..]));
+    assert_eq!(seen[1].symbols, ["FXHI", "FXMD", "SMPL"]);
+}
+
+/// A scoped source given to `spawn` (the quick mode kept across a restart) announces its scope
+/// before the first rebuild, which reads only the scope.
+#[tokio::test]
+async fn a_scoped_start_announces_the_scope_first() {
+    let (_tmp, src) = fixture_source();
+    let at = et(day(), 9, 45, 0, 0).unwrap();
+    let scoped = src
+        .scoped(Some(Arc::new(["SMPL".to_string()].into_iter().collect())))
+        .unwrap();
+    let (_h, mut rx) = spawn(
+        scoped,
+        ReplayOptions {
+            start: Some(at),
+            autoplay: false,
+            ..ReplayOptions::default()
+        },
+    )
+    .unwrap();
+    let items = until_rebuilt(&mut rx).await;
+    assert!(
+        matches!(&items[0], FeedItem::Source(i) if i.scope.as_deref() == Some(&["SMPL".to_string()][..]))
+    );
+    assert_eq!(events_of(&items), events_for(&src, at, "SMPL"));
+}

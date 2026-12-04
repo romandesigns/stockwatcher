@@ -3229,3 +3229,149 @@ async fn levels_and_zones_are_opt_in_per_slot() {
     let seen = types_for(&mut new, Duration::from_millis(2500)).await;
     assert!(!seen.iter().any(|t| t == "chart.zones"), "{seen:?}");
 }
+
+// --- the Practice page's quick mode (replay.scope.v1) ---------------------------------------
+
+/// A slot's snapshot candles, for comparing a scoped replay's chart with the whole market's.
+fn candles(snap: &Value) -> Value {
+    snap["candles"].clone()
+}
+
+/// Owner, 2026-12-03: "every time I select a stock and the date, clicking the play button takes
+/// a long time for things to start happening". Scoped to the charts' stocks, the replay rebuilds
+/// only them: a chart opened on another stock scopes it in, its candles are the whole market's,
+/// a rescope keeps the paper account, and `market` brings every stock back.
+#[tokio::test]
+async fn the_quick_mode_replays_the_charts_stocks_only_and_follows_the_charts() {
+    let s = stack_with_days(&[("REPLAY_AUTOPLAY", "0")], DAYS, &[]).await;
+    let mut ws = connect(&s.url).await;
+    wait_for_replay(&mut ws).await;
+    let (_, v) = get(&s.app, "/api/replay/state").await;
+    assert_eq!(v["scope"], json!({"mode": "market"}));
+    send(
+        &mut ws,
+        json!({"type":"chart.subscribe","symbol":"SMPL","timeframe":"1m","profileBin":0.01}),
+    )
+    .await;
+    let whole_smpl = next(&mut ws, is("chart.snapshot")).await;
+    assert!(candles(&whole_smpl).as_array().unwrap().len() > 100);
+    send(
+        &mut ws,
+        json!({"type":"chart.subscribe","id":"b","symbol":"FXLO","timeframe":"1m","profileBin":0.01}),
+    )
+    .await;
+    let whole_fxlo = next(&mut ws, |m| {
+        m["type"] == "chart.snapshot" && m["symbol"] == "FXLO"
+    })
+    .await;
+    send(&mut ws, json!({"type":"chart.unsubscribe","id":"b"})).await;
+
+    // An order on SMPL, far from the market so it rests.
+    send(
+        &mut ws,
+        json!({"type":"order.place","clientOrderId":"q-1","symbol":"SMPL","side":"buy",
+               "orderType":"limit","qty":10,"limitPrice":0.11}),
+    )
+    .await;
+    paper_state(&mut ws, |m| !m["orders"].as_array().unwrap().is_empty()).await;
+
+    // Quick mode: only the stock on the chart. The clock says so, the time did not move.
+    send(
+        &mut ws,
+        json!({"type":"replay.control","action":"scope","value":"chart"}),
+    )
+    .await;
+    // Everything up to the scoped chart: the clock names the mode, the time did not move, and
+    // no flat account was announced (a rescope keeps it).
+    let mut clock = Value::Null;
+    let scoped_smpl = loop {
+        let m = next(&mut ws, |_| true).await;
+        if m["type"] == "paper.state" {
+            assert!(
+                !m["orders"].as_array().unwrap().is_empty(),
+                "a rescope keeps the account: {m}"
+            );
+        }
+        if m["type"] == "replay.clock" && m["scope"] == "chart" {
+            clock = m.clone();
+        }
+        if m["type"] == "chart.snapshot" && m["symbol"] == "SMPL" && !clock.is_null() {
+            break m;
+        }
+    };
+    assert_eq!(clock["clock"]["now"].as_i64(), Some(T1040));
+    assert_eq!(
+        candles(&scoped_smpl),
+        candles(&whole_smpl),
+        "the scoped chart is the whole market's"
+    );
+    let (_, v) = get(&s.app, "/api/replay/state").await;
+    assert_eq!(v["scope"], json!({"mode": "chart", "symbols": ["SMPL"]}));
+
+    // A chart on another stock of the day: an empty chart at once, then the real one once the
+    // scope has grown by it.
+    send(
+        &mut ws,
+        json!({"type":"chart.subscribe","id":"b","symbol":"FXLO","timeframe":"1m","profileBin":0.01}),
+    )
+    .await;
+    let first = next(&mut ws, |m| {
+        m["type"] == "chart.snapshot" && m["symbol"] == "FXLO"
+    })
+    .await;
+    let real = if candles(&first).as_array().unwrap().is_empty() {
+        loop {
+            let m = next(&mut ws, |_| true).await;
+            if m["type"] == "paper.state" {
+                assert!(
+                    !m["orders"].as_array().unwrap().is_empty(),
+                    "a rescope keeps the account: {m}"
+                );
+            }
+            if m["type"] == "chart.snapshot"
+                && m["symbol"] == "FXLO"
+                && !m["candles"].as_array().unwrap().is_empty()
+            {
+                break m;
+            }
+        }
+    } else {
+        first
+    };
+    assert_eq!(candles(&real), candles(&whole_fxlo));
+    let (_, v) = get(&s.app, "/api/replay/state").await;
+    assert_eq!(
+        v["scope"],
+        json!({"mode": "chart", "symbols": ["FXLO", "SMPL"]})
+    );
+    assert_eq!(v["clock"]["now"].as_i64(), Some(T1040));
+
+    // Whole market again.
+    send(
+        &mut ws,
+        json!({"type":"replay.control","action":"scope","value":"market"}),
+    )
+    .await;
+    next(&mut ws, |m| {
+        m["type"] == "replay.clock" && m["scope"] == "market"
+    })
+    .await;
+    let (_, v) = get(&s.app, "/api/replay/state").await;
+    assert_eq!(v["scope"], json!({"mode": "market"}));
+}
+
+#[tokio::test]
+async fn a_scope_value_that_is_not_chart_or_market_is_refused() {
+    let s = stack_with_days(&[("REPLAY_AUTOPLAY", "0")], DAYS, &[]).await;
+    let mut ws = connect(&s.url).await;
+    wait_for_replay(&mut ws).await;
+    send(
+        &mut ws,
+        json!({"type":"replay.control","action":"scope","value":"everything"}),
+    )
+    .await;
+    let e = next(&mut ws, is("error")).await;
+    assert_eq!(e["code"], "bad_request", "{e}");
+    let (_, v) = get(&s.app, "/api/replay/state").await;
+    assert_eq!(v["scope"], json!({"mode": "market"}));
+}

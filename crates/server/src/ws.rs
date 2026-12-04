@@ -1584,6 +1584,7 @@ async fn session(mut socket: WebSocket, state: AppState) {
             crate::practice::FEATURE,
             crate::detection::DELTA_FEATURE,
             crate::movers::SESSION_FEATURE,
+            crate::market::SCOPE_FEATURE,
         ],
     };
     // Subscribed before the paper snapshot below, so no change can fall between the two (at

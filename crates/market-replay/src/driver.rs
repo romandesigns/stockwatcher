@@ -89,6 +89,14 @@ pub enum Command {
     /// exactly like a seek, to [`ReplayOptions::start_time`] on the new day. Playing/paused and
     /// the speed carry over. Refused (nothing changes) when the day cannot be opened.
     Day(NaiveDate),
+    /// Rebuild the same day at the same instant on these symbols only (`None` = the whole market
+    /// again), [`EventSource::scoped`]: the Practice page's quick "this stock" mode. A rebuild of
+    /// one stock's day takes milliseconds where the whole market's takes minutes (2026-12-03:
+    /// 3 min to 09:30 on a recorded day locally, longer in production), which is what made Play
+    /// look dead after picking a stock and a date. `Source` (the scope), then the rebuild exactly
+    /// like a seek, to the current instant; playing/paused and the speed carry over, and day
+    /// switches keep the scope. Refused (nothing changes) when the source cannot be scoped.
+    Scope(Option<Vec<String>>),
 }
 
 /// Why [`ReplayHandle::command`] did not apply a command.
@@ -136,6 +144,15 @@ impl ReplayHandle {
             .await
             .map_err(|_| CommandError::Stopped)?;
         Ok(Applied(rx))
+    }
+
+    /// Queues a command without waiting for room or for it to apply (a caller that holds a
+    /// lock, e.g. a chart scoping its stock in): refused when the queue is full.
+    pub fn try_command(&self, cmd: Command) -> Result<(), CommandError> {
+        self.tx.try_send((cmd, None)).map_err(|e| match e {
+            mpsc::error::TrySendError::Full(_) => CommandError::Rejected("replay busy".into()),
+            mpsc::error::TrySendError::Closed(_) => CommandError::Stopped,
+        })
     }
 
     pub fn state(&self) -> ClockState {
@@ -324,12 +341,13 @@ impl Driver {
     /// rebuild with a `Clock` over a half-built state. A step waits for the catch-up.
     fn during_catch_up(&mut self, cmd: Command, reply: Option<Reply>) {
         match cmd {
-            Command::Seek(_) | Command::Day(_) => {
+            Command::Seek(_) | Command::Day(_) | Command::Scope(_) => {
                 let mut kept = VecDeque::new();
                 let mut answered = Vec::new();
                 for (c, r) in std::mem::take(&mut self.deferred) {
                     match c {
-                        Command::Day(_) => kept.push_back((c, r)),
+                        // A day or a scope is state, not a position: each still applies.
+                        Command::Day(_) | Command::Scope(_) => kept.push_back((c, r)),
                         // A step pauses; the seek after it decides the position.
                         Command::Step | Command::StepInterval(_) => {
                             self.playing = false;
@@ -509,6 +527,33 @@ impl Driver {
         self.rebuild(to).await.map(Ok)
     }
 
+    /// Rebuilds the running day on `scope`, at the instant the replay is at (or was rebuilding
+    /// to). Like [`Driver::switch_day`], the new source and core are made before the swap, so a
+    /// refusal leaves everything as it was.
+    async fn rescope(&mut self, scope: Option<Vec<String>>) -> Result<Result<(), String>, Closed> {
+        let scope =
+            scope.map(|v| Arc::new(v.into_iter().collect::<std::collections::BTreeSet<_>>()));
+        let to = self
+            .catch_up_to
+            .or(self.pending_target)
+            .unwrap_or(self.core.now());
+        let core = match self
+            .core
+            .source()
+            .scoped(scope)
+            .and_then(|src| ReplayCore::new(src, self.opts.mark_step_ns))
+        {
+            Ok(c) => c,
+            Err(e) => return Ok(Err(e)),
+        };
+        self.core = core;
+        self.out
+            .send(FeedItem::Source(Arc::new(self.core.source().info())))
+            .await
+            .map_err(|_| Closed)?;
+        self.rebuild(to).await.map(Ok)
+    }
+
     /// Applies one command. The outer error means the consumer is gone (the task ends); the
     /// inner one is a refusal that changed nothing and goes back to the caller.
     async fn apply(&mut self, cmd: Command) -> Result<Result<(), String>, Closed> {
@@ -538,6 +583,15 @@ impl Driver {
                 self.reanchor();
             }
             Command::Seek(t) => return self.seek(t).await.map(Ok),
+            Command::Scope(scope) => {
+                let scoped = self.rescope(scope).await?;
+                if scoped.is_err()
+                    && let Some(to) = self.pending_target.take()
+                {
+                    self.catch_up(to).await?;
+                }
+                return Ok(scoped);
+            }
             Command::Day(day) => {
                 let switched = self.switch_day(day).await?;
                 // A refused day changed nothing, but it may have stopped a catch-up part-way
@@ -651,6 +705,16 @@ pub fn spawn(
     let state = d.state.subscribe();
     tokio::spawn(async move {
         let start = d.opts.start.unwrap_or(d.core.start());
+        // A scoped start (the quick mode kept across a restart): the consumer learns the scope
+        // here, since the provider's own description does not carry it.
+        if d.core.source().scope().is_some()
+            && d.out
+                .send(FeedItem::Source(Arc::new(d.core.source().info())))
+                .await
+                .is_err()
+        {
+            return;
+        }
         if d.rewind(start).await.is_err() {
             return;
         }

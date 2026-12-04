@@ -654,6 +654,7 @@ async fn a_day_switch_moves_rest_to_the_new_day() {
             label: "archive 2026-10-14".into(),
             symbols: vec!["ABCD".into(), "WXYZ".into()],
             fixture: false,
+            scope: None,
         },
     )));
     let d = f.sim.day_info();

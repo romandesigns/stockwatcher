@@ -94,7 +94,7 @@ use paper_broker::{Broker, CommandError, Fill};
 use provider_sim::{Sim, SimConfig};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -839,6 +839,10 @@ pub(crate) struct Inner {
     clock: Mutex<Option<ClockState>>,
     pub(crate) tx: broadcast::Sender<Arc<Outbound>>,
     control: Option<ReplayHandle>,
+    /// The replay's quick "this stock" mode ([`ReplayScope`]); whole market when unset.
+    scope: Mutex<ReplayScope>,
+    /// Where the quick mode's choice is kept across restarts ([`Market::restore_scope`]).
+    scope_file: std::sync::OnceLock<std::path::PathBuf>,
     bin: Price,
     band: PriceBand,
     /// The one paper account (single-user app). Never locked while `core` is held, or the other
@@ -1095,6 +1099,9 @@ struct ClockMessage<'a> {
     #[serde(rename = "type")]
     kind: &'static str,
     clock: &'a ClockInfo,
+    /// A replay's mode ([`ReplayScope`], `replay.scope.v1`): `"chart"` or `"market"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<&'static str>,
 }
 
 /// A snapshot's session schedule (`sessions.v1`) extended to the market clock's trading date
@@ -1184,6 +1191,35 @@ fn unavailable_detection_clock(cfg: &MarketConfig, mode: ClockMode) -> UnixNanos
         .unwrap_or_else(|| UnixNanos(crate::observe::wall_now()))
 }
 
+/// The Practice page's quick "this stock" mode (`replay.control {action: "scope"}`, owner
+/// 2026-12-03: "clicking the play button takes a long time for things to start happening").
+///
+/// A whole-market day switch rebuilds every symbol's day up to the start time before anything
+/// moves: measured 2026-12-03, ~45 s for an imported day and ~3 min for a recorded one on a
+/// desktop, minutes more in production, and whole-market play at the open runs at about real
+/// time whatever speed is asked, so no background catch-up could join a replay already playing
+/// at 10x. Scoped, the replay reads only the stocks on the charts ([`market_replay::Scope`]), so
+/// a day switch, a seek or a new stock rebuilds in milliseconds and Play moves at once. What it
+/// costs is the market-wide panels: they see only the scoped stocks.
+///
+/// The scope follows the charts: a chart that asks for a stock of the day outside the scope gets
+/// an empty chart at once, the scope grows by that stock (one `Scope` command), and the rebuild's
+/// closing resync sends the real one. A rescope of the same day keeps the paper account (time
+/// did not move, the scoped stocks' tape is the same); a day switch still resets it.
+/// `welcome.features`: the replay takes `replay.control {action: "scope"}` and names its mode in
+/// `replay.clock` ([`ReplayScope`]).
+pub const SCOPE_FEATURE: &str = "replay.scope.v1";
+
+#[derive(Default)]
+struct ReplayScope {
+    /// The stocks the replay reads; `None` = the whole market.
+    symbols: Option<Arc<BTreeSet<String>>>,
+    /// Stocks a chart asked for that the scope does not read yet (each asked once).
+    asked: BTreeSet<String>,
+    /// The `Reset` behind a same-day rescope's `Source`: the paper account stays.
+    keep_paper: bool,
+}
+
 impl Market {
     fn build(
         mode: ClockMode,
@@ -1217,6 +1253,8 @@ impl Market {
             clock: Mutex::new(None),
             tx: broadcast::channel(BROADCAST_CAPACITY).0,
             control,
+            scope: Mutex::new(ReplayScope::default()),
+            scope_file: std::sync::OnceLock::new(),
             bin: ChartEngine::default().config().profile_bin,
             band,
             paper: Mutex::new(Broker::new()),
@@ -3521,7 +3559,7 @@ impl Market {
     }
 
     pub fn clock_frame(&self) -> Option<String> {
-        self.clock().map(|c| clock_frame(&c))
+        self.clock().map(|c| clock_frame(&c, self.scope_mode()))
     }
 
     /// The current provider description (a cheap `Arc` clone; the lock is released at once).
@@ -3556,6 +3594,101 @@ impl Market {
     pub fn is_candidate(&self, symbol: &str) -> bool {
         let core = self.0.core.lock().expect("core lock");
         Self::candidate_in(&core, self.0.band, symbol)
+            || (self.known(&core, symbol) && self.candidates_out_of_scope()(symbol))
+    }
+
+    /// In the quick mode ([`ReplayScope`]), which stocks of the day outside the scope are still
+    /// candidates: those whose previous close is inside the band. They have no price here (they
+    /// are not replayed), but the ticker search must still offer them, and opening one scopes it
+    /// in. Built once per list (the scope, the day and the closes read once), for symbols the
+    /// caller already knows to be the day's. Whole market: none.
+    fn candidates_out_of_scope(&self) -> impl Fn(&str) -> bool + use<> {
+        let scope = self.0.scope.lock().expect("scope lock").symbols.clone();
+        let day = self.info().and_then(|i| i.day);
+        let closes = scope.as_ref().map(|_| self.current_closes());
+        let band = self.0.band;
+        move |symbol: &str| match (&scope, day, &closes) {
+            (Some(scope), Some(day), Some(closes)) if !scope.contains(symbol) => closes
+                .before(symbol, day)
+                .is_some_and(|(_, p)| band.contains(p)),
+            _ => false,
+        }
+    }
+
+    /// A stock of the replay's day that the quick mode does not read (yet).
+    fn out_of_scope(&self, core: &Core, symbol: &str) -> bool {
+        let scoped_out = self
+            .0
+            .scope
+            .lock()
+            .expect("scope lock")
+            .symbols
+            .as_ref()
+            .is_some_and(|s| !s.contains(symbol));
+        scoped_out && self.known(core, symbol)
+    }
+
+    /// Puts back the quick mode chosen before a restart (`file` holds `chart` or `market`) and
+    /// remembers `file` for the next choice. Nothing to do without a replay or a saved choice.
+    pub async fn restore_scope(&self, file: std::path::PathBuf) {
+        if self.0.control.is_none() {
+            return;
+        }
+        let saved = std::fs::read_to_string(&file).ok();
+        let _ = self.0.scope_file.set(file);
+        if saved.as_deref().map(str::trim) == Some("chart") {
+            match self.queue_control("scope", Some(&json!("chart"))).await {
+                Ok(_) => tracing::info!("replay: the quick mode (this stock) restored"),
+                Err(e) => {
+                    tracing::warn!(error = ?e, "replay: the quick mode could not be restored")
+                }
+            }
+        }
+    }
+
+    /// Writes the mode a `scope` control chose, for [`Market::restore_scope`].
+    fn save_scope(&self, mode: &str) {
+        if let Some(file) = self.0.scope_file.get()
+            && let Err(e) = std::fs::write(file, mode)
+        {
+            tracing::warn!(file = %file.display(), error = %e, "replay: the quick mode choice was not saved");
+        }
+    }
+
+    /// The quick mode's scope: the stocks read, or `None` for the whole market.
+    pub fn scope(&self) -> Option<Vec<String>> {
+        self.0
+            .scope
+            .lock()
+            .expect("scope lock")
+            .symbols
+            .as_ref()
+            .map(|s| s.iter().cloned().collect())
+    }
+
+    /// A chart asked for `symbol`, outside the scope: grow the scope by it, once. The command
+    /// goes to the replay without waiting (this runs under the core lock); the rebuild's resync
+    /// sends the chart its candles.
+    fn ask_scope(&self, symbol: &str) {
+        let Some(handle) = &self.0.control else {
+            return;
+        };
+        let mut sc = self.0.scope.lock().expect("scope lock");
+        let Some(current) = sc.symbols.clone() else {
+            return;
+        };
+        if !sc.asked.insert(symbol.to_string()) {
+            return;
+        }
+        let mut next: Vec<String> = current.iter().cloned().collect();
+        next.extend(sc.asked.iter().cloned());
+        next.sort();
+        next.dedup();
+        if let Err(e) = handle.try_command(Command::Scope(Some(next))) {
+            // The replay's queue is full or it stopped: let a later ask try again.
+            sc.asked.remove(symbol);
+            tracing::warn!(symbol, error = %e, "replay: could not scope a stock in");
+        }
     }
 
     fn candidate_in(core: &Core, band: PriceBand, symbol: &str) -> bool {
@@ -3567,10 +3700,11 @@ impl Market {
     /// The candidates: symbols currently inside the price band, sorted. This is the only symbol
     /// list clients get; out-of-band stocks never reach them.
     pub fn symbols(&self) -> Vec<String> {
+        let outside = self.candidates_out_of_scope();
         let core = self.0.core.lock().expect("core lock");
         self.all_symbols(&core)
             .into_iter()
-            .filter(|s| Self::candidate_in(&core, self.0.band, s))
+            .filter(|s| Self::candidate_in(&core, self.0.band, s) || outside(s))
             .collect()
     }
 
@@ -4000,6 +4134,10 @@ impl Market {
                     self.0.rocket_print_sec.store(i64::MIN, Ordering::Relaxed);
                 }
                 self.refresh_detection(true);
+                // A rescope ([`ReplayScope`]) did not move time: the account stays.
+                if std::mem::take(&mut self.0.scope.lock().expect("scope lock").keep_paper) {
+                    return;
+                }
                 // Time travel resets the account (contract). Announced now rather than at the
                 // rebuild's end: the flat account is already the truth, and a command arriving
                 // mid-rebuild then works on it.
@@ -4020,7 +4158,7 @@ impl Market {
                 self.publish_paper(&paper, &[]);
             }
             FeedItem::Clock(c) => {
-                let frame = clock_frame(&c);
+                let frame = clock_frame(&c, self.scope_mode());
                 let now = c.now;
                 *self.0.clock_set.lock().expect("clock stamp") = Some(std::time::Instant::now());
                 *self.0.clock.lock().expect("clock lock") = Some(c);
@@ -4063,9 +4201,33 @@ impl Market {
                 }
             }
             FeedItem::Source(src) => {
+                let same_day = self.info().and_then(|i| i.day) == Some(src.day);
+                let scope = src
+                    .scope
+                    .as_ref()
+                    .map(|v| Arc::new(v.iter().cloned().collect::<BTreeSet<_>>()));
+                let rescoped = {
+                    let mut sc = self.0.scope.lock().expect("scope lock");
+                    let changed = sc.symbols != scope;
+                    sc.asked
+                        .retain(|s| !scope.as_ref().is_some_and(|set| set.contains(s)));
+                    if scope.is_none() {
+                        sc.asked.clear();
+                    }
+                    sc.symbols = scope;
+                    // Same day, another scope: a rescope ([`ReplayScope`]), not a day switch.
+                    sc.keep_paper = same_day && changed;
+                    sc.keep_paper
+                };
+                if rescoped {
+                    tracing::info!(day = %src.day, scope = ?src.scope, "replay rescoped");
+                    *self.0.info.lock().expect("info lock") =
+                        Some(Arc::new(ProviderInfo::replay(&src)));
+                    return;
+                }
                 // A day switch. Only the description changes here; the `Reset` right behind it
                 // drops the old day's derived state and the closing `Clock` resyncs every client.
-                tracing::info!(day = %src.day, source = %src.label, symbols = src.symbols.len(), "replay switched day");
+                tracing::info!(day = %src.day, source = %src.label, symbols = src.symbols.len(), scope = ?src.scope, "replay switched day");
                 // Before the `Reset` behind it builds the new day's board: a day imported since
                 // the last check gets the closes file that came with it.
                 self.refresh_archive_meta();
@@ -4379,13 +4541,23 @@ impl Market {
         let clock = clock_state.as_ref().map(clock_info);
         let mut guard = self.0.core.lock().expect("core lock");
         let core = &mut *guard;
-        if self.known(core, symbol) && !Self::candidate_in(core, self.0.band, symbol) {
+        // The quick mode ([`ReplayScope`]): a stock of the day it does not read yet gets an empty
+        // chart now and is scoped in; the rebuild's resync then sends the real one.
+        let scoping = self.out_of_scope(core, symbol);
+        if scoping {
+            self.ask_scope(symbol);
+        } else if self.known(core, symbol) && !Self::candidate_in(core, self.0.band, symbol) {
             return Err(SnapshotError::OutsidePriceBand);
         }
         // Live: a symbol whose history is still in the archive gets an empty chart now and its
         // load jumps the queue; the `Loaded` broadcast then sends this connection the real one.
         crate::history::request_load(self, core, symbol);
-        let mut snap = match core.engine.snapshot(symbol, tf, Some(bin)) {
+        let found = if scoping {
+            None
+        } else {
+            core.engine.snapshot(symbol, tf, Some(bin))
+        };
+        let mut snap = match found {
             Some(s) => s,
             None if !self.known(core, symbol) => {
                 return Err(SnapshotError::UnknownSymbol);
@@ -4632,14 +4804,28 @@ impl Market {
         &self,
         action: &str,
         value: Option<&Value>,
-    ) -> Result<
-        impl std::future::Future<Output = Result<ClockState, ControlError>> + Send + 'static,
-        ControlError,
-    > {
+    ) -> Result<QueuedControl, ControlError> {
         let Some(handle) = &self.0.control else {
             return Err(ControlError::NotReplay);
         };
-        let cmd = parse_control(action, value).map_err(ControlError::BadRequest)?;
+        let cmd = if action == "scope" {
+            let cmd = self
+                .scope_command(value)
+                .map_err(ControlError::BadRequest)?;
+            if let Some(mode) = value.and_then(Value::as_str) {
+                self.save_scope(mode);
+            }
+            match cmd {
+                Some(cmd) => cmd,
+                // Already in that mode: answered with the state as it is, nothing rebuilt.
+                None => {
+                    let state = handle.state();
+                    return Ok(Box::pin(async move { Ok(state) }));
+                }
+            }
+        } else {
+            parse_control(action, value).map_err(ControlError::BadRequest)?
+        };
         // Only days the catalog offers: the driver could open any archive day with a manifest,
         // but the app must not be able to reach one the menu would never show.
         if let (Command::Day(day), Some(days)) = (&cmd, &self.0.days)
@@ -4648,7 +4834,56 @@ impl Market {
             return Err(ControlError::UnknownDay(day.to_string()));
         }
         let applied = handle.enqueue(cmd).await.map_err(control_failed)?;
-        Ok(async move { applied.await.map_err(control_failed) })
+        Ok(Box::pin(
+            async move { applied.await.map_err(control_failed) },
+        ))
+    }
+
+    /// `replay.control {action: "scope", value: "chart" | "market"}` ([`ReplayScope`]): `chart`
+    /// scopes the replay to the stocks the charts show now (each chart opened later scopes its
+    /// stock in), `market` goes back to the whole market. `None` when the replay is already in
+    /// that mode.
+    fn scope_command(&self, value: Option<&Value>) -> Result<Option<Command>, String> {
+        let scoped = self.scope().is_some();
+        match value.and_then(Value::as_str) {
+            Some("chart") if scoped => Ok(None),
+            Some("chart") => {
+                let mut watched: Vec<String> = self
+                    .0
+                    .core
+                    .lock()
+                    .expect("core lock")
+                    .chart_watch
+                    .keys()
+                    .cloned()
+                    .collect();
+                watched.sort();
+                Ok(Some(Command::Scope(Some(watched))))
+            }
+            Some("market") if !scoped => Ok(None),
+            Some("market") => Ok(Some(Command::Scope(None))),
+            _ => Err("scope needs a value (\"chart\" or \"market\")".into()),
+        }
+    }
+
+    /// The mode named in `replay.clock` (replay only).
+    fn scope_mode(&self) -> Option<&'static str> {
+        (self.0.mode == ClockMode::Replay).then(|| {
+            if self.scope().is_some() {
+                "chart"
+            } else {
+                "market"
+            }
+        })
+    }
+
+    /// `scope` in `/api/replay/state`: `"chart"` (the quick mode, with the
+    /// stocks it reads) or `"market"`.
+    fn scope_json(&self) -> Value {
+        match self.scope() {
+            Some(symbols) => json!({"mode": "chart", "symbols": symbols}),
+            None => json!({"mode": "market"}),
+        }
     }
 
     /// The replayable days (empty in live mode and for sessions without an archive).
@@ -6185,6 +6420,7 @@ impl Market {
             "fixture": info.is_some_and(|i| i.fixture),
             "symbols": self.symbols(),
             "controllable": self.0.control.is_some(),
+            "scope": self.scope_json(),
             "clock": clock.as_ref().map(clock_info),
             "start": clock.as_ref().and_then(|c| c.start).map(UnixNanos::millis),
             "end": clock.as_ref().and_then(|c| c.end).map(UnixNanos::millis),
@@ -6211,12 +6447,13 @@ impl Market {
     /// Whether a rebuild is under way, the candidates (sorted) and how many symbols are known,
     /// from one pass under the core lock.
     fn symbol_parts(&self) -> (bool, Vec<String>, usize) {
+        let outside = self.candidates_out_of_scope();
         let core = self.0.core.lock().expect("core lock");
         let all = self.all_symbols(&core);
         let total = all.len();
         let candidates = all
             .into_iter()
-            .filter(|s| Self::candidate_in(&core, self.0.band, s))
+            .filter(|s| Self::candidate_in(&core, self.0.band, s) || outside(s))
             .collect();
         (core.rebuilding, candidates, total)
     }
@@ -6748,10 +6985,16 @@ fn revision_admit(e: &MarketEvent) -> UnixNanos {
     }
 }
 
-fn clock_frame(c: &ClockState) -> String {
+/// A queued `replay.control`'s outcome ([`Market::queue_control`]).
+pub type QueuedControl = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<ClockState, ControlError>> + Send + 'static>,
+>;
+
+fn clock_frame(c: &ClockState, scope: Option<&'static str>) -> String {
     serde_json::to_string(&ClockMessage {
         kind: "replay.clock",
         clock: &clock_info(c),
+        scope,
     })
     .expect("clock serializes")
 }
