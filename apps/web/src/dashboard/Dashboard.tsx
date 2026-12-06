@@ -13,28 +13,12 @@ import { openTickerChart } from "../nav/openTicker.ts";
 import { useHasRail } from "../nav/navRail.ts";
 import { SettingsButton } from "../nav/settings.tsx";
 import { getAppStore, useApp } from "../state/store.ts";
-import { ChartCell } from "./ChartCell.tsx";
+import { ChartGrid } from "./ChartGrid.tsx";
 import { DashboardPanels } from "./DashboardPanels.tsx";
 import { useRunnersToasts } from "./runnersToasts.ts";
 import { LinkChartsToggle } from "./LinkChartsToggle.tsx";
 import { MultiViewMenu } from "./MultiViewMenu.tsx";
-
-/**
- * The panel's grid by chart count, laid out by the PANEL's own width (container queries, so the
- * nav rail and the window both count): below 48rem every count stacks, one chart
- * per row; from 48rem two columns (three charts: two over one wide); from 72rem three charts sit
- * side by side. Rows share the height. Where the side panels stack below, a row never shrinks
- * below 18rem and the panel scrolls on to them; in the wide layout rows shrink to 8rem instead,
- * so the dashboard fits the window and never scrolls as a whole.
- */
-const GRID: Readonly<Record<number, string>> = {
-  1: "",
-  2: "@3xl/panel:grid-cols-2",
-  3: "@3xl/panel:grid-cols-2 @6xl/panel:grid-cols-3",
-  4: "@3xl/panel:grid-cols-2",
-};
-/** The third of three charts spans the row in two columns, and is one of three in three. */
-const SPAN_THIRD = "@3xl/panel:col-span-2 @6xl/panel:col-span-1";
+import { selectionLabel as describeSelection, usePanel } from "./usePanel.ts";
 
 /**
  * The main page (owner, 2026-10-18): a panel of 1–4 charts in their own containers, a multi-view
@@ -50,14 +34,11 @@ export function Dashboard({ choice, feed }: Connection) {
   const hasRail = useHasRail();
   // The header pill the quick-open panel drops into.
   const pillRef = useRef<HTMLButtonElement>(null);
-  const dashboard = useApp((s) => s.dashboard);
-  const selected = useApp((s) => s.dashboardSelected);
-  // Every chart a picked ticker loads into: one, or more after Shift+click (owner, 2026-11-15).
-  const selection = useApp((s) => s.dashboardSelection);
+  // The panel (app-state `dashboard`): every chart a picked ticker loads into is the selection, one
+  // or more after Shift+click (owner, 2026-11-15); the grid itself is the shared ChartGrid.
+  const { panel: dashboard, selected, selection } = usePanel("dashboard");
   const searchOpen = useApp((s) => s.searchOpen);
   const recents = useApp((s) => s.searchRecents);
-  // Whether a chart has focus (its ring shows): see the click-away effect below.
-  const [focused, setFocused] = useState(false);
   const [detectionSelection, setDetectionSelection] = useState<{ index: number; symbol: string; episodeId: string; runEpoch: string } | null>(null);
   // The trading day the charts' clock is on: the candidates follow it (a day switch, a new session).
   const [clockDay, setClockDay] = useState<string | null>(null);
@@ -97,57 +78,13 @@ export function Dashboard({ choice, feed }: Connection) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [app]);
-  const pickFor = useCallback(
-    (index: number) => {
-      app.selectDashboardChart(index);
-      setFocused(true);
-      app.setSearchOpen(true);
-    },
-    [app],
-  );
   const onDay = useCallback((day: string | null) => {
     if (day) setClockDay(day);
   }, []);
 
-  // The ring shows only while a chart has focus (owner, 2026-10-18: clicking away drops the
-  // border). The selection itself stays, so a ticker picked later still loads where it did. A
-  // press in a popup (the search panel, a menu) is not "away": it is how a ticker gets picked.
-  // A plain press selects that chart alone; Shift+press adds it to the selection or takes it out
-  // (owner, 2026-11-15), so one ticker pick then loads into every selected chart. Focus arriving
-  // by keyboard (Tab) selects a chart only when it is not already selected, so tabbing through a
-  // multi-selection keeps it.
-  const select = useCallback(
-    (index: number, extend: boolean) => {
-      if (extend) app.toggleDashboardChart(index);
-      else app.selectDashboardChart(index);
-      setFocused(true);
-    },
-    [app],
-  );
-  const focusSelect = useCallback(
-    (index: number) => {
-      if (!getAppStore().getState().dashboardSelection.includes(index)) app.selectDashboardChart(index);
-      setFocused(true);
-    },
-    [app],
-  );
-  useEffect(() => {
-    const onDown = (e: PointerEvent) => {
-      const t = e.target as Element | null;
-      if (t?.closest?.('[data-chart-cell], [role="dialog"], [role="menu"], [role="listbox"]')) return;
-      setFocused(false);
-    };
-    document.addEventListener("pointerdown", onDown, true);
-    return () => document.removeEventListener("pointerdown", onDown, true);
-  }, []);
-
   // Which charts the next ticker loads into, in words: all of them while linked, else the selection.
-  const chosen = [...selection].filter((i) => i < dashboard.count).sort((a, b) => a - b);
-  const selectionLabel = dashboard.linked
-    ? "All charts linked"
-    : chosen.length > 1
-      ? `Charts ${chosen.map((i) => i + 1).join(", ")} selected`
-      : `Chart ${selected + 1} selected`;
+  const selectionLabel = describeSelection(dashboard, selection, selected);
+  const openSearch = useCallback(() => app.setSearchOpen(true), [app]);
 
   // The live market lists nothing before a session's first trade, and all weekend: say so instead
   // of four charts waiting on symbols that cannot load.
@@ -214,31 +151,7 @@ export function Dashboard({ choice, feed }: Connection) {
               </p>
             </div>
           ) : (
-        // A chart row keeps 18rem where the panels stack (the page scrolls on to them), but beside
-        // the right column and over the bottom row it shrinks to fit the window: a short window
-        // must not make the whole dashboard scroll (owner, 2026-10-31).
-        <div role="group" aria-label="Charts" className={cn("grid min-w-0 flex-1 auto-rows-[minmax(18rem,1fr)] gap-2 @4xl/panel:auto-rows-[minmax(8rem,1fr)]", GRID[dashboard.count])}>
-          {shown.map((symbol, i) => (
-            <div key={i} className={cn("flex min-h-0 min-w-0 flex-col", dashboard.count === 3 && i === 2 && SPAN_THIRD)}>
-              <ChartCell
-                index={i}
-                slot={dashboard.slots[i]!}
-                symbol={symbol}
-                feed={feed}
-                trading={trading}
-                selected={dashboard.linked || selection.includes(i)}
-                showSelection={dashboard.count > 1 && focused}
-                multi={dashboard.count > 1}
-                fixture={current.fixtureData}
-                onSelect={select}
-                onFocusSelect={focusSelect}
-                onPickTicker={pickFor}
-                onDay={onDay}
-                detectionSelection={detectionSelection?.index === i && detectionSelection.symbol === symbol ? detectionSelection : undefined}
-              />
-            </div>
-          ))}
-        </div>
+        <ChartGrid kind="dashboard" shown={shown} feed={feed} trading={trading} fixture={current.fixtureData} onSearch={openSearch} onDay={onDay} detectionSelection={detectionSelection} />
           )}
         </DashboardPanels>
       </ScrollArea>
