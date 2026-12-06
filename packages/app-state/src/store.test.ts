@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_TOOLBOX_PHONE, drawingsNs, drawingsToDoc, INDICATOR_PRESETS, replaceIndicator, resetIndicator, SYNC_NS, toggleIndicator, type Drawing, type IndicatorSpec } from "@stockwatcher/chart-core";
 import { applyPatch, createSettingsSync, type SettingsClientMessage } from "@stockwatcher/shared";
-import { APP_NS, DEFAULT_VIEW, parseDashboard, parseFavorites, parseSearchRecents, parseSymbol, parseTradeQty, parseView } from "./namespaces.ts";
+import { APP_NS, DEFAULT_VIEW, parseDashboard, parseFavorites, parseSearchRecents, parseSymbol, parseTradeQty, parseView, visibleSlots } from "./namespaces.ts";
 import { createAppStore, shownTicker, type DevicePrefs } from "./store.ts";
 
 /** A store on a real (offline) sync engine, plus a way to play another device's write. */
@@ -228,6 +228,90 @@ describe("app store: explicit picks (owner, 2026-10-23)", () => {
     expect(shownTicker(r.s().dashboard.slots[0]!.symbol!, ["FXLO"], r.s().picked)).toBe("FXLO");
     r.s().loadIntoSelected("FXHI");
     expect(shownTicker(r.s().dashboard.slots[0]!.symbol!, ["FXLO"], r.s().picked)).toBe("FXHI");
+  });
+});
+
+describe("app store: the practice panel (owner, 2026-12-05)", () => {
+  test("its own synced namespace: nothing done on it moves the live dashboard, and back", () => {
+    const r = rig();
+    const p = r.s().panels.practice;
+    p.setCount(3);
+    p.select(2);
+    p.loadIntoSelected("aal");
+    p.setTimeframe(2, "5m");
+    p.setLinked(true);
+    expect(r.s().practice.count).toBe(3);
+    expect(r.s().practice.slots[2]).toEqual({ symbol: "AAL", timeframe: "5m", indicators: null, layers: null });
+    expect(r.s().practiceSelected).toBe(2);
+    expect(r.sync.get(APP_NS.practice)).toMatchObject({ count: 3, linked: true });
+    // The dashboard is untouched: its document, its selection.
+    expect(r.sync.get(APP_NS.dashboard)).toBeUndefined();
+    expect(r.s().dashboard.count).toBe(1);
+    expect(r.s().dashboardSelected).toBe(0);
+    r.s().setDashboardCount(4);
+    r.s().selectDashboardChart(1);
+    r.s().loadIntoSelected("tsla");
+    expect(r.s().practice.slots.map((s) => s.symbol)).toEqual([null, null, "AAL", null]);
+    expect(r.s().practiceSelected).toBe(2);
+    // A pick on either panel is still this device's pick and a recent.
+    expect(r.s().searchRecents).toEqual(["TSLA", "AAL"]);
+  });
+
+  test("linked loads every chart shown; Shift+click selections load each selected chart", () => {
+    const r = rig();
+    const p = r.s().panels.practice;
+    p.setCount(4);
+    p.select(1);
+    p.toggle(3);
+    p.loadIntoSelected("CJMB");
+    expect(r.s().practice.slots.map((s) => s.symbol)).toEqual([null, "CJMB", null, "CJMB"]);
+    p.toggle(3);
+    expect(r.s().practiceSelection).toEqual([1]);
+    p.toggle(1);
+    expect(r.s().practiceSelection).toEqual([1]);
+    p.setLinked(true);
+    p.loadIntoSelected("SMPL");
+    expect(r.s().practice.slots.map((s) => s.symbol)).toEqual(["SMPL", "SMPL", "SMPL", "SMPL"]);
+  });
+
+  test("another device shrinking it keeps the selection inside the count", () => {
+    const r = rig();
+    r.remote(APP_NS.practice, { count: 4, slots: [] });
+    r.s().panels.practice.select(3);
+    r.remote(APP_NS.practice, { count: 2, slots: [] });
+    expect(r.s().practiceSelected).toBe(1);
+    expect(r.s().practiceSelection).toEqual([1]);
+  });
+
+  test("before the namespace exists, the first chart is the old single practice chart (view), and the first write keeps it", () => {
+    const r = rig();
+    r.remote(APP_NS.view, { symbol: "AAL", timeframe: "5m", bin: 0.01 });
+    expect(r.s().practice.slots[0]).toMatchObject({ symbol: "AAL", timeframe: "5m" });
+    r.s().panels.practice.setCount(2);
+    const stored = r.sync.get(APP_NS.practice) as { count: number; slots: unknown[] };
+    expect(stored.count).toBe(2);
+    expect(stored.slots[0]).toMatchObject({ symbol: "AAL", timeframe: "5m" });
+    // From then on the practice panel is its own: the view moving does not move it.
+    r.remote(APP_NS.view, { symbol: "TSLA", timeframe: "1m", bin: 0.01 });
+    expect(r.s().practice.slots[0]!.symbol).toBe("AAL");
+  });
+
+  test("the phone shows the selected chart and its neighbours, as many as fit", () => {
+    expect(visibleSlots(4, 0, 1)).toEqual([0]);
+    expect(visibleSlots(4, 3, 1)).toEqual([3]);
+    expect(visibleSlots(4, 0, 2)).toEqual([0, 1]);
+    expect(visibleSlots(4, 1, 2)).toEqual([0, 1]);
+    expect(visibleSlots(4, 2, 2)).toEqual([1, 2]);
+    expect(visibleSlots(4, 3, 2)).toEqual([2, 3]);
+    expect(visibleSlots(1, 0, 2)).toEqual([0]);
+    expect(visibleSlots(2, 5, 2)).toEqual([0, 1]);
+  });
+
+  test("a practice chart's own indicators start from the shared list", () => {
+    const r = rig();
+    r.s().panels.practice.setIndicators(1, [INDICATOR_PRESETS[0]!]);
+    expect(r.s().practice.slots[1]!.indicators).toHaveLength(1);
+    expect(r.s().dashboard.slots[1]!.indicators).toBeNull();
   });
 });
 

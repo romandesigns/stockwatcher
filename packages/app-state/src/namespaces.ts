@@ -12,12 +12,18 @@ import { MAX_FAVORITES, MAX_TICKER_RECENTS } from "@stockwatcher/shared";
 // - `searchRecents` recently opened tickers, newest first.
 // - `dashboard`     the main page's multi-chart panel: how many charts (1–4) and each slot's ticker
 //                   and timeframe (owner, 2026-10-18). Which chart is selected stays per device.
+// - `practice`      the practice page's own multi-chart panel (owner, 2026-12-05: "the multi
+//                   charting feature on the practice page with its associated behaviours"). The
+//                   dashboard's document shape, in its own namespace: the practice page reads the
+//                   replay market, the dashboard the live one, and a ticker or count changed on one
+//                   never moves the other (stockwatcher-live-vs-replay). Selection per device.
 
 export const APP_NS = {
   view: "view",
   tradeQty: "tradeQty",
   searchRecents: "searchRecents",
   dashboard: "dashboard",
+  practice: "practice",
   // The Favorites panel's list (owner, 2026-10-26), in the owner's order. The server reads it
   // too: it builds the panel's rows (crates/server/src/favorites.rs, same validation).
   favorites: "favorites",
@@ -109,6 +115,27 @@ export function parseDashboard(raw: unknown): DashboardState {
   // `source: "replay"` from before is dropped here: it reads as live, and the next write of the
   // panel leaves it out. Replay data appears only on the practice page (the Chart nav item).
   return { count, slots, linked: raw.linked === true };
+}
+
+/**
+ * A multi-chart panel's document: the dashboard's and the practice page's share one shape and one
+ * parser, so every rule (1–4 charts, slots kept past the count, the paperclip) is the same on both.
+ */
+export type PanelState = DashboardState;
+export type PanelSlot = DashboardSlot;
+export const parsePanel = parseDashboard;
+
+/**
+ * Which of a panel's charts a screen with room for `room` of them shows: the selected chart always,
+ * with its neighbours, in slot order (the phone: one chart on the Fold's cover screen, up to two
+ * unfolded, owner 2026-10-19, while the panel itself may hold four from the desktop). The charts
+ * not shown keep their tickers and are one tap away (the phone's chart switcher).
+ */
+export function visibleSlots(count: number, selected: number, room: number): number[] {
+  const n = Math.max(1, Math.min(count, room));
+  const sel = Math.max(0, Math.min(selected, count - 1));
+  const start = Math.max(0, Math.min(sel - (n - 1), count - n));
+  return Array.from({ length: n }, (_, i) => start + i);
 }
 
 /** The favorites list: valid tickers, first occurrence kept, in order, at most MAX_FAVORITES. */
