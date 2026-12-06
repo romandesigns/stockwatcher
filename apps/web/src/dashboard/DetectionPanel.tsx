@@ -1,8 +1,10 @@
 import { formatEtMillis, formatEtTime } from "@stockwatcher/chart-core";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger, OptionSelect, ScrollArea, Tip, cn } from "@stockwatcher/chart-web/ui";
-import { DETECTION_FILTERS, detectionEvidenceValue, detectionFamilyLabel, detectionPrice, detectionRowView, detectionStateLabel, detectionView, detectionViewCounts, groupDetections, type DetectionEpisode, type DetectionEvidence, type DetectionFilter, type DetectionGroup, type DetectionRowView, type DetectionState, type DetectionTone } from "@stockwatcher/shared";
+import { DETECTION_FILTERS, detectionEvidenceValue, detectionFamilyLabel, detectionPrice, detectionRowView, detectionStateLabel, detectionView, detectionViewCounts, groupDetections, signalRowGlyphs, type DetectionEpisode, type DetectionEvidence, type DetectionFilter, type DetectionGroup, type DetectionRowView, type DetectionState, type DetectionTone } from "@stockwatcher/shared";
 import { memo, useMemo, useState } from "react";
-import { useTickerPress } from "../lib/useTickerPress.ts";
+import { Icon } from "@stockwatcher/chart-web";
+import { Glyph } from "../glyphs/Glyph.tsx";
+import { useRowValues } from "../glyphs/ValuesCard.tsx";
 import { Reveal } from "./Reveal.tsx";
 import { TriggerMeter } from "./RossPanel.tsx";
 
@@ -35,8 +37,6 @@ const TONE: Record<DetectionTone, string> = {
   muted: "text-muted-foreground",
   dim: "text-text-faint",
 };
-/** The day's gain, coloured like the Ross row's (text-good), red only when down. */
-const GAIN: Record<DetectionRowView["gainTone"], string> = { good: "text-good", critical: "text-critical", muted: "text-muted-foreground" };
 /**
  * The edge a stage earns (the Ross cue edge: a filled inset shadow, never a border). Only a
  * crossing in progress (accent, with a faint wash) and a price at the trigger (amber): a
@@ -59,9 +59,10 @@ const measured = (c: DetectionEvidence): string => {
 
 /**
  * Signals (design canvas "Detection Panel", approved 2026-10-21/22): the Detection Panel as the
- * dashboard's right column, under Favorites (DashboardPanels, owner 2026-10-30). One compact row per instrument: ticker,
- * price, age, Ross/news marks, then family · stage · level note, and the trigger meter while a
- * pullback is live. The stage labels are the Ross cue's (shared `detectionRowView`); a row's
+ * dashboard's right column, under Favorites (DashboardPanels, owner 2026-10-30). One compact row per instrument (2026-12-06,
+ * "visual, not numeric"): ticker, price dimmed, the Δ bar, Ross/news marks and the age as a time
+ * ring; then the family pictogram, the stage icon and the trigger meter while a pullback is live
+ * (the level note is the stage icon's tooltip and the values card's). The stage labels are the Ross cue's (shared `detectionRowView`); a row's
  * colour is spent only at the trigger (amber) or crossing it (accent, pulsing). The day's gain
  * follows the price (server `context.gain_bp`), and an ignition or momentum row's note is the
  * engine's recognition summary. Pressing a row draws its episode on the selected chart (faint
@@ -167,7 +168,7 @@ export function DetectionPanelView({ state, onPick, onClear }: { state: Detectio
             const selected = detail !== undefined && g.episodes.some((x) => x.episode_id === detail.episode_id);
             return (
               <li key={`${epoch}/${g.selected.instrument_id}/${g.selected.episode_id}`} className="flex flex-col gap-1">
-                <SignalRow group={g} row={detectionRowView(g, now, current, hhmm)} selected={selected} onSelect={select} />
+                <SignalRow group={g} row={detectionRowView(g, now, current, hhmm)} nowNs={now} selected={selected} onSelect={select} />
                 {selected && detail && <DetectionDetails key={`${epoch}/${detail.episode_id}`} episode={detail} developments={g.episodes.length} onRelated={(id) => setSelection({ epoch, id })} availableIds={new Set(snapshot?.episodes.map((e) => e.episode_id))} />}
               </li>
             );
@@ -187,39 +188,51 @@ export function DetectionPanelView({ state, onPick, onClear }: { state: Detectio
   );
 }
 
-const SignalRow = memo(function SignalRow({ group, row: r, selected, onSelect }: { group: DetectionGroup; row: DetectionRowView; selected: boolean; onSelect: (e: DetectionEpisode, wasSelected: boolean) => void }) {
+const SignalRow = memo(function SignalRow({ group, row: r, nowNs, selected, onSelect }: { group: DetectionGroup; row: DetectionRowView; nowNs: number; selected: boolean; onSelect: (e: DetectionEpisode, wasSelected: boolean) => void }) {
   const e = group.selected;
-  const press = useTickerPress(e.symbol, () => onSelect(e, selected));
+  // "Visual, not numeric" (owner, 2026-12-06): the family is its price-shape pictogram, the stage
+  // its icon (the note, e.g. "1.42 · 0.7% away", in its tooltip: the meter says the same), the age
+  // a time ring, NEWS the news icon; every exact value is in the values card.
+  const g = useMemo(() => signalRowGlyphs(group, r, nowNs), [group, r, nowNs]);
+  const v = useRowValues(e.symbol, () => onSelect(e, selected), g.values, `${r.family} · ${r.label}`);
   return (
-    <button
-      type="button"
-      {...press}
-      aria-pressed={selected}
-      aria-label={`${r.aria}. ${selected ? "Shown on the chart; press to clear" : "Shows it on the chart"}`}
-      className={cn(
-        "flex w-full cursor-pointer touch-manipulation flex-col gap-1 bg-bg-row px-2.5 py-2 text-left font-mono outline-none select-none transition-[background-color,box-shadow,opacity] duration-200 hover:bg-bg-raised focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
-        EDGE[r.stage],
-        selected && "bg-bg-raised",
-        r.dimmed && "opacity-60",
-      )}
-    >
-      <span className="flex items-baseline gap-1.5">
-        <span className="text-sm font-semibold">{r.symbol}</span>
-        <span className="text-[13px] tabular-nums">{r.price}</span>
-        {r.gain && <span className={cn("text-xs tabular-nums", GAIN[r.gainTone])}>{r.gain}</span>}
-        {r.ross && <span className="size-1.5 self-center rounded-full bg-primary/70" aria-hidden />}
-        {r.news && <span className="rounded bg-bg-raised px-1 py-px font-sans text-[9px] font-semibold text-muted-foreground">NEWS</span>}
-        <span className="ml-auto text-[11px] text-text-faint tabular-nums">{r.ago}</span>
-      </span>
-      <span className="flex items-center gap-1.5 overflow-hidden font-sans text-xs whitespace-nowrap">
-        <span className="shrink-0 text-muted-foreground">{r.family}</span>
-        <span className="text-text-faint" aria-hidden>·</span>
-        {r.pulse && <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-primary motion-reduce:animate-none" aria-hidden />}
-        <span className={cn("shrink-0", TONE[r.tone], r.attention && "font-semibold")}>{r.label}</span>
-        {r.note && <span className="truncate font-mono text-muted-foreground tabular-nums">{r.note}</span>}
-      </span>
-      {r.meter !== null && <TriggerMeter value={r.meter} tone={r.tone} inset={false} />}
-    </button>
+    <>
+      <button
+        type="button"
+        {...v.row}
+        aria-pressed={selected}
+        aria-label={`${r.aria}. ${selected ? "Shown on the chart; press to clear" : "Shows it on the chart"}`}
+        className={cn(
+          "@container/row flex w-full cursor-pointer touch-manipulation flex-col gap-1.5 bg-bg-row px-2.5 py-2 text-left font-mono outline-none select-none transition-[background-color,box-shadow,opacity] duration-200 hover:bg-bg-raised focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
+          EDGE[r.stage],
+          selected && "bg-bg-raised",
+          r.dimmed && "opacity-60",
+        )}
+      >
+        <span className="flex w-full min-w-0 items-center gap-1.5">
+          <span {...v.ticker} className="text-sm font-semibold">
+            {r.symbol}
+          </span>
+          <span className="hidden text-[12.5px] text-muted-foreground tabular-nums @[13rem]/row:inline">{r.price}</span>
+          <Glyph g={g.change} />
+          <Glyph g={g.ross} />
+          {r.news && (
+            <Tip label="News today: qualifying evidence">
+              <span className="inline-flex shrink-0 text-muted-foreground" role="img" aria-label="News today: qualifying evidence" data-testid="mark-news">
+                <Icon name="news" width={14} height={14} />
+              </span>
+            </Tip>
+          )}
+          <Glyph g={g.age} className="ml-auto" testId="signal-age" />
+        </span>
+        <span className="flex w-full min-w-0 items-center gap-2">
+          <Glyph g={g.family} />
+          <Glyph g={g.stage} className={TONE[r.tone]} testId="signal-stage" />
+          {r.meter !== null ? <span className="min-w-0 flex-1"><TriggerMeter value={r.meter} tone={r.tone} inset={false} /></span> : <span className="flex-1" />}
+        </span>
+      </button>
+      {v.overlay}
+    </>
   );
 });
 

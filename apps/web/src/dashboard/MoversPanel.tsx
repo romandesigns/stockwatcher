@@ -25,7 +25,9 @@ import {
   MOVER_SORT_ICON,
   MOVER_SORT_LABEL,
   moverLine,
+  moverRowGlyphs,
   moverRowMarks,
+  sideTriangleGlyph,
   moversRows,
   nextMoverSort,
   parseMoverSort,
@@ -42,7 +44,8 @@ import {
 } from "@stockwatcher/shared";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { StarButton } from "../favorites/StarButton.tsx";
-import { useTickerPress } from "../lib/useTickerPress.ts";
+import { Glyph } from "../glyphs/Glyph.tsx";
+import { useRowValues } from "../glyphs/ValuesCard.tsx";
 import { Reveal } from "./Reveal.tsx";
 import { Flame, MarksLine, RowLine } from "./RowMarks.tsx";
 
@@ -406,9 +409,9 @@ export function MoversPanelView({
   );
 }
 
-const SECTION: Record<"bull" | "bear", { title: string; dot: string }> = {
-  bull: { title: "Bull", dot: "bg-good" },
-  bear: { title: "Bear", dot: "bg-critical" },
+const SECTION: Record<"bull" | "bear", { title: string }> = {
+  bull: { title: "Bull" },
+  bear: { title: "Bear" },
 };
 
 /**
@@ -449,7 +452,8 @@ function MoverSection({
         className="flex min-h-0 flex-1 flex-col gap-1.5"
       >
         <div className="flex items-center gap-1.5 px-1">
-          <span className={cn("size-1.5 rounded-full", s.dot)} aria-hidden />
+          {/* Up / down triangles: Bull and Bear differ by shape, not only by green vs red. */}
+          <Glyph g={sideTriangleGlyph(list)} tip={false} />
           <h3
             id={titleId}
             className="m-0 text-xs font-semibold text-muted-foreground"
@@ -498,7 +502,7 @@ function MoverList({
     <ScrollArea className={cn("min-h-0", className)}>
       <ol aria-label={label} className="m-0 flex list-none flex-col gap-1 p-0">
         {rows.map((r) => (
-          <li key={r.symbol} className="relative">
+          <li key={r.symbol} className="@container/row relative">
             <MoverRowButton
               row={r}
               list={list}
@@ -537,100 +541,56 @@ const MoverRowButton = memo(function MoverRowButton({
   nowMs: number;
   onPick: (symbol: string) => void;
 }) {
-  const press = useTickerPress(r.symbol, () => onPick(r.symbol));
   const price = r.price / 1_000_000;
   const m = useMemo(
     () => moverRowMarks(price, runner, nowMs, hhmm, r.day_line),
     [price, runner, nowMs, r.day_line],
   );
+  // "Visual, not numeric" (owner, 2026-12-06): the change is the Δ bar, the dollar volume the
+  // $-traded pills, HALTED the pause glyph; each exact value is on hover and in the values card.
+  const g = useMemo(() => moverRowGlyphs(r, m, changeWord), [r, m, changeWord]);
+  const v = useRowValues(r.symbol, () => onPick(r.symbol), g.values);
   const line = useMemo(() => moverLine(r), [r]);
   const change = formatChangePct(r.chg);
   const dollars = formatDollarVolume(r.dv);
   const shown = formatPrice(price);
-  const up = r.chg > 0;
-  const down = r.chg < 0;
-  // The split note (crates/server/src/quotes.rs PcBasis): why the change may not be against the close.
-  const basis =
-    r.pcb === "split"
-      ? "vs previous close, split-adjusted"
-      : r.pcb === "guard"
-        ? "vs today's first price: the previous close is on another share basis (split)"
-        : "";
+  const tone = line?.tone === "critical" ? "text-critical" : "text-good";
   return (
-    <button
-      type="button"
-      {...press}
-      aria-label={`${r.symbol} ${shown}, ${change} ${changeWord}${basis ? ` ${basis}` : ""}, ${dollars} traded${r.halted ? ", halted" : ""}. Load into the selected chart`}
-      data-flame={m.flame?.lit || undefined}
-      className={cn(
-        "flex w-full cursor-pointer touch-manipulation flex-col justify-center gap-1 bg-bg-row py-1.5 pr-9 pl-2.5 text-left font-mono outline-none select-none transition-colors duration-150 hover:bg-bg-raised focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11 motion-reduce:transition-none",
-        m.flame?.lit && "bg-bg-raised/60",
-      )}
-    >
-      <span className="flex min-w-0 items-center gap-1.5">
-        <Flame flame={m.flame} />
-        <span className="text-sm font-semibold">{r.symbol}</span>
-        <span className="text-sm tabular-nums">{shown}</span>
-        <ChangeText
-          change={change}
-          basis={basis}
-          className={cn(
-            up ? "text-good" : down ? "text-critical" : "text-muted-foreground",
-            list === "gainers" && "font-semibold",
-          )}
-        />
-        {r.halted && (
-          <span className="rounded bg-warning px-1 py-px font-sans text-[9px] font-semibold text-background">
-            HALTED
-          </span>
+    <>
+      <button
+        type="button"
+        {...v.row}
+        aria-label={`${r.symbol} ${shown}, ${change} ${changeWord}${r.pcb ? ` (${g.change.label})` : ""}, ${dollars} traded${r.halted ? ", halted" : ""}. Load into the selected chart`}
+        data-flame={m.flame?.lit || undefined}
+        data-list={list}
+        className={cn(
+          "flex w-full cursor-pointer touch-manipulation flex-col justify-center gap-1 bg-bg-row py-1.5 pr-9 pl-2.5 text-left font-mono outline-none select-none transition-colors duration-150 hover:bg-bg-raised focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11 motion-reduce:transition-none",
+          m.flame?.lit && "bg-bg-raised/60",
         )}
-        <RowLine
-          line={line}
-          tail={m.tail}
-          label={`${dollars} traded ${changeWord}`}
-          tone={line?.tone === "critical" ? "text-critical" : "text-good"}
-          stretch
-          className="ml-auto hidden w-16 shrink-0 @xs/movers:block @sm/movers:w-24"
-        />
-        <span
-          className={cn(
-            "ml-auto shrink-0 text-xs tabular-nums @xs/movers:ml-0",
-            list === "gainers" ? "text-muted-foreground" : "text-foreground",
-          )}
-        >
-          {dollars}
+      >
+        <span className="flex min-w-0 items-center gap-1.5">
+          <Flame flame={m.flame} />
+          <span {...v.ticker} className="text-sm font-semibold">
+            {r.symbol}
+          </span>
+          {/* The one number a row keeps, dimmed; it goes first on a narrow row. */}
+          <span className="hidden text-[12.5px] text-muted-foreground tabular-nums @[13rem]/row:inline">{shown}</span>
+          <Glyph g={g.change} />
+          <Glyph g={g.halted} />
+          <RowLine
+            line={line}
+            tail={m.tail}
+            label={`${dollars} traded ${changeWord}`}
+            tone={tone}
+            stretch
+            className="ml-auto hidden w-18 shrink @[15.5rem]/row:block @xs/row:w-26"
+          />
         </span>
-      </span>
-      {/* A narrow panel (a quarter of the bottom row) has no room beside the numbers: the line
-          gets the row's full width under them instead, so every row still draws it. */}
-      <RowLine
-        line={line}
-        tail={m.tail}
-        h={18}
-        tone={line?.tone === "critical" ? "text-critical" : "text-good"}
-        stretch
-        className="w-full @xs/movers:hidden"
-      />
-      <MarksLine marks={m} />
-    </button>
+        {/* A narrow row has no room beside the ticker: the line gets the row's full width. */}
+        <RowLine line={line} tail={m.tail} h={18} tone={tone} stretch className="w-full @[15.5rem]/row:hidden" />
+        <MarksLine marks={m} lead={<Glyph g={g.dollarVolume} />} />
+      </button>
+      {v.overlay}
+    </>
   );
 });
-
-/** The day change, with a small mark and tooltip when its reference is not the plain previous close. */
-function ChangeText({
-  change,
-  basis,
-  className,
-}: {
-  change: string;
-  basis: string;
-  className: string;
-}) {
-  const text = (
-    <span className={cn("text-xs tabular-nums", className)}>
-      {change}
-      {basis && <sup className="ml-px text-[8px] text-text-faint">s</sup>}
-    </span>
-  );
-  return basis ? <Tip label={`Change ${basis}`}>{text}</Tip> : text;
-}

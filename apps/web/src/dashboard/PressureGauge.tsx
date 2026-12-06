@@ -1,4 +1,4 @@
-import { GAUGE, gaugeArc, gaugeCaption, gaugeTone } from "@stockwatcher/shared";
+import { GAUGE, gaugeArc, gaugeCaption, gaugeEnd, gaugeTone } from "@stockwatcher/shared";
 
 const TRACK = gaugeArc(GAUGE.start, GAUGE.start + GAUGE.sweep);
 
@@ -14,8 +14,9 @@ const FILL = { good: "var(--good)", critical: "var(--critical)", halted: "color-
  * The fill is the track itself, dashed to the value (`pathLength` 100), so a new reading sweeps
  * rather than jumps (CSS-transitioned; still with reduced motion).
  *
- * `compact` (the Halt watcher panel's rows, ~56 px a ring) hides the caption and draws the reading
- * larger: at that size the caption is unreadable.
+ * `compact` (the Halt watcher panel's rows, ~40 px a ring) draws no number (owner decision 7,
+ * 2026-12-06, "visual, not numeric"): the fill keeps the reading and an end dot marks it; the exact
+ * risk is in the label, the row's tooltip and its values card.
  */
 export function PressureGauge({ value, side, halted, label, stale = false, compact = false }: { value: number; side: "bull" | "bear"; halted: boolean; label: string; stale?: boolean; compact?: boolean }) {
   const v = Math.max(0, Math.min(100, Math.round(value)));
@@ -38,9 +39,12 @@ export function PressureGauge({ value, side, halted, label, stale = false, compa
         className={stale ? "transition-none" : "transition-[stroke-dasharray] duration-300 ease-out motion-reduce:transition-none"}
       />
       {compact ? (
-        <text x={GAUGE.cx} y={101} textAnchor="middle" style={{ fill: ink }} className="font-mono" fontSize={52} fontWeight={600}>
-          {v}
-        </text>
+        v > 0 && (() => {
+          const e = gaugeEnd(v);
+          // The end dot rides the fill's end; ringed in the row colour so it reads off the track.
+          // Its centre is CSS (cx/cy), so a new reading glides with the fill; still with reduced motion.
+          return <circle r={17} style={{ cx: e.x, cy: e.y, fill: FILL[gaugeTone(side, neutral)], stroke: "var(--bg-row)" }} strokeWidth={7} className={stale ? undefined : "transition-[cx,cy] duration-300 ease-out motion-reduce:transition-none"} data-testid="gauge-end" />;
+        })()
       ) : (
         <>
           <text x={GAUGE.cx} y={90} textAnchor="middle" style={{ fill: ink }} className="font-mono" fontSize={36} fontWeight={600}>
