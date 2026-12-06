@@ -18,7 +18,8 @@ test("the card collapses with no favorites and lists the synced list in order", 
 });
 
 test("a star on the chart header, the search, Runners and Ross rows; the card follows Ross and Runners on the dashboard", () => {
-  expect(read("../screens/ChartScreen.tsx")).toContain("<StarToggle symbol={active} />");
+  // The practice screen's header quote is its selected chart's (SelectedQuote, 2026-12-05).
+  expect(read("../screens/ChartScreen.tsx")).toContain("<StarToggle symbol={symbol} />");
   expect(read("../search/TickerSearchSheet.tsx")).toContain("<StarToggle symbol={t.symbol} />");
   expect(read("RocketPanel.tsx")).toContain("<StarToggle symbol={r.symbol} size={14} />");
   expect(read("RossPanel.tsx")).toContain("<StarToggle symbol={r.symbol} size={14} />");
