@@ -37,3 +37,6 @@ export * from "./quoteWarning.ts";
 export * from "./spikeWarning.ts";
 export * from "./noticeCounts.ts";
 export * from "./practice.ts";
+export * from "./glyphs.ts";
+export * from "./palette.ts";
+export * from "./rowGlyphs.ts";
