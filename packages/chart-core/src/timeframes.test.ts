@@ -82,7 +82,7 @@ describe("timeframes", () => {
       const off = computeChartModel(state("1d", false), vp, { width: 900, height: 400 });
       expect(off.slots.length).toBe(days.length);
       expect(on.slots.length).toBe(days.length);
-      const list = layoutChart(off, { ...state("1d", false), chartStyle: { sessionBreaks: true, sessionShading: true } }, DEFAULT_CHART_THEME, { width: 900, height: 400 });
+      const list = layoutChart(off, { ...state("1d", false), chartStyle: { sessionBreaks: true, sessionShading: true } }, DEFAULT_CHART_THEME);
       expect(list.filter((d) => d.kind === "line" && d.layer === "grid" && d.dash?.[0] === 4)).toEqual([]);
       expect(list.filter((d) => d.kind === "rect" && d.layer === "background")).toEqual([]);
     });
