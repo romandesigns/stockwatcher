@@ -78,9 +78,14 @@ describe("Runners panel", () => {
     expect(html).not.toContain("third");
     // The accent only on the fresh row's pulsing dot; green only on the outcome.
     expect(html.match(/text-primary/g)).toBeNull();
-    expect(html.match(/bg-primary/g)?.length).toBe(1);
-    expect(html).toContain('aria-label="Flagged under a minute ago"');
-    expect(green(html)).toBe(1);
+    // The fresh mark is now an accent ring glyph (inked by style), not a bg-primary dot.
+    expect(html.match(/bg-primary/g)).toBeNull();
+    expect(html.match(/data-testid="rocket-fresh"/g)?.length).toBe(1);
+    expect(html).toContain('aria-label="Flagged under a minute ago: just now"');
+    // The strict outcome is the race glyph now (resolved only), inked good by style, named in full.
+    expect(html.match(/data-testid="rocket-outcome"/g)?.length).toBe(1);
+    expect(html).toMatch(/aria-label="Outcome since the flag \(strict\): \+34% ✓"/);
+    expect(green(html)).toBe(0);
   });
   test("running entries (2026-10-22): a quiet source chip on every row, strongest first, measured from the entry", () => {
     const running = { id: "r", s: "TANH", kind: "running" as const, at: T - 5 * 60_000, p: 10.4, last: 11.2, pc: 8.8, score: 1.3, reasons: ["+30% off the 60-min low (needs 22%)"], outcome: { state: "pending" as const, gain: null, drawdown: null, partial: false }, state: "running" as const, from_flag_pct: 7.7 };
@@ -140,7 +145,7 @@ describe("Runners momentum rows (2026-10-22)", () => {
     expect(html).toContain("Breaking out");
     expect(html).toContain("provisional");
     expect(html).toContain("inset_3px_0_0_var(--accent)");
-    expect(html).toContain("HALTED");
+    expect(html).toContain('aria-label="Trading paused: Halted"');
     expect(html).toContain("−4.0% off high · trigger 1.15");
     // The setup as a stage mark (its meter and trigger), named in its label.
     expect(html).toContain('data-stage="armed"');
@@ -180,8 +185,9 @@ describe("Buying bursts (2026-10-22)", () => {
     expect(html).toContain("Bursts");
     expect(html).toContain("2 today");
     // The caption under the header was removed (owner, 2026-11-02).
-    expect(html).not.toContain("Heavy buying confirmed");
-    expect(html).not.toContain("Research ($0.15–$25)");
+    // (Its research note now lives in the heading's info glyph: named, not printed.)
+    expect(html).not.toContain(">Heavy buying confirmed");
+    expect(html).not.toContain(">Research ($0.15–$25)");
     expect(html.indexOf("NEWB")).toBeLessThan(html.indexOf("OLDB"));
     expect(html.indexOf("OLDB")).toBeLessThan(html.indexOf("Flags"));
     expect(html.indexOf("Flags")).toBeLessThan(html.indexOf("FLAG<"));
@@ -189,15 +195,17 @@ describe("Buying bursts (2026-10-22)", () => {
     expect(html).toContain("+18.0% since burst start · 7m ago");
     expect(html).toContain("+4.2% last 30 s");
     expect(html).toContain("−5% first");
-    expect(html).toContain("text-critical");
-    // Green only on the runner's strict tag; no "buy" advice anywhere.
-    expect(green(html)).toBe(1);
+    // The stopped burst's race glyph is inked critical (by style); no class-based green anywhere.
+    expect(html).toContain("var(--critical)");
+    expect(green(html)).toBe(0);
+    // No "buy" advice anywhere.
     expect(html).not.toMatch(/\bBuy\b|\bbuy\b/);
     // The live burst (NEWB) has the accent headline and edge; the stopped one does not.
     const newb = html.slice(html.indexOf("NEWB"), html.indexOf("OLDB"));
-    expect(newb).toContain("text-primary");
+    expect(newb).toContain("var(--accent)");
     const oldb = html.slice(html.indexOf("OLDB"), html.indexOf("Flags"));
     expect(oldb).not.toContain("text-primary");
+    expect(oldb).not.toContain("var(--accent)");
   });
 
   test("empty sections are not drawn, headings included (owner, 2026-10-22)", () => {
@@ -224,7 +232,7 @@ describe("Volume shelves on a row (2026-10-22)", () => {
     const html = render({ enabled: true, panel: { ...panel, zones: { ROCK: { bands: [], event: inShelf } } }, receivedAt: 5, connected: true });
     expect(html).toContain("In volume shelf $1.30–$1.38");
     expect(html).toContain("about 1 in 3 hold, 1 in 2 fail");
-    expect(html).toContain('data-zone="in_shelf"');
+    expect(html).toContain('data-glyph="shelf-in"');
     expect(html.match(/text-good/g)?.length).toBe(plain.match(/text-good/g)?.length);
     expect(html.match(/text-primary/g)?.length).toBe(plain.match(/text-primary/g)?.length);
     // Inside a <button> row: phrasing content only.
@@ -233,11 +241,11 @@ describe("Volume shelves on a row (2026-10-22)", () => {
   });
   test("held / lost are stated plainly; expired, no zones and garbage show nothing", () => {
     const at = (state: "held" | "lost" | "expired") => render({ enabled: true, panel: { ...panel, zones: { ROCK: { bands: [], event: { ...inShelf, state, resolved: T } } } }, receivedAt: 5, connected: true });
-    expect(at("held")).toContain("Shelf held");
-    expect(at("lost")).toContain("Shelf lost");
-    expect(at("expired")).not.toContain("data-zone");
-    expect(render({ enabled: true, panel, receivedAt: 5, connected: true })).not.toContain("data-zone");
-    expect(render({ enabled: true, panel: { ...panel, zones: { ROCK: 7 } as never }, receivedAt: 5, connected: true })).not.toContain("data-zone");
+    expect(at("held")).toContain('aria-label="Volume shelf: price came back in and held: Held"');
+    expect(at("lost")).toContain('aria-label="Volume shelf: price fell through it: Lost"');
+    expect(at("expired")).not.toContain('data-glyph="shelf-');
+    expect(render({ enabled: true, panel, receivedAt: 5, connected: true })).not.toContain('data-glyph="shelf-');
+    expect(render({ enabled: true, panel: { ...panel, zones: { ROCK: 7 } as never }, receivedAt: 5, connected: true })).not.toContain('data-glyph="shelf-');
   });
 
   test("a row whose price is in a demand zone shows the zone mark, named with its edges and hold rate", () => {

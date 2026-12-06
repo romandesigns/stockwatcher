@@ -1,10 +1,12 @@
 import { formatEtTime } from "@stockwatcher/chart-core";
 import { cn, Collapsible, CollapsibleContent, CollapsibleTrigger, ScrollArea, Tip } from "@stockwatcher/chart-web/ui";
-import { detectionFamilyLabel, detectionStateLabel, groupDetections, rocketServerNow, ROSS_NEAR_PREVIEW, rossAttention, rossFreshness, rossNearView, rossPanelMode, rossRowMarks, rossRowView, runnersBySymbol, type DetectionChannel, type RocketState, type RossNearRowView, type RossRowView, type RossTone, type RowMarks } from "@stockwatcher/shared";
+import { detectionFamilyLabel, detectionLinkGlyphs, detectionStage, detectionStageGlyphKind, detectionStateLabel, groupDetections, rossRowGlyphs, type RossGlyphs, rocketServerNow, ROSS_NEAR_PREVIEW, rossAttention, rossFreshness, rossNearView, rossPanelMode, rossRowMarks, rossRowView, runnersBySymbol, type DetectionChannel, type RocketState, type RossNearRowView, type RossRowView, type RossTone, type RowMarks } from "@stockwatcher/shared";
 import { memo } from "react";
 import type { RossDemoState } from "../feed/useRossState.ts";
 import { useDetection } from "../feed/useDetection.ts";
 import { useTickerPress } from "../lib/useTickerPress.ts";
+import { Glyph } from "../glyphs/Glyph.tsx";
+import { useRowValues } from "../glyphs/ValuesCard.tsx";
 import { StarButton } from "../favorites/StarButton.tsx";
 import { Flame, MarksLine, RowLine } from "./RowMarks.tsx";
 
@@ -50,7 +52,12 @@ export function RossPanelView({ state, onPick, detection, onEpisodePick, runners
   const byRunner = runnersBySymbol(runners);
   // The Runners market clock (a replay's own day); without Runners there is no path or flame to age.
   const nowMs = rocketServerNow(runners) ?? 0;
-  const rows = panel?.rows.map((w) => ({ ...rossRowView(w, panel.cutoff, hhmm), marks: rossRowMarks(w, byRunner.get(w.symbol), nowMs, formatEtTime), trigger: w.setup?.trigger?.price ?? null })) ?? [];
+  const rows =
+    panel?.rows.map((w) => {
+      const view = rossRowView(w, panel.cutoff, hhmm);
+      const marks = rossRowMarks(w, byRunner.get(w.symbol), nowMs, formatEtTime);
+      return { ...view, marks, trigger: w.setup?.trigger?.price ?? null, glyphs: rossRowGlyphs(w, view, marks, panel.cutoff) };
+    }) ?? [];
   const attention = panel ? rossAttention(panel) : 0;
   // A dropped socket keeps the last rows and says so: they are the last known state, not now.
   const fresh = rossFreshness(state, hhmm);
@@ -107,7 +114,19 @@ export function RossPanelView({ state, onPick, detection, onEpisodePick, runners
             ))}
             {joined.has(r.symbol) && (() => {
               const e = joined.get(r.symbol)!;
-              return <Tip label={e.episode_id}><button type="button" className="w-full rounded-b px-2.5 py-1 text-left text-[10px] text-primary outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => onEpisodePick ? onEpisodePick(e.symbol, e.episode_id, detected.frame?.runEpoch ?? "") : onPick(e.symbol)}>Detection: {detectionFamilyLabel(e.family)} · {detectionStateLabel(e.state)}{!detected.connected ? " · last known" : ""}</button></Tip>;
+              const label = detectionStateLabel(e.state);
+              // "Detection: Micro-pullback · Armed" is the family and stage glyphs (2026-12-06); the
+              // line stays a button that shows it on the chart.
+              const d = detectionLinkGlyphs(e.family, label, detectionStageGlyphKind(detectionStage(e, detected.connected)));
+              return (
+                <Tip label={`Detection: ${detectionFamilyLabel(e.family)} · ${label}${!detected.connected ? " · last known" : ""}`}>
+                  <button type="button" aria-label={`Detection: ${detectionFamilyLabel(e.family)}, ${label}${!detected.connected ? ", last known" : ""}. Show on the chart`} className="flex min-h-6 w-full items-center gap-1.5 rounded-b px-2.5 py-1 text-left text-[10px] text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11" onClick={() => onEpisodePick ? onEpisodePick(e.symbol, e.episode_id, detected.frame?.runEpoch ?? "") : onPick(e.symbol)}>
+                    <Glyph g={d.family} tip={false} />
+                    <Glyph g={d.stage} tip={false} />
+                    <span className="text-primary">Show on chart</span>
+                  </button>
+                </Tip>
+              );
             })()}
           </li>
         ))}
@@ -125,43 +144,53 @@ export function RossPanelView({ state, onPick, detection, onEpisodePick, runners
  * last minute is the line's tail, the trigger a dotted level on it. A fresh Buying burst that holds
  * its alert price lights the flame. The cue edges (crossing, at the trigger) stay.
  */
-const RossRow = memo(function RossRow({ row: r, onPick }: { row: RossRowView & { marks: RowMarks; trigger: number | null }; onPick: (symbol: string) => void }) {
-  const press = useTickerPress(r.symbol, () => onPick(r.symbol));
+const RossRow = memo(function RossRow({ row: r, onPick }: { row: RossRowView & { marks: RowMarks; trigger: number | null; glyphs: RossGlyphs }; onPick: (symbol: string) => void }) {
   const m = r.marks;
+  const g = r.glyphs;
+  const v = useRowValues(r.symbol, () => onPick(r.symbol), g.values, r.setup.label);
   return (
-    <button
-      type="button"
-      {...press}
-      aria-label={`${r.aria}. Load into the selected chart`}
-      data-flame={m.flame?.lit || undefined}
-      className={cn(
-        "flex w-full cursor-pointer touch-manipulation flex-col gap-1.5 bg-bg-row px-2.5 py-2 text-left font-mono outline-none select-none transition-colors duration-150 hover:bg-bg-raised focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
-        m.flame?.lit && "bg-bg-raised/60",
-        EDGE[r.setup.state],
-        r.dimmed && "opacity-60",
-      )}
-    >
-      <span className="flex items-center gap-1.5 pr-7">
-        <Flame flame={m.flame} />
-        <span className="text-sm font-semibold">{r.symbol}</span>
-        <span className="text-sm tabular-nums">{r.price}</span>
-        <span className="text-xs tabular-nums text-good">{r.gain}</span>
-        {r.badge && <span className={cn("rounded px-1 py-px font-sans text-[9px] font-semibold text-background", r.badge.label === "NEW" ? "bg-primary" : "bg-warning")}>{r.badge.label}</span>}
-        <RowLine line={r.line} tail={m.tail} trigger={m.stage ? r.trigger : null} tone={r.line?.tone === "critical" ? "text-critical" : "text-good"} stretch className="ml-auto w-18 @xs/row:w-26" />
-      </span>
-      <MarksLine marks={m} />
-      {r.flags.length > 0 && (
-        // Warnings that ask the owner to check, on their own line under the marks: warning tone on
-        // a neutral surface like the near rows' badges, never the accent. They wrap, never widen.
-        <span className="flex flex-wrap gap-1">
-          {r.flags.map((f) => (
-            <span key={f.kind} className="rounded bg-bg-raised px-1.5 py-px font-sans text-[10px] font-semibold text-warning">
-              {f.label}
-            </span>
-          ))}
+    <>
+      <button
+        type="button"
+        {...v.row}
+        aria-label={`${r.aria}. Load into the selected chart`}
+        data-flame={m.flame?.lit || undefined}
+        className={cn(
+          "flex w-full cursor-pointer touch-manipulation flex-col gap-1.5 bg-bg-row px-2.5 py-2 text-left font-mono outline-none select-none transition-colors duration-150 hover:bg-bg-raised focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
+          m.flame?.lit && "bg-bg-raised/60",
+          EDGE[r.setup.state],
+          r.dimmed && "opacity-60",
+        )}
+      >
+        <span className="flex min-w-0 items-center gap-1.5 pr-7">
+          <Flame flame={m.flame} />
+          <span {...v.ticker} className="text-sm font-semibold">
+            {r.symbol}
+          </span>
+          <span className="hidden text-[12.5px] text-muted-foreground tabular-nums @[13rem]/row:inline">{r.price}</span>
+          {/* The gain is the Δ bar, NEW a ring over its 5 minutes (the accent stays for the
+              crossing edge), HALTED the pause glyph (2026-12-06). */}
+          <Glyph g={g.change} />
+          <Glyph g={g.isNew} testId="ross-new" />
+          <Glyph g={g.halted} />
+          <RowLine line={r.line} tail={m.tail} trigger={m.stage ? r.trigger : null} tone={r.line?.tone === "critical" ? "text-critical" : "text-good"} stretch className="ml-auto hidden w-18 shrink @[15.5rem]/row:block @xs/row:w-26" />
         </span>
-      )}
-    </button>
+        <RowLine line={r.line} tail={m.tail} h={18} tone={r.line?.tone === "critical" ? "text-critical" : "text-good"} stretch className="w-full @[15.5rem]/row:hidden" />
+        <MarksLine marks={m} />
+        {r.flags.length > 0 && (
+          // Warnings that ask the owner to check, on their own line under the marks: warning tone on
+          // a neutral surface like the near rows' badges, never the accent. They wrap, never widen.
+          <span className="flex flex-wrap gap-1">
+            {r.flags.map((f) => (
+              <span key={f.kind} className="rounded bg-bg-raised px-1.5 py-px font-sans text-[10px] font-semibold text-warning">
+                {f.label}
+              </span>
+            ))}
+          </span>
+        )}
+      </button>
+      {v.overlay}
+    </>
   );
 });
 

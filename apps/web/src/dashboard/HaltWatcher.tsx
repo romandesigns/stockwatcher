@@ -1,9 +1,10 @@
 import { formatEtTime, formatPrice } from "@stockwatcher/chart-core";
 import { Icon } from "@stockwatcher/chart-web";
-import { cn, ScrollArea, Tip } from "@stockwatcher/chart-web/ui";
-import { bandLine, bandLineShort, buildupCue, buildupWithEta, haltLine, haltSentence, pressureFreshnessLine, riskPhrase, type PressureCard, type PressureStatus } from "@stockwatcher/shared";
-import { memo } from "react";
-import { useTickerPress } from "../lib/useTickerPress.ts";
+import { cn, ScrollArea } from "@stockwatcher/chart-web/ui";
+import { buildupWithEta, haltRowGlyphs, haltSentence, pressureFreshnessLine, riskPhrase, type PressureCard, type PressureStatus } from "@stockwatcher/shared";
+import { memo, useMemo } from "react";
+import { Glyph } from "../glyphs/Glyph.tsx";
+import { useRowValues } from "../glyphs/ValuesCard.tsx";
 import { PressureGauge } from "./PressureGauge.tsx";
 
 const hhmm = (ms: number) => formatEtTime(ms);
@@ -23,14 +24,15 @@ function changeText(pct: number): string {
  * reads the dashboard's own market (live by default, Settings → Data).
  *
  * A panel in the dashboard's bottom row since 2026-10-30 (it was a strip above the charts): one
- * compact row per build-up, the gauge filled with the halt risk on the left, then the ticker,
- * price and change, under them the cue "+45 in 30s · 1.2% to LULD up", and under that the band and
- * the time to it at this pace, "Upper band $3.63 · ~2 min at this pace" (owner, 2026-11-03: time
- * to place an order ahead of the halt; "↑ $3.63 · ~2 min" on a narrow row). Laid out by the
+ * compact one-line row per build-up (2026-12-06, "visual, not numeric"): the gauge filled with the
+ * halt risk on the left (no number: an end dot marks the reading), then the ticker, the price
+ * dimmed and the Δ bar, then the pressure rise as chevrons and the LULD band as a wall the price
+ * dot closes in on. The band price and the time to it at this pace (owner, 2026-11-03: time to
+ * place an order ahead of the halt) are the wall's tooltip and the row's values card. Laid out by the
  * panel's own width (container queries): one column, two once the panel is wide enough for two
  * rows side by side. It scrolls inside the panel. Pressing a row loads its ticker into the
- * selected chart (tap, then hold copies it). A halted row keeps its frozen risk on a grey arc and
- * says "Halted" in amber.
+ * selected chart (press and hold shows its values, with Copy ticker). A halted row keeps its frozen
+ * risk on a grey arc and shows the amber pause glyph, its LULD pause draining as a ring.
  */
 export function HaltWatcherView({ board, status, onPick }: { board: readonly PressureCard[]; status: PressureStatus; onPick: (symbol: string) => void }) {
   const freshness = pressureFreshnessLine(status, hhmm);
@@ -47,7 +49,7 @@ export function HaltWatcherView({ board, status, onPick }: { board: readonly Pre
         <ul className="m-0 grid list-none grid-cols-1 gap-1 p-0 @lg/hw:grid-cols-2">
           {board.map((c) => (
             <li key={c.symbol} className="@container/hwrow min-w-0">
-              <GaugeRow card={c} onPick={onPick} stale={!status.connected} freshness={freshness} />
+              <GaugeRow card={c} onPick={onPick} stale={!status.connected} freshness={freshness} nowMs={status.asOf} />
             </li>
           ))}
         </ul>
@@ -56,45 +58,45 @@ export function HaltWatcherView({ board, status, onPick }: { board: readonly Pre
   );
 }
 
-const GaugeRow = memo(function GaugeRow({ card, onPick, stale, freshness }: { card: PressureCard; onPick: (symbol: string) => void; stale: boolean; freshness: string }) {
-  const press = useTickerPress(card.symbol, () => onPick(card.symbol));
+const GaugeRow = memo(function GaugeRow({ card, onPick, stale, freshness, nowMs }: { card: PressureCard; onPick: (symbol: string) => void; stale: boolean; freshness: string; nowMs: number | null }) {
   const halted = card.halt !== undefined;
-  const right = card.halt ? haltLine(card.halt, hhmm) : changeText(card.changePct);
   const phrase = riskPhrase(card);
   // A stale card's countdown would count from an old pace: the band only.
   const band = stale ? { ...card, toBandSecs: undefined } : card;
   const buildup = buildupWithEta(band, formatPrice);
-  // The flow behind it: the side's share of the minute's volume by the tick rule, and its pace.
-  const share = Math.round((card.side === "bear" ? 1 - card.buyShare : card.buyShare) * 100);
-  const flow = `pressure ${Math.round(card.pressure)}: ${share}% ${card.side === "bear" ? "sold on downticks" : "bought on upticks"} in the last minute, ${card.pace.toFixed(1)}× its pace this session`;
+  // "Visual, not numeric" (owner, 2026-12-06): the risk number is off the ring (decision 7), the
+  // cue "+45 in 30s · 1.3% to LULD up" is the rise chevrons and the band wall, and the band price
+  // with the time to it at this pace (owner, 2026-11-03: the order price) is the wall's tooltip
+  // and the values card's. A halt is the pause glyph with its pause draining as a ring.
+  const g = useMemo(() => haltRowGlyphs(stale ? { ...card, toBandSecs: undefined } : card, stale ? null : nowMs, hhmm, dollars), [card, stale, nowMs]);
+  const v = useRowValues(card.symbol, () => onPick(card.symbol), g.values, "Halt watcher");
   return (
-    <Tip label={stale ? `${freshness} · last known: ${buildup}` : card.halt ? `${haltSentence(card.halt, hhmm)} · as of the halt: ${buildup}` : `${buildup} · ${flow}`}>
+    <>
       <button
         type="button"
-        {...press}
+        {...v.row}
         aria-label={`${stale ? `${freshness}. Last known: ` : ""}${card.symbol} ${formatPrice(card.price)}, ${card.halt ? haltSentence(card.halt, hhmm) : `${changeText(card.changePct)} today`}, ${phrase}, ${buildup}. Load into the selected chart`}
         className="flex w-full cursor-pointer touch-manipulation items-center gap-2.5 bg-bg-row px-2 py-1.5 text-left outline-none select-none transition-colors duration-150 ease-out hover:bg-bg-raised focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11 motion-reduce:transition-none"
       >
-        <div className="w-14 shrink-0">
+        <div className="w-10 shrink-0">
           <PressureGauge compact value={card.risk} side={card.side} halted={halted} stale={stale} label={`${stale ? `${freshness}. Last known: ` : halted ? "Halted. " : ""}${phrase}`} />
         </div>
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5 font-mono">
-          {/* The ticker never truncates; on a narrow row the price gives way (it is in the tooltip
-              and the accessible name). */}
-          <div className="flex min-w-0 items-baseline gap-1.5">
-            <span className="shrink-0 text-sm font-semibold">{card.symbol}</span>
-            <span className="hidden text-sm tabular-nums @[15rem]/hwrow:inline">{formatPrice(card.price)}</span>
-            <span className={cn("ml-auto text-xs whitespace-nowrap tabular-nums", stale ? "text-text-faint" : halted ? "text-warning" : card.changePct < 0 ? "text-critical" : "text-good")}>{right}</span>
-          </div>
-          <span className="truncate text-[11px] text-muted-foreground tabular-nums">{stale ? "Last known" : buildupCue(card)}</span>
-          {/* What to act on: the band price and how soon the price gets there (no time when not
-              moving toward it, halted or stale). */}
-          <span className={cn("truncate text-xs tabular-nums transition-colors duration-200 motion-reduce:transition-none", stale ? "text-text-faint" : "text-foreground")}>
-            <span className="@[15rem]/hwrow:hidden">{bandLineShort(band, dollars)}</span>
-            <span className="hidden @[15rem]/hwrow:inline">{bandLine(band, dollars)}</span>
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 font-mono">
+          {/* The ticker never truncates; on a narrow row the price gives way first. */}
+          <span {...v.ticker} className="shrink-0 text-sm font-semibold">
+            {card.symbol}
+          </span>
+          <span className="hidden text-[12.5px] text-muted-foreground tabular-nums @[15rem]/hwrow:inline">{formatPrice(card.price)}</span>
+          <Glyph g={g.change} className="hidden @[11rem]/hwrow:inline-flex" />
+          <span className={cn("ml-auto flex shrink-0 items-center gap-2 transition-opacity duration-200 motion-reduce:transition-none", stale && "opacity-60")}>
+            <Glyph g={g.halted} />
+            <Glyph g={g.pause} />
+            <Glyph g={g.rise} />
+            <Glyph g={g.band} />
           </span>
         </div>
       </button>
-    </Tip>
+      {v.overlay}
+    </>
   );
 });

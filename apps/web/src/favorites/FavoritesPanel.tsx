@@ -1,22 +1,14 @@
 import { formatEtTime } from "@stockwatcher/chart-core";
 import { Icon } from "@stockwatcher/chart-web";
 import { cn, ScrollArea, Tip, TOUCH_HIT } from "@stockwatcher/chart-web/ui";
-import { favoriteRowMarks, favoriteRows, rocketServerNow, runnersBySymbol, type FavoriteRowView, type FavoritesState, type RocketState, type RossTone, type RowMarks } from "@stockwatcher/shared";
+import { favoriteRowGlyphs, favoriteRowMarks, favoriteRows, rocketServerNow, runnersBySymbol, type FavoriteRowView, type FavoriteRowWire, type FavoritesState, type RocketState, type RowMarks } from "@stockwatcher/shared";
 import { Flame, MarksLine, RowLine } from "../dashboard/RowMarks.tsx";
 import { memo, useMemo, type KeyboardEvent } from "react";
-import { useTickerPress } from "../lib/useTickerPress.ts";
+import { Glyph } from "../glyphs/Glyph.tsx";
+import { useRowValues } from "../glyphs/ValuesCard.tsx";
 import { getAppStore } from "../state/store.ts";
 import { StarButton } from "./StarButton.tsx";
 
-const TONE: Record<RossTone, string> = {
-  good: "text-good",
-  critical: "text-critical",
-  warning: "text-warning",
-  accent: "text-primary",
-  text: "text-foreground",
-  muted: "text-muted-foreground",
-  dim: "text-text-faint",
-};
 
 const hhmm = (ms: number) => formatEtTime(ms);
 
@@ -41,7 +33,7 @@ export function FavoritesPanelView({ list, state, onPick, runners }: { list: rea
     const bySymbol = new Map(state.rows?.map((r) => [r.symbol, r]) ?? []);
     return list.map((s) => {
       const w = bySymbol.get(s);
-      return w ? { marks: favoriteRowMarks(w, byRunner.get(s), nowMs, hhmm), trigger: w.levels?.trigger ?? null } : null;
+      return w ? { marks: favoriteRowMarks(w, byRunner.get(s), nowMs, hhmm), trigger: w.levels?.trigger ?? null, wire: w } : null;
     });
   }, [list, state, runners, nowMs]);
   const reconnecting = !state.connected && state.rows !== null;
@@ -62,8 +54,8 @@ export function FavoritesPanelView({ list, state, onPick, runners }: { list: rea
       <ScrollArea className={cn("transition-opacity duration-200 motion-reduce:transition-none", reconnecting && "opacity-60")}>
         <ul className="m-0 flex list-none flex-col gap-1 p-0">
           {list.map((symbol, i) => (
-            <li key={symbol} className="group relative">
-              <FavoriteRow symbol={symbol} row={rows[i] ?? null} marks={marks[i]?.marks ?? null} trigger={marks[i]?.trigger ?? null} onPick={onPick} />
+            <li key={symbol} className="group @container/row relative">
+              <FavoriteRow symbol={symbol} row={rows[i] ?? null} marks={marks[i]?.marks ?? null} trigger={marks[i]?.trigger ?? null} wire={marks[i]?.wire ?? null} onPick={onPick} />
               <RowControls symbol={symbol} first={i === 0} last={i === list.length - 1} />
             </li>
           ))}
@@ -108,47 +100,55 @@ function MoveButton({ label, icon, disabled, onClick, className }: { label: stri
 }
 
 /**
- * One favorite as a lighter row (owner, 2026-10-26, design canvas "StockWatcher lighter rows"):
- * ticker, price and day change as text with the day line (its tooltip adds the volume, the
- * distance from the high and the premarket high), then the marks line. A stale row dims and says
- * how long ago it last traded; that stays text, it is a warning, not a fact a mark can hold.
+ * One favorite (owner, 2026-12-06, "visual, not numeric"): ticker, the price dimmed and the Δ bar
+ * with the day line (its tooltip and the values card add the volume, the distance from the high
+ * and the premarket high), then the marks line. A stale row dims and shows the slashed empty ring
+ * (the exact "last trade 12m ago" is its tooltip).
  */
-const FavoriteRow = memo(function FavoriteRow({ symbol, row: r, marks: m, trigger, onPick }: { symbol: string; row: FavoriteRowView | null; marks: RowMarks | null; trigger: number | null; onPick: (symbol: string) => void }) {
-  const press = useTickerPress(symbol, () => onPick(symbol));
+const FavoriteRow = memo(function FavoriteRow({ symbol, row: r, marks: m, trigger, wire, onPick }: { symbol: string; row: FavoriteRowView | null; marks: RowMarks | null; trigger: number | null; wire: FavoriteRowWire | null; onPick: (symbol: string) => void }) {
+  const g = useMemo(() => favoriteRowGlyphs(wire, r, m), [wire, r, m]);
+  const v = useRowValues(symbol, () => onPick(symbol), g.values, "Favorite");
   const onKeyDown = (e: KeyboardEvent) => {
     if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
     e.preventDefault();
     move(symbol, e.key === "ArrowUp" ? -1 : 1);
   };
   const facts = r ? [r.volume && `${r.volume} volume`, r.fromHigh, r.pmHigh].filter(Boolean).join(" · ") : "";
+  const tone = r?.line?.tone === "critical" ? "text-critical" : "text-good";
   return (
-    <button
-      type="button"
-      {...press}
-      onKeyDown={onKeyDown}
-      aria-label={`${r?.aria || symbol}. Load into the selected chart. Alt and arrow keys move it`}
-      data-flame={m?.flame?.lit || undefined}
-      className={cn(
-        "flex w-full cursor-pointer touch-manipulation flex-col gap-1.5 bg-bg-row py-2 pr-2.5 pl-2.5 text-left font-mono outline-none select-none transition-[background-color,opacity] duration-150 hover:bg-bg-raised focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
-        m?.flame?.lit && "bg-bg-raised/60",
-        r?.stale && "opacity-60",
-      )}
-    >
-      <span className="flex items-center gap-1.5 pr-22">
-        <Flame flame={m?.flame ?? null} />
-        <span className="text-sm font-semibold">{symbol}</span>
-        {r && !r.empty && <span className="text-sm tabular-nums">{r.price}</span>}
-        {r?.change && <span className={cn("text-xs tabular-nums", TONE[r.changeTone])}>{r.change}</span>}
-        {r?.halted && <span className="rounded bg-warning px-1 py-px font-sans text-[9px] font-semibold text-background">HALTED</span>}
-        {r && !r.empty && <RowLine line={r.line} tail={m?.tail ?? null} trigger={m?.stage ? trigger : null} label={facts} tone={r.line?.tone === "critical" ? "text-critical" : "text-good"} stretch className="ml-auto w-18 @sm/fav:w-28" />}
-      </span>
-      {!r ? (
-        <span className="font-sans text-xs text-text-faint">Loading…</span>
-      ) : r.empty ? (
-        <span className="font-sans text-xs text-text-faint">No trades today yet</span>
-      ) : (
-        m && <MarksLine marks={m} extra={r.stale ? <span className="shrink-0 font-sans text-[11px] text-text-faint">{r.stale}</span> : undefined} />
-      )}
-    </button>
+    <>
+      <button
+        type="button"
+        {...v.row}
+        onKeyDown={onKeyDown}
+        aria-label={`${r?.aria || symbol}. Load into the selected chart. Alt and arrow keys move it`}
+        data-flame={m?.flame?.lit || undefined}
+        className={cn(
+          "flex w-full cursor-pointer touch-manipulation flex-col gap-1.5 bg-bg-row py-2 pr-2.5 pl-2.5 text-left font-mono outline-none select-none transition-[background-color,opacity] duration-150 hover:bg-bg-raised focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
+          m?.flame?.lit && "bg-bg-raised/60",
+          r?.stale && "opacity-60",
+        )}
+      >
+        <span className="flex min-w-0 items-center gap-1.5 pr-22">
+          <Flame flame={m?.flame ?? null} />
+          <span {...v.ticker} className="text-sm font-semibold">
+            {symbol}
+          </span>
+          {r && !r.empty && <span className="hidden text-[12.5px] text-muted-foreground tabular-nums @[13rem]/row:inline">{r.price}</span>}
+          <Glyph g={g.change} />
+          <Glyph g={g.halted} />
+          {r && !r.empty && <RowLine line={r.line} tail={m?.tail ?? null} trigger={m?.stage ? trigger : null} label={facts} tone={tone} stretch className="ml-auto hidden w-18 shrink @[17rem]/row:block @sm/fav:w-28" />}
+        </span>
+        {r && !r.empty && <RowLine line={r.line} tail={m?.tail ?? null} h={18} tone={tone} stretch className="w-full @[17rem]/row:hidden" />}
+        {!r ? (
+          <span className="font-sans text-xs text-text-faint">Loading…</span>
+        ) : r.empty ? (
+          <span className="font-sans text-xs text-text-faint">No trades today yet</span>
+        ) : (
+          m && <MarksLine marks={m} extra={<Glyph g={g.stale} testId="favorite-stale" />} />
+        )}
+      </button>
+      {v.overlay}
+    </>
   );
 });

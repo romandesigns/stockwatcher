@@ -1,9 +1,11 @@
 import { Icon } from "@stockwatcher/chart-web";
 import { cn, ScrollArea, Tip } from "@stockwatcher/chart-web/ui";
 import { formatEtTime } from "@stockwatcher/chart-core";
-import { rocketHeaderView, rocketServerNow, rocketRowMarks, rocketSectionsView, rocketShadowView, type RocketRowView, type RocketSectionsView, type RocketShadowRowView, type RocketShadowView, type RocketState, type RocketTone, type RowMarks, withZoneSections } from "@stockwatcher/shared";
-import { memo } from "react";
+import { burstsInfoGlyph, rocketRecordGlyph, rocketRowGlyphs, type RocketRowWire, rocketHeaderView, rocketServerNow, rocketRowMarks, rocketSectionsView, rocketShadowView, type RocketRowView, type RocketSectionsView, type RocketShadowRowView, type RocketShadowView, type RocketState, type RocketTone, type RowMarks, withZoneSections } from "@stockwatcher/shared";
+import { memo, useMemo } from "react";
 import { useTickerPress } from "../lib/useTickerPress.ts";
+import { Glyph } from "../glyphs/Glyph.tsx";
+import { useRowValues } from "../glyphs/ValuesCard.tsx";
 import { StarButton } from "../favorites/StarButton.tsx";
 import { Reveal } from "./Reveal.tsx";
 import { Flame, MarksLine, RowLine } from "./RowMarks.tsx";
@@ -11,18 +13,8 @@ import { SpreadChip } from "./SpreadChip.tsx";
 import { ConfidenceChip } from "./ConfidenceChip.tsx";
 import { NoQuoteChip } from "./NoQuoteChip.tsx";
 import { SpikeChip } from "./SpikeChip.tsx";
-import { ZoneNote } from "./ZoneNote.tsx";
 import { AlertCountChip } from "./AlertCountChip.tsx";
 
-const TONE: Record<RocketTone, string> = {
-  good: "text-good",
-  loss: "text-critical",
-  warning: "text-warning",
-  accent: "text-primary",
-  text: "text-foreground",
-  muted: "text-muted-foreground",
-  dim: "text-text-faint",
-};
 
 /**
  * The inset edge a momentum state earns (the Ross cue edge: a filled shadow, never a border):
@@ -63,9 +55,9 @@ const EDGE: Partial<Record<RocketTone, string>> = {
  * It takes its state, not the channel: the dashboard layout subscribes (useRocket) to decide whether
  * the panel shows and passes the same state down, and tests render it without a socket.
  *
- * A row whose symbol came down into a volume shelf (the frame's `zones`, shared zones.ts) says so
- * on its own full-width line, with the research base rate muted beside it, then "Shelf held" /
- * "Shelf lost" once resolved (ZoneNote): plain text, never green, never the accent.
+ * A row whose symbol came down into a volume shelf (the frame's `zones`, shared zones.ts) shows the
+ * shelf glyph (2026-12-06; it was a full-width sentence line): in it, held ✓ or lost ✗, with the
+ * range and the research base rate in its tooltip.
  *
  * The Shadow section (2026-11-17) sits last: research detectors measured BESIDE production, never
  * part of it (crates/server/src/n1_live, the N1 "early leg"). Each row is labelled by its section
@@ -83,9 +75,10 @@ export function RocketPanelView({ state, onPick }: { state: RocketState; onPick:
   const now = rocketServerNow(state) ?? 0;
   const { bursts, runners: rows }: RocketSectionsView = panel ? withZoneSections(rocketSectionsView(panel, now), panel.zones) : { bursts: null, runners: [] };
   // The lighter rows' marks (rowMarks.ts), by row key (the wire id).
-  const marks: MarksById = new Map((panel?.rows ?? []).map((w) => [w.id, { marks: rocketRowMarks(w, now, formatEtTime), trigger: w.levels?.trigger ?? null }]));
+  const marks: MarksById = new Map((panel?.rows ?? []).map((w) => [w.id, { marks: rocketRowMarks(w, now, formatEtTime), trigger: w.levels?.trigger ?? null, wire: w }]));
   const head = panel ? rocketHeaderView(panel, state.connected) : null;
   const shadow = panel ? rocketShadowView(panel) : null;
+  const record = panel && head ? rocketRecordGlyph(panel, [head.ranLater, head.placeholder ? `${head.strategy} (placeholder)` : head.strategy, head.history].filter(Boolean).join(" · ")) : null;
   return (
     <aside aria-labelledby="rocket-title" className="flex min-h-0 min-w-0 flex-col gap-2 rounded-xl bg-card p-2.5">
       <div className="flex items-center gap-2 px-1">
@@ -99,13 +92,10 @@ export function RocketPanelView({ state, onPick }: { state: RocketState; onPick:
             {head.attention}
           </span>
         )}
-        {head && <span className="ml-auto truncate font-mono text-[11px] text-muted-foreground tabular-nums">{head.record}</span>}
+        {/* "3 of 11 rocketed today" and the strategy line are one dot strip (2026-12-06): filled =
+            rocketed by the strict outcome; the words are its tooltip and accessible name. */}
+        {head && panel && (record ? <Glyph g={record} className="ml-auto" testId="rocket-record" /> : <span className="ml-auto truncate font-mono text-[11px] text-muted-foreground">{head.record}</span>)}
       </div>
-      {head && (head.strategy || head.history || head.ranLater) && (
-        <p className="m-0 shrink-0 truncate px-1 font-mono text-[10px] text-text-faint">
-          {[head.ranLater, head.placeholder ? `${head.strategy} (placeholder)` : head.strategy, head.history].filter(Boolean).join(" · ")}
-        </p>
-      )}
       {panel && !state.connected && <p role="status" className="m-0 px-1 text-[11px] text-warning">Reconnecting · last known flags</p>}
       {/* Each section only while it has rows (owner, 2026-10-22), its heading included; the whole
           panel is hidden at 0 (DashboardPanels). Sections open and close by their real height. */}
@@ -119,6 +109,8 @@ export function RocketPanelView({ state, onPick }: { state: RocketState; onPick:
                   <h3 id="burst-title" className="m-0 text-xs font-semibold">
                     Bursts
                   </h3>
+                  {/* What a burst is and what the research measured, behind ⓘ (was a paragraph). */}
+                  <Glyph g={burstsInfoGlyph()} />
                   <span className="ml-auto font-mono text-[11px] text-muted-foreground tabular-nums">{bursts.head.count}</span>
                 </div>
                 <RowList rows={bursts.rows} marks={marks} onPick={onPick} />
@@ -192,7 +184,7 @@ const ShadowRow = memo(function ShadowRow({ row: r, onPick }: { row: RocketShado
 });
 
 /** A row's marks and its setup's trigger (micros), by the row's key (its wire id). */
-type MarksById = ReadonlyMap<string, { marks: RowMarks; trigger: number | null }>;
+type MarksById = ReadonlyMap<string, { marks: RowMarks; trigger: number | null; wire: RocketRowWire }>;
 
 const NO_MARKS: RowMarks = { flame: null, pillars: null, rvol: null, news: null, path: null, zone: null, stage: null, tail: null };
 
@@ -201,7 +193,7 @@ function RowList({ rows, marks, onPick }: { rows: RocketRowView[]; marks: MarksB
     <ul className="m-0 flex list-none flex-col gap-1 p-0">
       {rows.map((r) => (
         <li key={r.key} className="@container/row relative">
-          <RocketRow row={r} marks={marks.get(r.key)?.marks ?? NO_MARKS} trigger={marks.get(r.key)?.trigger ?? null} onPick={onPick} />
+          <RocketRow row={r} marks={marks.get(r.key)?.marks ?? NO_MARKS} trigger={marks.get(r.key)?.trigger ?? null} wire={marks.get(r.key)?.wire ?? null} onPick={onPick} />
           {/* Beside the row, not in it (a button cannot hold a button). */}
           <StarButton symbol={r.symbol} className="absolute top-1 right-1" />
         </li>
@@ -211,80 +203,82 @@ function RowList({ rows, marks, onPick }: { rows: RocketRowView[]; marks: MarksB
 }
 
 /**
- * One Runners row as a lighter row (owner, 2026-10-26, design canvas "StockWatcher lighter rows"):
- * ticker, price and day gain as text with the day line; the second line is the Runners path (its
- * age, later paths, the move since the flag and the reasons in its tooltip), the momentum word,
- * the outcome tag and the setup's stage and meter. The flame lights on a fresh burst that holds.
+ * One Runners row (owner, 2026-12-06, "visual, not numeric"): the ticker, the price dimmed (the one
+ * number a row keeps) and the Δ bar with the day line; the second line is glyphs: the Runners path
+ * with its time ring, a burst's move against the typical, the volume shelf, the momentum state as
+ * its shape, the outcome race once resolved and the setup's stage and meter. Every exact value is
+ * on hover, in the values card (hover the ticker) and the row's accessible name. The flame lights
+ * on a fresh burst that holds. The warning chips (spike, spread, no quote, confidence, alert count)
+ * stay words: they change what to do.
  */
-const RocketRow = memo(function RocketRow({ row: r, marks, trigger, onPick }: { row: RocketRowView; marks: RowMarks; trigger: number | null; onPick: (symbol: string) => void }) {
-  const press = useTickerPress(r.symbol, () => onPick(r.symbol));
+const RocketRow = memo(function RocketRow({ row: r, marks, trigger, wire, onPick }: { row: RocketRowView; marks: RowMarks; trigger: number | null; wire: RocketRowWire | null; onPick: (symbol: string) => void }) {
+  const g = useMemo(() => (wire ? rocketRowGlyphs(wire, r, marks) : null), [wire, r, marks]);
   const m = r.momentum;
   const b = r.burst;
+  const v = useRowValues(r.symbol, () => onPick(r.symbol), g?.values ?? [], [r.source.label, m.label].join(" · "));
   // A live burst takes the accent edge; once it settles the row falls back to its momentum edge.
   const edge = b?.live ? "accent" : m.edge;
-  // Everything the old state line and burst line spelled out, for the momentum word's tooltip.
-  const stateLabel = [b ? [b.headline, b.since, b.move].filter(Boolean).join(" · ") : "", m.label, m.provisional ? "provisional" : "", m.since, m.note].filter(Boolean).join(" · ");
   return (
-    <button
-      type="button"
-      {...press}
-      aria-label={`${r.aria}. Load into the selected chart`}
-      data-state={m.state}
-      data-kind={r.source.kind}
-      className={cn(
-        // State changes crossfade (colours, edge, wash); reduced motion: instant.
-        "flex w-full cursor-pointer touch-manipulation flex-col gap-1 bg-bg-row px-2.5 py-2 text-left font-mono outline-none select-none transition-[background-color,box-shadow,opacity,color] duration-300 hover:bg-bg-raised focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
-        edge && EDGE[edge],
-        m.state === "breaking_out" && "bg-primary/10",
-        m.dimmed && "opacity-60",
-      )}
-    >
-      <span className="flex items-center gap-1.5 pr-7">
-        <Flame flame={marks.flame} />
-        <span className="text-sm font-semibold">{r.symbol}</span>
-        <span className="text-sm tabular-nums">{r.price}</span>
-        {r.gain && <span className="text-xs text-muted-foreground tabular-nums">{r.gain}</span>}
-        {r.fresh && <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-primary motion-reduce:animate-none" aria-label="Flagged under a minute ago" role="img" />}
-        {r.halted && <span className="rounded bg-warning px-1 py-px font-sans text-[9px] font-semibold text-background">HALTED</span>}
-        {/* Neutral (green belongs to the strict outcome here); the tail still says the last minute. */}
-        <RowLine line={r.line} tail={marks.tail} trigger={marks.stage ? trigger : null} tone="text-muted-foreground" stretch className="ml-auto w-18 @xs/row:w-26" />
-      </span>
-      <MarksLine
-        marks={marks}
-        extra={
-          <>
-            {/* The momentum state stays a word (it is the row's verdict, not a fact a mark can
-                hold); a live burst says its own headline. The rest of the old sentence is in the
-                path's tooltip. */}
-            <Tip label={stateLabel}>
-              <span className={cn("inline-flex min-w-0 items-center gap-1.5 truncate font-sans text-xs transition-colors duration-300 motion-reduce:transition-none", TONE[b?.live ? "accent" : m.tone], (m.attention || b?.live) && "font-semibold")} role="img" aria-label={stateLabel} data-testid="rocket-state">
-                {(m.pulse || b?.live) && <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-current motion-reduce:animate-none" aria-hidden />}
-                <span className="truncate">{b?.live ? b.headline : m.label}</span>
-              </span>
-            </Tip>
-            {r.outcome && <span className={cn("shrink-0 font-sans text-[11px] font-semibold", TONE[r.outcome.tone])}>{r.outcome.label}</span>}
-            {/* The anti-spike guard (owner, 2026-11-27): the row's latest alert fired far above
-                where the stock traded a minute earlier (still sent, only marked). First of the
-                chips: it is the one that changes what to do (wait for a pullback). */}
-            <SpikeChip warning={r.spike} />
-            {/* What the alert cost to trade when it fired (owner, 2026-11-19): last on the line,
-                so a chip arriving a moment after the row moves nothing before it. */}
-            <SpreadChip spread={r.spread} />
-            {/* No live quote when it fired (owner, 2026-11-22): in the spread chip's place (a row
-                has one or the other), arriving at the same moment. */}
-            <NoQuoteChip warning={r.noQuote} />
-            {/* b-good-1's tag, 30 s after the alert (owner, 2026-11-22): after the spread, so its
-                late arrival moves nothing before it. */}
-            <ConfidenceChip confidence={r.confidence} />
-            {/* The stock's alerts today (owner, 2026-11-25, "Group repeat alerts"): last, for the
-                same reason as the chips before it. */}
-            <AlertCountChip symbol={r.symbol} />
-          </>
-        }
-      />
-      {/* The row's whole width (the shelf range and base rate need it on a narrow column); while
-          closed it cancels the row's gap so an absent note costs no space. */}
-      <ZoneNote note={r.zone ?? null} closedClassName="-mt-1.5" />
-    </button>
+    <>
+      <button
+        type="button"
+        {...v.row}
+        aria-label={`${r.aria}. Load into the selected chart`}
+        data-state={m.state}
+        data-kind={r.source.kind}
+        className={cn(
+          // State changes crossfade (colours, edge, wash); reduced motion: instant.
+          "flex w-full cursor-pointer touch-manipulation flex-col gap-1 bg-bg-row px-2.5 py-2 text-left font-mono outline-none select-none transition-[background-color,box-shadow,opacity,color] duration-300 hover:bg-bg-raised focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
+          edge && EDGE[edge],
+          m.state === "breaking_out" && "bg-primary/10",
+          m.dimmed && "opacity-60",
+        )}
+      >
+        <span className="flex min-w-0 items-center gap-1.5 pr-7">
+          <Flame flame={marks.flame} />
+          <span {...v.ticker} className="text-sm font-semibold">
+            {r.symbol}
+          </span>
+          <span className="hidden text-[12.5px] text-muted-foreground tabular-nums @[13rem]/row:inline">{r.price}</span>
+          <Glyph g={g?.change} />
+          {r.fresh && <Glyph g={g?.fresh} testId="rocket-fresh" />}
+          <Glyph g={g?.halted} />
+          {/* Neutral (green belongs to the strict outcome here); the tail still says the last minute. */}
+          <RowLine line={r.line} tail={marks.tail} trigger={marks.stage ? trigger : null} tone="text-muted-foreground" stretch className="ml-auto hidden w-18 shrink @[15.5rem]/row:block @xs/row:w-26" />
+        </span>
+        <RowLine line={r.line} tail={marks.tail} h={18} tone="text-muted-foreground" stretch className="w-full @[15.5rem]/row:hidden" />
+        <MarksLine
+          marks={marks}
+          extra={
+            <>
+              <Glyph g={g?.progress} />
+              <Glyph g={g?.shelf} />
+              {/* The momentum state is its shape (owner decision 4, 2026-12-06: the shapes replace
+                  the word everywhere; it used to stay a word as the row's verdict). The name, since
+                  when, provisional and the pullback note are its tooltip and accessible name. */}
+              {g && <Glyph g={g.momentum} testId="rocket-state" className="transition-colors duration-300 motion-reduce:transition-none" />}
+              <Glyph g={g?.race} testId="rocket-outcome" />
+              {/* The anti-spike guard (owner, 2026-11-27): the row's latest alert fired far above
+                  where the stock traded a minute earlier (still sent, only marked). First of the
+                  chips: it is the one that changes what to do (wait for a pullback). */}
+              <SpikeChip warning={r.spike} />
+              {/* What the alert cost to trade when it fired (owner, 2026-11-19): last on the line,
+                  so a chip arriving a moment after the row moves nothing before it. */}
+              <SpreadChip spread={r.spread} />
+              {/* No live quote when it fired (owner, 2026-11-22): in the spread chip's place (a row
+                  has one or the other), arriving at the same moment. */}
+              <NoQuoteChip warning={r.noQuote} />
+              {/* b-good-1's tag, 30 s after the alert (owner, 2026-11-22): after the spread, so its
+                  late arrival moves nothing before it. */}
+              <ConfidenceChip confidence={r.confidence} />
+              {/* The stock's alerts today (owner, 2026-11-25, "Group repeat alerts"): last, for the
+                  same reason as the chips before it. */}
+              <AlertCountChip symbol={r.symbol} />
+            </>
+          }
+        />
+      </button>
+      {v.overlay}
+    </>
   );
 });

@@ -1,7 +1,8 @@
 import { Icon } from "@stockwatcher/chart-web";
 import { cn, Tip } from "@stockwatcher/chart-web/ui";
 import { memo, type ReactNode } from "react";
-import { rossLinePaths, rowLineOverlay, type FlameMark, type PathKind, type RossLineView, type RossTone, type RowMarks, type StageMark, type TailMark } from "@stockwatcher/shared";
+import { GlyphSvg } from "../glyphs/Glyph.tsx";
+import { pathRing, rossLinePaths, rowLineOverlay, type FlameMark, type PathKind, type RossLineView, type RossTone, type RowMarks, type StageMark, type TailMark } from "@stockwatcher/shared";
 
 // The lighter rows' marks on the web (owner, 2026-10-26, approved design canvas "StockWatcher
 // lighter rows"; shared derivation in packages/shared rowMarks.ts). Each mark carries its name
@@ -43,11 +44,11 @@ export function Flame({ flame }: { flame: FlameMark | null }) {
  * the demand zone the price is in (Runners rows), then the setup's stage, meter and trigger on the
  * right. Only the marks a row has are drawn.
  */
-export function MarksLine({ marks: m, className, extra }: { marks: RowMarks; className?: string; extra?: ReactNode }) {
+export function MarksLine({ marks: m, className, extra, lead }: { marks: RowMarks; className?: string; extra?: ReactNode; lead?: ReactNode }) {
   const { pillars, rvol, news, path, zone, stage } = m;
-  if (!pillars && !rvol && !news && !path && !zone && !stage && !extra) return null;
+  if (!pillars && !rvol && !news && !path && !zone && !stage && !extra && !lead) return null;
   return (
-    <span className={cn("flex min-w-0 items-center gap-3", className)} data-testid="row-marks">
+    <span className={cn("flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1", className)} data-testid="row-marks">
       {pillars && (
         <Tip label={pillars.label}>
           <span className="inline-flex shrink-0 items-center gap-0.75" role="img" aria-label={pillars.label} data-testid="mark-pillars">
@@ -66,6 +67,7 @@ export function MarksLine({ marks: m, className, extra }: { marks: RowMarks; cla
           </svg>
         </Tip>
       )}
+      {lead}
       {news && (
         <Tip label={news.label}>
           <span className={cn("inline-flex shrink-0", news.dilution ? "text-warning" : "text-muted-foreground")} role="img" aria-label={news.label} data-testid="mark-news" data-dilution={news.dilution || undefined}>
@@ -77,7 +79,9 @@ export function MarksLine({ marks: m, className, extra }: { marks: RowMarks; cla
         <Tip label={path.label}>
           <span className="inline-flex shrink-0 items-center gap-1 text-muted-foreground" role="img" aria-label={path.label} data-testid="mark-path" data-kind={path.kind}>
             <Icon name={PATH_ICON[path.kind]} width={13} height={13} />
-            <span className="font-mono text-[11px] text-text-faint tabular-nums">{path.age}</span>
+            {/* The age as a time ring (2026-12-06: "visual, not numeric"): full when fresh, it
+                empties over the hour; the exact age is in the tooltip and the label. */}
+            <GlyphSvg g={pathRing(path)!} />
           </span>
         </Tip>
       )}
@@ -96,19 +100,19 @@ export function MarksLine({ marks: m, className, extra }: { marks: RowMarks; cla
   );
 }
 
-/** The setup: its stage icon, where the price sits between stop and trigger, and the trigger. */
+/** The setup: its stage icon and where the price sits between stop and trigger (the trigger is in the label). */
 function Stage({ stage: s }: { stage: StageMark }) {
   return (
     <Tip label={s.label}>
       <span className={cn("ml-auto inline-flex shrink-0 items-center gap-1.5", TONE[s.tone])} role="img" aria-label={s.label} data-testid="mark-stage" data-stage={s.stage}>
         <StageIcon stage={s.stage} />
         {s.meter !== null && (
-          <span className="relative inline-block h-1.5 w-14 rounded-full bg-bg-raised" aria-hidden>
+          <span className="relative inline-block h-1.5 w-14 rounded-full bg-bg-raised @max-[18rem]/row:w-9" aria-hidden>
             <span className="absolute inset-y-0 left-0 rounded-full bg-current opacity-55 transition-[width] duration-300 motion-reduce:transition-none" style={{ width: `${Math.round(s.meter * 100)}%` }} />
             <span className="absolute -top-0.5 right-0 h-2.5 w-0.5 rounded-full bg-foreground" />
           </span>
         )}
-        {s.trigger && <span className="font-mono text-[11px] text-muted-foreground tabular-nums">{s.trigger}</span>}
+        {/* The trigger price is the meter's right end and in the tooltip (2026-12-06): no text. */}
       </span>
     </Tip>
   );
