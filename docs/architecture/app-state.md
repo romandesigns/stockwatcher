@@ -23,7 +23,7 @@ between `App.tsx` and `ChartScreen.tsx` before).
 
 | Kind | What | Owner | Persisted |
 |---|---|---|---|
-| **Synced** | indicators, levels, chart settings, drawing settings, drawings (per symbol), **ticker, timeframe, profile bin** (`view`), **trade size** (`tradeQty`), **search recents** (`searchRecents`), **the dashboard panel** (`dashboard`: chart count 1–4 and each slot's ticker and timeframe), **price alerts** (`alerts`, `alerts.prefs`; `alerts.state` read-only, written by the server) | the settings sync engine (`settings-sync.md`); the store mirrors it | server + the engine's local cache |
+| **Synced** | indicators, levels, chart settings, drawing settings, drawings (per symbol), **ticker, timeframe, profile bin** (`view`), **trade size** (`tradeQty`), **search recents** (`searchRecents`), **the dashboard panel** (`dashboard`: chart count 1–4 and each slot's ticker and timeframe), **the practice panel** (`practice`: the same shape for the practice page's charts on the replay market, since 2026-12-05; until it exists its first chart starts on `view`), **price alerts** (`alerts`, `alerts.prefs`; `alerts.state` read-only, written by the server) | the settings sync engine (`settings-sync.md`); the store mirrors it | server + the engine's local cache |
 | **Device** | toolbox place, pane heights, drawing tools shown | phone: the store's `device` slice, saved to AsyncStorage under the old `chart.*` keys. Web: `CandleChart` under its `persistKey` (`sw-chart:*`) | this device |
 | **Session** | open sheets and dialogs, the inspected candle, the symbol actually shown, **the selected dashboard chart** (`dashboardSelected`) | the store | no |
 
