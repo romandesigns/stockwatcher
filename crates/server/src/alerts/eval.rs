@@ -413,6 +413,16 @@ impl Evaluator {
         self.rules.values()
     }
 
+    /// Each watched symbol's newest in-order eligible trade, `(symbol, ts, price)`: the very print
+    /// the level conditions compare against (seeded, then [`Evaluator::on_input`]'s). Read-only, so
+    /// publishing it (`alerts.status` `last`, the clients' proximity meter, super::last) cannot
+    /// change what fires.
+    pub fn last_prices(&self) -> impl Iterator<Item = (&str, i64, f64)> {
+        self.syms
+            .iter()
+            .filter_map(|(s, y)| y.last.map(|(ts, p)| (s.as_str(), ts, p)))
+    }
+
     /// Replaces the rule set (the `alerts` namespace changed). A new rule, or one edited since its
     /// state was written (`editedAt` > `basis`), starts over armed. `initial`: the rules loaded at
     /// startup, whose level conditions start unprimed (see the module docs). Symbols that gain
@@ -2295,5 +2305,115 @@ mod tests {
         let o = feed(&mut e, &[(2.49, t0), (2.50, t0 + 1000)]);
         assert!(matches!(&o[..], [Outcome::Fired { tone: None, .. }]));
         assert!(e.drawing_symbols().is_empty());
+    }
+
+    /// `alerts.status` `last` (super::last) reads [`Evaluator::last_prices`] once a second. Same
+    /// triggers with and without it: one realistic day (crosses both ways, a gap re-arm, a halt
+    /// and its resume, a late correction, a % move, a new high) fed to two evaluators, one read
+    /// after every input and every tick, gives identical outcomes and identical states.
+    #[test]
+    fn reading_the_last_prices_never_changes_what_fires() {
+        let t0 = et(9, 45, 0);
+        let rules = || {
+            vec![
+                above(2.50, Fire::Every { gap_min: 5 }),
+                rule(
+                    "b",
+                    Condition::Price {
+                        dir: CrossDir::Below,
+                        price: 2.30,
+                    },
+                    Fire::Once,
+                ),
+                rule("h", Condition::Halt, Fire::Every { gap_min: 5 }),
+                rule("hod", Condition::HighOfDay, Fire::Every { gap_min: 5 }),
+                rule(
+                    "m",
+                    Condition::Move {
+                        dir: MoveDir::Up,
+                        pct: 5.0,
+                        window: MoveWindow::Minutes(5),
+                    },
+                    Fire::Every { gap_min: 5 },
+                ),
+            ]
+        };
+        let status = |halted: bool, t: i64| Input::Status {
+            symbol: "XLAB".into(),
+            halted,
+            ts: t,
+            session: sess(t),
+            reason: if halted { "LUDP".into() } else { String::new() },
+        };
+        let mut inputs: Vec<(Input, i64)> = Vec::new();
+        let prices = [
+            2.40, 2.45, 2.49, 2.51, 2.55, 2.48, 2.29, 2.35, 2.52, 2.61, 2.70, 2.58, 2.44, 2.62,
+        ];
+        for (i, p) in prices.iter().enumerate() {
+            let t = t0 + i as i64 * 40_000;
+            inputs.push((trade(*p, t), t));
+        }
+        let t1 = t0 + prices.len() as i64 * 40_000;
+        inputs.push((status(true, t1), t1));
+        inputs.push((trade(2.75, t1 + 1_000), t1 + 1_000));
+        inputs.push((status(false, t1 + 6 * MIN_MS), t1 + 6 * MIN_MS));
+        let t2 = t1 + 6 * MIN_MS;
+        inputs.push((
+            Input::Corrected {
+                symbol: "XLAB".into(),
+                price: 2.31,
+                ts: t2 - 30_000,
+                session: sess(t2 - 30_000),
+            },
+            t2 + 500,
+        ));
+        for (i, p) in [2.80, 2.95, 2.20, 3.05].iter().enumerate() {
+            let t = t2 + 1_000 + i as i64 * 70_000;
+            inputs.push((trade(*p, t), t));
+        }
+
+        let run = |read: bool| {
+            let mut e = ev(rules());
+            let mut out = Vec::new();
+            let mut seen = Vec::new();
+            for (i, now) in &inputs {
+                out.extend(e.on_input(i.clone(), *now, &NO_VIEW));
+                if read {
+                    seen.push(
+                        e.last_prices()
+                            .map(|(s, t, p)| (s.to_string(), t, p))
+                            .collect::<Vec<_>>(),
+                    );
+                }
+                e.tick(*now + 1_000);
+                if read {
+                    let _ = e.last_prices().count();
+                }
+            }
+            let states: Vec<_> = ["a", "b", "h", "hod", "m"]
+                .iter()
+                .map(|id| e.state(id).cloned())
+                .collect();
+            (out, states, seen)
+        };
+        let (plain, plain_states, _) = run(false);
+        let (read, read_states, seen) = run(true);
+        assert!(
+            fired(&plain) >= 5,
+            "the fixture exercises real fires: {plain:?}"
+        );
+        assert!(!held(&plain).is_empty(), "and real holds");
+        assert_eq!(plain, read, "same outcomes, in the same order");
+        assert_eq!(plain_states, read_states, "same alert states");
+        // What it published: the newest in-order eligible print, never the late correction.
+        let last = seen.last().unwrap();
+        assert_eq!(last.len(), 1);
+        assert_eq!(last[0].0, "XLAB");
+        assert_eq!(last[0].2, 3.05);
+        let after_correction = &seen[prices.len() + 3];
+        assert_eq!(
+            after_correction[0].2, 2.75,
+            "a correction is late: it never moves `last`"
+        );
     }
 }

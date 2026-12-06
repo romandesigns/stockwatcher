@@ -73,6 +73,7 @@ pub mod eval;
 pub mod geometry;
 pub mod halts;
 pub mod history;
+pub mod last;
 pub mod ledger;
 pub mod model;
 pub mod push;
@@ -116,6 +117,8 @@ pub const FIRST_CAPACITY: usize = 1024;
 /// Expiry, snooze and cooling flips are decided on this tick (crate::alerts::eval `tick`) and
 /// shown by the clients as written, so it is the latency of those flips on every screen.
 const TICK: Duration = Duration::from_secs(1);
+/// The most a new connection's `alerts.status` `last` (in the snapshot) lags the frames ([`last`]).
+const LAST_SNAPSHOT_MS: i64 = 15_000;
 
 /// The market's end of the channel: [`Market::apply`] offers each input with `try_send`.
 pub struct AlertSink {
@@ -526,13 +529,16 @@ struct HistoryFrame<'a> {
     status: StatusBody,
 }
 
-#[derive(Serialize, Clone, Copy)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct StatusBody {
     phone_today: u32,
     phone_budget: u32,
     devices: usize,
     dropped: u64,
+    /// Each alerted symbol's newest eligible print, throttled ([`last`]).
+    #[serde(serialize_with = "last::serialize")]
+    last: last::LastMap,
 }
 
 fn event_frame(kind: &'static str, event: &Event, phone_today: Option<u32>) -> String {
@@ -578,6 +584,7 @@ impl Alerts {
                 phone_budget: model::DEFAULT_PHONE_BUDGET,
                 devices: 0,
                 dropped: 0,
+                last: last::LastMap::default(),
             },
         })
         .expect("frames serialize");
@@ -774,6 +781,7 @@ impl Alerts {
             seq: 0,
             op: 0,
             dropped_logged: 0,
+            last: last::LastPrices::default(),
         };
         task.rebuild_snapshot();
         tokio::spawn(async move {
@@ -827,6 +835,8 @@ struct Task {
     seq: u64,
     op: u64,
     dropped_logged: u64,
+    /// `alerts.status` `last`, read from the evaluator on the tick ([`last`]).
+    last: last::LastPrices,
 }
 
 impl Task {
@@ -837,6 +847,7 @@ impl Task {
             phone_budget: self.prefs.phone_budget,
             devices: self.devices.len(),
             dropped: self.sink.dropped(),
+            last: self.last.current(),
         }
     }
 
@@ -969,6 +980,8 @@ impl Task {
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut last_prune = now;
+        let mut last_dirty = false;
+        let mut last_snapshot = now;
         loop {
             let mut changed = false;
             tokio::select! {
@@ -1020,6 +1033,17 @@ impl Task {
                     }
                     // rw-mp5-1's crossings whose 5 s window closed.
                     self.release_mp5(now);
+                    // The alerted symbols' prices for the proximity meter: read-only, throttled.
+                    if self.last.update(self.eval.last_prices(), now) {
+                        self.broadcast(status_frame(self.status()));
+                        // The snapshot (500 events) is not rebuilt for every price frame: a new
+                        // connection's `last` is at most LAST_SNAPSHOT_MS old there, and the next
+                        // frame of a moving price follows within 2 s.
+                        last_dirty = true;
+                    }
+                    if last_dirty && now - last_snapshot >= LAST_SNAPSHOT_MS {
+                        changed = true;
+                    }
                     let dropped = self.sink.dropped();
                     if dropped > self.dropped_logged {
                         tracing::warn!(dropped, "alerts: the evaluator fell behind the market; inputs were dropped");
@@ -1091,6 +1115,8 @@ impl Task {
             self.persist_states().await;
             if changed {
                 self.rebuild_snapshot();
+                last_dirty = false;
+                last_snapshot = now_ms();
             }
         }
     }
@@ -1684,6 +1710,82 @@ pub fn parse_frame_type(frame: &str) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The proximity meter's price (owner 2026-12-06): an alerted symbol's newest eligible print
+    /// reaches clients as `alerts.status` `last` within a tick or two, and the alert still fires
+    /// on the same print as before.
+    #[tokio::test]
+    async fn status_frames_carry_each_alerted_symbols_last_price() {
+        let settings = Settings::in_memory();
+        let live = Market::idle(market_providers::ClockMode::Live, "idle", None);
+        let alerts = Alerts::start(
+            settings.clone(),
+            live.clone(),
+            None,
+            PushConfig {
+                base: "http://127.0.0.1:9".into(),
+                access_token: None,
+            },
+            ledger::Ledger::default(),
+            None,
+        );
+        let mut frames = alerts.subscribe();
+        let now = now_ms();
+        settings
+            .apply(RULES_NS, "op1", SettingsOp::Patch {
+                set: json!({"a1": {"symbol": "XLAB", "rule": {"kind": "price", "dir": "above", "price": 2.5}, "fire": "once", "sessions": ["pre", "regular", "after", "overnight"], "expiry": "never", "createdAt": now, "editedAt": now}}).as_object().unwrap().clone(),
+                remove: vec![],
+            })
+            .await
+            .unwrap();
+        for _ in 0..50 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            if settings
+                .get(STATE_NS)
+                .await
+                .is_some_and(|(_, v)| v["a1"]["status"] == "armed")
+            {
+                break;
+            }
+        }
+        let t = now_ms();
+        let sess = Some((et(t).date_naive(), market_events::SessionKind::Regular));
+        let sink = live.alert_sink().expect("attached");
+        // A symbol nobody alerts on is never published.
+        for (symbol, price, ts) in [
+            ("XLAB", 2.4, t - 1000),
+            ("NOPE", 9.0, t - 500),
+            ("XLAB", 2.6, t),
+        ] {
+            sink.offer(Input::Trade {
+                symbol: symbol.into(),
+                price,
+                ts,
+                session: sess,
+            });
+        }
+        let mut fired = None;
+        let mut last = None;
+        while fired.is_none() || last.is_none() {
+            let f = tokio::time::timeout(Duration::from_secs(5), frames.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let v: Value = serde_json::from_str(&f).unwrap();
+            match v["type"].as_str() {
+                Some("alert.fired") => fired = Some(v["event"]["text"].clone()),
+                Some("alerts.status") if v["last"]["XLAB"].is_object() => {
+                    last = Some(v["last"].clone())
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(fired.unwrap(), "Crossed above 2.50 at 2.60");
+        let last = last.unwrap();
+        assert_eq!(last["XLAB"]["price"], 2.6);
+        assert_eq!(last["XLAB"]["ts"], t);
+        assert!(last.get("NOPE").is_none());
+    }
 
     #[tokio::test]
     async fn the_service_fires_records_and_persists_state() {
