@@ -18,10 +18,21 @@
 import type { IndicatorSpec } from "./indicators.ts";
 import { preferNsTimes } from "./wireTime.ts";
 
-export type Timeframe = "10s" | "15s" | "30s" | "1m" | "5m" | "1h";
+export type Timeframe = "10s" | "15s" | "30s" | "1m" | "5m" | "1h" | "1d" | "1w";
 
 /** Every timeframe the server builds, finest first (crates/chart-engine/src/timeframe.rs). */
-export const TIMEFRAMES: readonly Timeframe[] = ["10s", "15s", "30s", "1m", "5m", "1h"];
+export const TIMEFRAMES: readonly Timeframe[] = ["10s", "15s", "30s", "1m", "5m", "1h", "1d", "1w"];
+
+/**
+ * `1d` and `1w`: one bar per trading date / week (Monday to Friday), built on the server from
+ * the archive's daily bars and the day's own candles (crates/server/src/daily_chart.rs). Each
+ * bar sits at its date's 09:30 ET open and is a regular session: prices are regular-hours,
+ * volume the whole day, so the extended-hours filter, session shading and breaks and the
+ * candle countdown do not apply, and the time axis is labelled in dates.
+ */
+export function isDailyTimeframe(tf: Timeframe): tf is "1d" | "1w" {
+  return tf === "1d" || tf === "1w";
+}
 
 /**
  * Nominal interval length. A 1h candle is the ET clock hour, except that the
@@ -35,6 +46,8 @@ export const TIMEFRAME_MS: Readonly<Record<Timeframe, number>> = {
   "1m": 60_000,
   "5m": 300_000,
   "1h": 3_600_000,
+  "1d": 86_400_000,
+  "1w": 604_800_000,
 };
 
 /** One candle over the half-open interval [t, t + timeframe). Built by the server only. */

@@ -1,7 +1,7 @@
 import { formatChange, formatPrice, formatVolume } from "./format.ts";
 import type { Slot } from "./scale.ts";
-import { etParts, etToUtc, formatEtTime, sessionOf } from "./time.ts";
-import { TIMEFRAME_MS, type TapeTrade, type Timeframe } from "./types.ts";
+import { etParts, etToUtc, formatCrosshairDate, formatEtTime, sessionOf } from "./time.ts";
+import { isDailyTimeframe, TIMEFRAME_MS, type TapeTrade, type Timeframe } from "./types.ts";
 
 // View-models for the inspector and the tape, kept here so every client
 // words them identically.
@@ -42,6 +42,8 @@ export interface Inspection {
  */
 export function intervalEnd(t: number, timeframe: Timeframe): number {
   const tf = TIMEFRAME_MS[timeframe];
+  // 1d / 1w bars sit at the 09:30 open; their nominal end is only used for spans and labels.
+  if (isDailyTimeframe(timeframe)) return t + tf;
   if (timeframe !== "1h") return t + tf;
   const end = Math.floor(t / tf) * tf + tf;
   if (sessionOf(t) !== "pre") return end;
@@ -52,7 +54,7 @@ export function intervalEnd(t: number, timeframe: Timeframe): number {
 
 export function describeSlot(slot: Slot, timeframe: Timeframe): Inspection {
   const tf = TIMEFRAME_MS[timeframe];
-  const time = formatEtTime(slot.t, tf < 60_000);
+  const time = isDailyTimeframe(timeframe) ? formatCrosshairDate(slot.t, "date") : formatEtTime(slot.t, tf < 60_000);
   if (slot.kind === "gap") {
     const g = slot.gap;
     const timeLabel = `${formatEtTime(g.t, true)} – ${formatEtTime(g.end, true)}`;
@@ -65,7 +67,7 @@ export function describeSlot(slot: Slot, timeframe: Timeframe): Inspection {
     return { kind: "gap", timeLabel, rows: [], state: "No trades", note, summary: `${timeLabel} Eastern: ${note}; no candle.`, time, ohlc: [], change: null, volume: null, forming: false };
   }
   const c = slot.candle;
-  const timeLabel = `${formatEtTime(c.t, true)} – ${formatEtTime(intervalEnd(c.t, timeframe), true)}`;
+  const timeLabel = timeframe === "1d" ? formatCrosshairDate(c.t) : timeframe === "1w" ? `Week of ${formatCrosshairDate(c.t, "date")}` : `${formatEtTime(c.t, true)} – ${formatEtTime(intervalEnd(c.t, timeframe), true)}`;
   const rows = [
     { k: "O", v: formatPrice(c.o) },
     { k: "H", v: formatPrice(c.h) },

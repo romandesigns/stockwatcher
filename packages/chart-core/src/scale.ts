@@ -518,6 +518,40 @@ export interface TimeTick {
  * 2 h / 4 h steps align on the ET hour explicitly). A new trading day is
  * labelled with its date.
  */
+/** Months per label on a `1d` / `1w` axis, finest first. */
+const MONTH_STEPS = [1, 3, 6, 12];
+const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/**
+ * Time labels for a `1d` / `1w` chart: the first bar of each month, quarter, half year or year
+ * (the finest that leaves `minSpacing` between labels at this zoom), named by its month, or by
+ * its year when it is a January ("2026", "Feb", "Mar", ...). `barsPerMonth` is about 21 for
+ * daily bars and 4.35 for weekly ones.
+ */
+export function calendarTicks(slots: readonly Slot[], s: IndexScale, barsPerMonth: number, minSpacing = 64): TimeTick[] {
+  const monthsPerLabel = minSpacing / (s.barSpacing * barsPerMonth);
+  const step = MONTH_STEPS.find((m) => m >= monthsPerLabel) ?? Math.ceil(monthsPerLabel / 12) * 12;
+  const bucket = (t: number): number => {
+    const p = etParts(t);
+    return Math.floor((p.year * 12 + p.month - 1) / step);
+  };
+  const ticks: TimeTick[] = [];
+  let lastX = -Infinity;
+  const from = Math.max(0, s.from);
+  for (let i = from; i <= s.to; i++) {
+    const slot = slots[i]!;
+    const prev = slots[i - 1];
+    if (slot.kind !== "candle" || !prev) continue;
+    if (bucket(prev.t) === bucket(slot.t)) continue;
+    const x = slotX(s, i);
+    if (x - lastX < minSpacing) continue;
+    const p = etParts(slot.t);
+    ticks.push({ index: i, t: slot.t, label: p.month === 1 ? String(p.year) : MONTH_NAMES[p.month - 1]! });
+    lastX = x;
+  }
+  return ticks;
+}
+
 export function timeTicks(slots: readonly Slot[], s: IndexScale, timeframeMs: number, minSpacing = 64): TimeTick[] {
   const slotsPerLabel = minSpacing / s.barSpacing;
   const step = TIME_STEPS.find((st) => st >= timeframeMs && st / timeframeMs >= slotsPerLabel) ?? TIME_STEPS[TIME_STEPS.length - 1]!;

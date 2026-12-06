@@ -33,12 +33,12 @@ describe("namespaces", () => {
     expect(parseView({ symbol: " aapl ", timeframe: "5m", bin: 0.05 })).toEqual({ symbol: "AAPL", timeframe: "5m", bin: 0.05 });
     expect(parseView({ symbol: "not a ticker!", timeframe: "2h", bin: 7 })).toEqual(DEFAULT_VIEW);
   });
-  test("view and dashboard slots keep 10s and 1h; anything else still falls back", () => {
-    for (const tf of ["10s", "1h"] as const) {
+  test("view and dashboard slots keep 10s, 1h, 1d and 1w; anything else still falls back", () => {
+    for (const tf of ["10s", "1h", "1d", "1w"] as const) {
       expect(parseView({ symbol: "AAPL", timeframe: tf, bin: 0.01 }).timeframe).toBe(tf);
       expect(parseDashboard({ count: 1, slots: [{ symbol: "AAPL", timeframe: tf }] }).slots[0]!.timeframe).toBe(tf);
     }
-    for (const tf of ["4h", "1H", "10S", 10, null]) {
+    for (const tf of ["4h", "1H", "10S", "1D", "1M", 10, null]) {
       expect(parseView({ symbol: "AAPL", timeframe: tf, bin: 0.01 }).timeframe).toBe(DEFAULT_VIEW.timeframe);
       expect(parseDashboard({ count: 1, slots: [{ symbol: "AAPL", timeframe: tf }] }).slots[0]!.timeframe).toBe("1m");
     }

@@ -9,7 +9,7 @@ import { layoutDrawingCues, type DrawingCueLayer } from "./drawingAlerts.ts";
 import { layoutDetections, type DetectionOverlay } from "./detection.ts";
 import { layoutEventMarkers, type EventMarker } from "./eventMarkers.ts";
 import { formatPrice } from "./format.ts";
-import { formatCrosshairTime, sessionAt, type SessionSchedule } from "./time.ts";
+import { formatCrosshairDate, formatCrosshairTime, sessionAt, type SessionSchedule } from "./time.ts";
 import { heikinAshi, hollowStyle, isCloseOnly, prevCloseAt, sessionSlots, startsTradingDay, type ChartType, type Ohlc } from "./chartTypes.ts";
 import {
   buildSlots,
@@ -22,6 +22,7 @@ import {
   slotAt,
   slotX,
   timeTicks,
+  calendarTicks,
   unitToPrice,
   yPrice,
   type IndexScale,
@@ -32,7 +33,7 @@ import {
   type Viewport,
 } from "./scale.ts";
 import { lowerBound } from "./store.ts";
-import { TIMEFRAME_MS, type Candle, type Gap, type ProfileWire, type Timeframe } from "./types.ts";
+import { isDailyTimeframe, TIMEFRAME_MS, type Candle, type Gap, type ProfileWire, type Timeframe } from "./types.ts";
 
 export interface ChartOptions {
   priceAxisWidth: number;
@@ -336,7 +337,8 @@ export function computeChartModel(state: ChartState, viewport: Viewport, size: S
   const options = { ...DEFAULT_CHART_OPTIONS, ...state.options };
   const paneIds = state.indicators?.filter((r) => r.placement === "pane").map((r) => r.spec.id) ?? [];
   const geometry = chartGeometry(size, options, paneIds.map((id) => state.paneHeights?.[id] ?? options.indicatorPaneHeight));
-  const slots = state.slots ?? sessionSlots(buildSlots(state.candles, state.gaps), state.extendedHours !== false, state.sessions);
+  // A 1d / 1w bar is a regular session whatever the extended-hours switch says (types.ts).
+  const slots = state.slots ?? (isDailyTimeframe(state.timeframe) ? buildSlots(state.candles, state.gaps) : sessionSlots(buildSlots(state.candles, state.gaps), state.extendedHours !== false, state.sessions));
   const index = indexScale(viewport, slots, geometry.plot.x, geometry.plot.x + geometry.plot.w);
   const type = state.priceScaleType ?? "linear";
   const chartType = state.chartType ?? "candles";
@@ -495,11 +497,13 @@ export function layoutChart(model: ChartModel, state: ChartState, theme: ChartTh
   const mono = theme.fontMono;
   const fs = o.fontSize;
   const style = state.chartStyle ?? {};
+  // 1d / 1w: no extended sessions to shade, a "day break" before every bar, nor a countdown.
+  const daily = isDailyTimeframe(state.timeframe);
 
   // Session shading: one faint band per run of consecutive slots outside regular hours, over the
   // price and volume panes, behind everything (gaps take their session from their start).
   // The settings' "Highlight extended hours" switch turns it off.
-  if (style.sessionShading !== false) {
+  if (style.sessionShading !== false && !daily) {
     const bottom = (g.volume ?? g.plot).y + (g.volume ?? g.plot).h;
     const shade = { pre: theme.shadePre, after: theme.shadeAfter, overnight: theme.shadeOvernight } as const;
     let runStart = -1;
@@ -526,7 +530,7 @@ export function layoutChart(model: ChartModel, state: ChartState, theme: ChartTh
   // Session breaks: a dashed line in the grid tone on the left edge of each trading day's first
   // slot, through the price and volume panes. Grid-quiet on purpose: it marks where the day turns
   // over, it is not a boundary between areas of the UI (the no-dividers rule is about chrome).
-  if (style.sessionBreaks) {
+  if (style.sessionBreaks && !daily) {
     const bottom = (g.volume ?? g.plot).y + (g.volume ?? g.plot).h;
     for (let i = Math.max(1, ix.from); i <= ix.to; i++) {
       if (!startsTradingDay(slots, i)) continue;
@@ -632,7 +636,7 @@ export function layoutChart(model: ChartModel, state: ChartState, theme: ChartTh
       out.push({ kind: "path", points: [ax, lastY, ax + 5, lastY - 9, right, lastY - 9, right, lastY + 9, ax + 5, lastY + 9], closed: true, fill, layer: "axes" });
       out.push({ kind: "text", x: (ax + 5 + right) / 2, y: lastY, text: formatAxisTag(model, last.c), fill: theme.onTag, fontSize: fs, fontFamily: mono, fontWeight: 600, align: "center", baseline: "middle", layer: "axes" });
       // Countdown to the forming candle's close, tucked under the tag (above it near the bottom edge).
-      const left = candleCountdown(last, model.timeframeMs, state.now ?? null);
+      const left = daily ? null : candleCountdown(last, model.timeframeMs, state.now ?? null);
       if (left !== null) {
         const below = lastY + 9 + 16 <= g.plot.y + g.plot.h;
         const cy = below ? lastY + 9 + 8 : lastY - 9 - 8;
@@ -653,7 +657,8 @@ export function layoutChart(model: ChartModel, state: ChartState, theme: ChartTh
   // 12-hour labels ("10:30:15 AM", 11 characters at most) need room whatever spacing a host asked
   // for, or neighbours would overlap on the narrow phone and dashboard-cell charts.
   const tickSpacing = Math.max(o.timeLabelSpacing, Math.ceil(fs * 0.62 * 11) + 12);
-  for (const tick of timeTicks(slots, ix, model.timeframeMs, tickSpacing)) {
+  const ticks = daily ? calendarTicks(slots, ix, state.timeframe === "1w" ? 4.35 : 21, tickSpacing) : timeTicks(slots, ix, model.timeframeMs, tickSpacing);
+  for (const tick of ticks) {
     const x = slotX(ix, tick.index);
     if (x < g.timeAxis.x + 24 || x > g.timeAxis.x + g.timeAxis.w - 24) continue;
     out.push({ kind: "text", x, y: g.timeAxis.y + 5, text: tick.label, fill: theme.axisText, fontSize: fs, fontFamily: mono, fontWeight: 400, align: "center", baseline: "top", layer: "axes" });
@@ -680,8 +685,15 @@ function crosshairTimeTag(model: ChartModel, state: ChartState, theme: ChartThem
   const withSeconds = model.timeframeMs < 60_000;
   const widthOf = (text: string) => Math.ceil(text.length * fs * 0.62) + 14;
   const fits = (text: string) => widthOf(text) <= g.timeAxis.w * 0.6;
-  const full = formatCrosshairTime(slot.t, withSeconds, "full");
-  const text = fits(full) ? full : fits(formatCrosshairTime(slot.t, withSeconds, "date")) ? formatCrosshairTime(slot.t, withSeconds, "date") : formatCrosshairTime(slot.t, withSeconds, "time");
+  const text = isDailyTimeframe(state.timeframe)
+    ? fits(formatCrosshairDate(slot.t, "full"))
+      ? formatCrosshairDate(slot.t, "full")
+      : formatCrosshairDate(slot.t, "date")
+    : fits(formatCrosshairTime(slot.t, withSeconds, "full"))
+      ? formatCrosshairTime(slot.t, withSeconds, "full")
+      : fits(formatCrosshairTime(slot.t, withSeconds, "date"))
+        ? formatCrosshairTime(slot.t, withSeconds, "date")
+        : formatCrosshairTime(slot.t, withSeconds, "time");
   const w = widthOf(text);
   const h = 18;
   // Centred on the line, pulled back inside the axis at either end.
