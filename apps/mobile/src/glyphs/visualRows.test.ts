@@ -50,7 +50,7 @@ test("halt watcher: the number is off the ring, an end dot marks it; rise, band,
   const compact = gauge.slice(gauge.indexOf("{compact ? ("), gauge.indexOf(") : (", gauge.indexOf("{compact ? (")));
   expect(compact).not.toContain("SvgText");
   const halt = read("../dashboard/HaltWatcher.tsx");
-  for (const id of ["halt-rise", "halt-band", "halt-pause"]) expect(halt).toContain(`testID="${id}"`);
+  for (const id of ["halt-rise", "halt-band", "halt-pause", "halt-band-line"]) expect(halt).toContain(`testID="${id}"`);
   // The owner's one-row strip (2026-10-19) stays.
   expect(halt).toContain("<MiniCard");
 });

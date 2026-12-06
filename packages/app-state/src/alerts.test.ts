@@ -216,6 +216,11 @@ describe("alerts in the store", () => {
     expect(s().drawingFires).toEqual({ d1: { t: 30, price: 1.85, tone: "stop", eventId: "h3" } });
     s().acknowledgeDrawingFire("d1");
     expect(s().drawingFires).toEqual({});
+    // The proximity meter's prices ride on alerts.status; a fire keeps them.
+    s().applyAlertsMessage({ type: "alerts.status", phoneToday: 4, phoneBudget: 20, devices: 1, dropped: 0, last: { XLAB: { price: 2.48, ts: 5 } } });
+    expect(s().alertStatus?.last?.XLAB?.price).toBe(2.48);
+    s().applyAlertsMessage({ type: "alert.fired", event: { ...ev, id: "h4", at: 4 }, phoneToday: 5 });
+    expect(s().alertStatus?.last?.XLAB?.price).toBe(2.48);
   });
 });
 

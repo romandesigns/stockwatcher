@@ -845,6 +845,24 @@ export interface AlertsStatusWire {
   devices: number;
   /** Market inputs the evaluator had to drop because it fell behind (should stay 0). */
   dropped: number;
+  /**
+   * Each alerted symbol's newest eligible print (the evaluator's own, so it matches what the
+   * alert compares against): the Alerts page's proximity meter. Sent at most every 2 s, only
+   * when a price moved; absent from an older server.
+   */
+  last?: Record<string, AlertLastPrice>;
+}
+
+export interface AlertLastPrice {
+  price: number;
+  /** Epoch ms of the print. */
+  ts: number;
+}
+
+/** An alerted symbol's last price, or null (no print yet, an older server, a malformed frame). */
+export function alertLastPrice(status: AlertsStatusWire | null | undefined, symbol: string): number | null {
+  const p = status?.last?.[symbol]?.price;
+  return typeof p === "number" && Number.isFinite(p) && p > 0 ? p : null;
 }
 
 /** Right after `settings.snapshot`, and to a lagged connection: Activity (oldest first) and the status. */
