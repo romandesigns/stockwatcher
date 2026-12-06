@@ -1,4 +1,4 @@
-import type { ChartTheme, Size } from "@stockwatcher/chart-core";
+import { DEFAULT_CHART_THEME, LIGHT_CHART_THEME, type ChartTheme, type Size } from "@stockwatcher/chart-core";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { readChartTheme } from "./theme.ts";
 
@@ -92,22 +92,35 @@ export function useCanvas(paint: Paint) {
   return { containerRef, canvasRef, size };
 }
 
+/** The theme a document draws: `--chart-*` overrides on <html> over the base of its `data-theme` (light or dark). */
+function documentChartTheme(): ChartTheme {
+  if (typeof document === "undefined") return DEFAULT_CHART_THEME;
+  const root = document.documentElement;
+  return readChartTheme(root, root.dataset.theme === "light" ? LIGHT_CHART_THEME : DEFAULT_CHART_THEME);
+}
+
 /**
- * The chart theme from `--chart-*` CSS variables on <html> (falling back to
- * DEFAULT_CHART_THEME), re-read when the color scheme changes.
+ * The chart theme from `--chart-*` CSS variables on <html>, over the light or dark base its
+ * `data-theme` names (owner, 2026-12-06: light mode), re-read when the app switches theme (the
+ * attribute) or the OS colour scheme changes.
  */
 export function useChartTheme(override?: ChartTheme): ChartTheme {
-  const [theme, setTheme] = useState<ChartTheme>(() => override ?? readChartTheme(typeof document === "undefined" ? null : document.documentElement));
+  const [theme, setTheme] = useState<ChartTheme>(() => override ?? documentChartTheme());
   useEffect(() => {
     if (override) {
       setTheme(override);
       return;
     }
-    const read = () => setTheme(readChartTheme(document.documentElement));
+    const read = () => setTheme(documentChartTheme());
     read();
     const mq = matchMedia("(prefers-color-scheme: dark)");
     mq.addEventListener("change", read);
-    return () => mq.removeEventListener("change", read);
+    const mo = typeof MutationObserver === "function" ? new MutationObserver(read) : null;
+    mo?.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => {
+      mq.removeEventListener("change", read);
+      mo?.disconnect();
+    };
   }, [override]);
   return theme;
 }

@@ -1,12 +1,26 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <!-- viewport-fit=cover: without it iOS reports every env(safe-area-inset-*) as 0, so the phone
          tab bar's home-indicator padding never applied. #root pads the side insets (index.css). -->
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="color-scheme" content="dark" />
+    <meta name="color-scheme" content="dark light" />
     <meta name="theme-color" content="#0f1216" />
+    <!-- The theme before the first paint (src/theme/theme.ts): this browser's last setting
+         (System, Dark or Light; synced, cached under sw-theme), System resolved by the OS. The
+         app keeps it current once the synced value loads. -->
+    <script>
+      (function () {
+        var p = "system";
+        try { p = localStorage.getItem("sw-theme") || "system"; } catch (e) {}
+        var dark = p === "dark" || (p !== "light" && !(window.matchMedia && matchMedia("(prefers-color-scheme: light)").matches));
+        var t = dark ? "dark" : "light";
+        document.documentElement.dataset.theme = t;
+        document.documentElement.style.colorScheme = t;
+        if (!dark) document.querySelector('meta[name="theme-color"]').setAttribute("content", "#e9edf1");
+      })();
+    </script>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>stockwatcher</title>
   </head>

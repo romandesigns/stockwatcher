@@ -16,6 +16,7 @@ import { AppSettingsDialog } from "./nav/settings.tsx";
 import { DashboardPage } from "./pages/DashboardPage.tsx";
 import { InsightsPage } from "./insights/InsightsPage.tsx";
 import { getAppStore, useApp } from "./state/store.ts";
+import { useAppliedTheme } from "./theme/useAppliedTheme.ts";
 
 /** Whether the rail is collapsed, remembered on this device (screen layout is never synced). */
 const RAIL_KEY = "sw-nav:collapsed";
@@ -44,6 +45,7 @@ const RAIL_NARROW = "(max-width: 1099px)";
  * closes its market subscription.
  */
 export function Shell() {
+  useAppliedTheme();
   const page = usePage();
   const phone = useMediaQuery("(max-width: 600px)");
   const narrow = useMediaQuery(RAIL_NARROW);
