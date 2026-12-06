@@ -36,6 +36,14 @@ pub enum Timeframe {
     M5,
     #[serde(rename = "1h")]
     H1,
+    /// One bar per trading date, built by the server from the provider's daily bars and the day's
+    /// own candles ([`crate::daily`]), never by the engine: not in [`Timeframe::ALL`].
+    #[serde(rename = "1d")]
+    D1,
+    /// One bar per week (Monday to Friday), from the daily bars ([`crate::daily`]); not in
+    /// [`Timeframe::ALL`] either.
+    #[serde(rename = "1w")]
+    W1,
 }
 
 impl Timeframe {
@@ -48,6 +56,21 @@ impl Timeframe {
         Timeframe::H1,
     ];
 
+    /// Every timeframe a chart can ask for: the engine's own ([`Timeframe::ALL`]) and the daily
+    /// ones the server builds outside it ([`Timeframe::daily`]).
+    pub const CHART: [Timeframe; 8] = [
+        Timeframe::S10,
+        Timeframe::S15,
+        Timeframe::S30,
+        Timeframe::M1,
+        Timeframe::M5,
+        Timeframe::H1,
+        Timeframe::D1,
+        Timeframe::W1,
+    ];
+
+    /// Nominal length. For `1d` and `1w` a calendar day and week: their bars sit at each
+    /// date's regular open ([`crate::daily`]), so this is never used to align them.
     pub const fn secs(self) -> i64 {
         match self {
             Timeframe::S10 => 10,
@@ -56,6 +79,8 @@ impl Timeframe {
             Timeframe::M1 => 60,
             Timeframe::M5 => 300,
             Timeframe::H1 => 3600,
+            Timeframe::D1 => 86_400,
+            Timeframe::W1 => 7 * 86_400,
         }
     }
 
@@ -71,7 +96,16 @@ impl Timeframe {
             Timeframe::M1 => "1m",
             Timeframe::M5 => "5m",
             Timeframe::H1 => "1h",
+            Timeframe::D1 => "1d",
+            Timeframe::W1 => "1w",
         }
+    }
+
+    /// `1d` and `1w`: bars per trading date and per week, which the engine never maintains (it
+    /// keeps one trading date). The server builds them ([`crate::daily`]); a
+    /// [`crate::EngineConfig`] holding one is refused.
+    pub const fn daily(self) -> bool {
+        matches!(self, Timeframe::D1 | Timeframe::W1)
     }
 
     /// Display-only timeframes the engine never measures its policies on. `10s` was added for
@@ -139,11 +173,11 @@ impl FromStr for Timeframe {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Timeframe::ALL
+        Timeframe::CHART
             .into_iter()
             .find(|t| t.label() == s)
             .ok_or_else(|| {
-                format!("unknown timeframe {s:?} (expected 10s, 15s, 30s, 1m, 5m or 1h)")
+                format!("unknown timeframe {s:?} (expected 10s, 15s, 30s, 1m, 5m, 1h, 1d or 1w)")
             })
     }
 }

@@ -621,6 +621,35 @@ pub fn day_snapshot(
     )
 }
 
+/// A `chart.indicators` snapshot over bars that are not the engine's: the `1d` and `1w` charts
+/// (crate::daily_chart), one bar per date or week, each its date's regular session (so `rth`
+/// keeps them all and VWAP resets on every bar). Sent whole on every change of the forming bar:
+/// at most one a second per chart, over a few hundred bars.
+pub fn bars_snapshot(
+    chart: &ChartKey,
+    bars: &[chart_engine::wire::CandleWire],
+    specs: &[IndicatorSpec],
+    limit: Option<usize>,
+) -> String {
+    let input: Vec<chart_engine::indicators::Bar> = bars
+        .iter()
+        .map(|c| {
+            let date =
+                market_events::session::trading_date(market_events::UnixNanos::from_millis(c.t));
+            let s = market_events::SessionId::new(date, market_events::SessionKind::Regular);
+            chart_engine::indicators::Bar::new(c, s)
+        })
+        .collect();
+    let mut series: Vec<(String, IndicatorSeries)> = Vec::new();
+    for s in specs {
+        let key = s.key();
+        if !series.iter().any(|(k, _)| *k == key) {
+            series.push((key, IndicatorSeries::build(*s, input.clone(), input.len())));
+        }
+    }
+    snapshot_json(chart, series.iter().map(|(k, s)| (k, s)), limit)
+}
+
 /// `chart.subscribe` / `chart.indicators.set` input: the slot's list (`indicators`) and whether
 /// extended hours are off (`rth`). `Ok(None)` when the client sent no list (every phone build
 /// installed before `indicators.v1`, which computes its own); `Err` for a list that is not one.

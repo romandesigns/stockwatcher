@@ -1129,6 +1129,8 @@ struct Sub {
     /// Keeps this symbol's chart increments broadcast while the slot exists
     /// ([`crate::market::Market::chart_watch`]). Taken before the snapshot.
     _watch: crate::market::ChartWatch,
+    /// A `1d`/`1w` slot: keeps its forming bar broadcast (crate::daily_chart).
+    _daily: Option<crate::daily_chart::DailyLease>,
 }
 
 impl Sub {
@@ -1313,6 +1315,10 @@ async fn send_snapshot(
         // per (symbol, date), before the snapshot copies them (crate::prior_sessions).
         let (m, symbol) = (market.clone(), sub.symbol.clone());
         let _ = tokio::task::spawn_blocking(move || crate::prior_sessions::warm(&m, &symbol)).await;
+    } else if sub.timeframe.daily() {
+        // Likewise the 1d / 1w charts' daily history (crate::daily_chart).
+        let (m, symbol) = (market.clone(), sub.symbol.clone());
+        let _ = tokio::task::spawn_blocking(move || m.daily_warm(&symbol)).await;
     }
     match market.snapshot_with(&sub.symbol, sub.timeframe, sub.bin, studies) {
         Ok(s) => {
@@ -2121,9 +2127,13 @@ async fn session(mut socket: WebSocket, state: AppState) {
                                     // Before the snapshot: increments after its seq must be
                                     // broadcast for this symbol.
                                     let watch = market.chart_watch(&symbol);
+                                    // Levels and zones are intraday features: a daily chart has
+                                    // none (crate::daily_chart).
+                                    let (levels, zones) = if timeframe.daily() { (None, None) } else { (levels, zones) };
                                     let mut s = Sub {
                                         id,
                                         _watch: watch,
+                                        _daily: timeframe.daily().then(|| market.daily_lease(&symbol, timeframe)).flatten(),
                                         symbol: symbol.clone(),
                                         timeframe,
                                         bin,
