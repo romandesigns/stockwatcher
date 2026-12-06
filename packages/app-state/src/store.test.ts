@@ -127,6 +127,18 @@ describe("app store: synced state", () => {
     expect(r.s().tradeQty).toBe(100);
   });
 
+  test("the colour theme syncs (System by default) and junk reads as System", () => {
+    const r = rig();
+    expect(r.s().themePref).toBe("system");
+    r.remote(APP_NS.theme, "light");
+    expect(r.s().themePref).toBe("light");
+    r.s().setThemePref("dark");
+    expect(r.s().themePref).toBe("dark");
+    expect(r.sync.get(APP_NS.theme)).toBe("dark");
+    r.remote(APP_NS.theme, "sepia");
+    expect(r.s().themePref).toBe("dark");
+  });
+
   test("this device's unconfirmed edit stays on top of a remote change (the engine's rule, seen through the store)", () => {
     const r = rig();
     r.s().setTradeQty(1000);
