@@ -126,6 +126,16 @@ export function formatCrosshairTime(t: number, withSeconds: boolean, length: "fu
   return length === "date" ? `${date}  ${clock}` : `${p.weekday} ${date} '${pad(p.year % 100)}  ${clock}`;
 }
 
+/**
+ * The crosshair's label on a `1d` / `1w` chart (types.ts isDailyTimeframe): the bar's date, no
+ * clock (every bar sits at its 09:30 open). "full" is "Fri 4 Dec '26", "date" "4 Dec '26".
+ */
+export function formatCrosshairDate(t: number, length: "full" | "date" = "full"): string {
+  const p = etParts(t);
+  const date = `${p.day} ${MONTHS[p.month - 1]} '${pad(p.year % 100)}`;
+  return length === "date" ? date : `${p.weekday} ${date}`;
+}
+
 /** "Oct 15" in ET. */
 export function formatEtDate(t: number): string {
   return dateFormat.format(new Date(t));

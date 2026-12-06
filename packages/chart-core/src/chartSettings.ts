@@ -172,6 +172,8 @@ const EXTENDED_MINUTES = 960;
  * fills the rest, as when you open Robinhood before the bell.
  */
 export function daySlotCount(slots: readonly Slot[], timeframe: Timeframe, extendedHours: boolean): number {
+  // 1d / 1w: about six months of days, a year of weeks (or fewer when the history is shorter).
+  if (timeframe === "1d" || timeframe === "1w") return Math.max(1, Math.min(slots.length, DAILY_WINDOW[timeframe]));
   const days = timeframe === "1h" ? HOUR_DAYS : 1;
   const full = (days * (extendedHours ? EXTENDED_MINUTES : REGULAR_MINUTES) * 60_000) / TIMEFRAME_MS[timeframe];
   if (slots.length === 0) return Math.round(full);
@@ -189,6 +191,9 @@ export function daySlotCount(slots: readonly Slot[], timeframe: Timeframe, exten
   }
   return Math.max(n, Math.ceil(full / 4));
 }
+
+/** Bars "100 %" shows on the 1d and 1w charts (daySlotCount). */
+const DAILY_WINDOW = { "1d": 126, "1w": 52 } as const;
 
 /** Slots a preset puts on screen (at least 1). */
 export function presetSlots(slots: readonly Slot[], timeframe: Timeframe, extendedHours: boolean, preset: ZoomPreset): number {
