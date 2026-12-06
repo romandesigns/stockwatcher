@@ -92,6 +92,87 @@ export const DEFAULT_CHART_THEME: ChartTheme = {
   fontMono: '"Geist Mono Variable", ui-monospace, "Cascadia Code", "SF Mono", monospace',
 };
 
+/**
+ * The light theme (owner, 2026-12-06: light mode, the visual-rows canvas's light tokens in
+ * packages/shared palette.ts LIGHT_PALETTE): the same roles as DEFAULT_CHART_THEME, mapped the
+ * way the web's index.css derives `--chart-*` from the palette (grid = row surface, axis = faint
+ * text, up/down = the status hues), with the translucent fills re-based on the light ink so they
+ * stay background on a light canvas. The phone's Skia chart uses it; the web reads its CSS.
+ */
+export const LIGHT_CHART_THEME: ChartTheme = {
+  ...DEFAULT_CHART_THEME,
+  grid: "#ffffff",
+  axisText: "#858e99",
+  text: "#151a20",
+  textDim: "#55606c",
+  up: "#1f8f57",
+  down: "#d1453b",
+  upVolume: "rgba(31, 143, 87, 0.45)",
+  downVolume: "rgba(209, 69, 59, 0.45)",
+  gapHatch: "rgba(85, 96, 108, 0.2)",
+  crosshair: "rgba(79, 95, 214, 0.5)",
+  crosshairLabelBg: "#d3d9e0",
+  crosshairLabelText: "#151a20",
+  onTag: "#ffffff",
+  profileBar: "rgba(85, 96, 108, 0.2)",
+  profileValueArea: "rgba(79, 95, 214, 0.32)",
+  profilePoc: "#4f5fd6",
+  oscZone: "rgba(79, 95, 214, 0.07)",
+  oscMid: "rgba(85, 96, 108, 0.2)",
+  histUp: "rgba(31, 143, 87, 0.75)",
+  histUpFade: "rgba(31, 143, 87, 0.3)",
+  histDown: "rgba(209, 69, 59, 0.75)",
+  histDownFade: "rgba(209, 69, 59, 0.3)",
+  histUpSoft: "rgba(31, 143, 87, 0.38)",
+  histDownSoft: "rgba(209, 69, 59, 0.38)",
+  signalArea: "rgba(209, 69, 59, 0.85)",
+  oscLevel: "rgba(183, 121, 31, 0.7)",
+  oscLevelText: "#b7791f",
+  paneLegendBg: "rgba(233, 237, 241, 0.78)",
+  profileOverlayBar: "rgba(85, 96, 108, 0.18)",
+  profileOverlayPoc: "rgba(79, 95, 214, 0.55)",
+  sessionOvernight: "#ffffff",
+  sessionPre: "#f4f6f8",
+  sessionRegular: "#c9d0f2",
+  sessionAfter: "#f4f6f8",
+  sessionText: "#55606c",
+  sessionTextStrong: "#151a20",
+  minimapPast: "rgba(85, 96, 108, 0.35)",
+  minimapPastRegular: "rgba(79, 95, 214, 0.55)",
+  minimapFuture: "rgba(85, 96, 108, 0.12)",
+  replayHead: "#4f5fd6",
+  // The dark series hues darkened to keep ≥ 3:1 on the light surface.
+  series1: "#2f6fc4",
+  series2: "#a66d00",
+  series3: "#b83a68",
+  guide: "rgba(85, 96, 108, 0.28)",
+  drawing: "#55606c",
+  drawingSelected: "#4f5fd6",
+  drawingFill: "rgba(79, 95, 214, 0.12)",
+  handleFill: "#ffffff",
+  orderBuy: "#1f8f57",
+  orderSell: "#d1453b",
+  onOrder: "#ffffff",
+  position: "#55606c",
+  alert: "#4f5fd6",
+  alertMuted: "rgba(79, 95, 214, 0.5)",
+  onAlert: "#ffffff",
+  alertLabelBg: "#dfe3fa",
+  alertLabelText: "#2f3a8f",
+  markerSelected: "#e0661a",
+  halt: "rgba(183, 121, 31, 0.10)",
+  haltText: "#b7791f",
+  luld: "rgba(183, 121, 31, 0.6)",
+  luldText: "#b7791f",
+  level: "rgba(85, 96, 108, 0.45)",
+  levelStrong: "rgba(21, 26, 32, 0.55)",
+  openingRange: "rgba(85, 96, 108, 0.08)",
+  volumeShelf: "rgba(85, 96, 108, 0.07)",
+  shadePre: "rgba(79, 95, 214, 0.05)",
+  shadeAfter: "rgba(79, 95, 214, 0.05)",
+  shadeOvernight: "rgba(85, 96, 108, 0.07)",
+};
+
 /** `#rrggbb` (or `#rgb`) at alpha a, as rgba(); any other colour string is returned unchanged. */
 export function withAlpha(color: string, a: number): string {
   const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color);

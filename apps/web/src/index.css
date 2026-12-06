@@ -7,8 +7,12 @@
    30  --text* / --border                  structure and body text
    10  --accent                            primary action, active state, focus.
        Never a background or body text, so it keeps meaning "look here".
-   good/warning/critical are status colours, always paired with a word.
-   Dark-first; a light theme is not built yet. */
+   good/warning/critical are status colours, always paired with a word or a shape (glyphs:
+   direction by side or orientation, never by hue alone).
+   Two themes (owner, 2026-12-06): dark here, light under [data-theme="light"] below, the same
+   60/30/10 shape. The values are packages/shared palette.ts (the phone reads that file);
+   src/theme/palette.test.ts keeps them equal. <html data-theme> is set before the first paint by
+   index.html and kept on the synced setting by src/theme/useAppliedTheme.ts. */
 :root {
   color-scheme: dark;
 
@@ -77,6 +81,46 @@
   --chart-session-overnight: var(--bg-row);
   --chart-session-text: var(--text-dim);
   --chart-session-text-strong: var(--text);
+}
+
+/* Light (the visual-rows canvas's proposal, approved 2026-12-06): the page a soft grey, panels
+   lighter, rows white, so surface steps still separate regions without borders; the status hues
+   darkened to read on white. Every other token (--chart-*, --icon-*) derives from these. */
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --bg: #e9edf1;
+  --bg-panel: #f4f6f8;
+  --bg-row: #ffffff;
+  --bg-raised: #dfe4ea;
+
+  --border: #d3d9e0;
+  --text: #151a20;
+  --text-dim: #55606c;
+  --text-faint: #858e99;
+
+  --accent: #4f5fd6;
+  --heading: color-mix(in srgb, var(--accent) 62%, var(--text));
+  --accent-fg: #ffffff;
+
+  --good: #1f8f57;
+  --good-bg: rgb(31 143 87 / 0.12);
+  --warning: #b7791f;
+  --warning-bg: rgb(183 121 31 / 0.14);
+  --flame: #e0661a;
+  --critical: #d1453b;
+  --critical-bg: rgb(209 69 59 / 0.12);
+}
+
+/* A theme switch crossfades surfaces and text for a moment (src/theme/theme.ts adds the class),
+   instead of flashing; the reduced-motion rule below makes it instant. */
+.theme-switching,
+.theme-switching * {
+  transition:
+    background-color 220ms ease-out,
+    color 220ms ease-out,
+    fill 220ms ease-out,
+    stroke 220ms ease-out !important;
 }
 
 /* shadcn/ui's class names (bg-background, text-muted-foreground, ...)
