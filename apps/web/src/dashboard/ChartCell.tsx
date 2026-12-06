@@ -1,9 +1,9 @@
-import type { DashboardSlot } from "@stockwatcher/app-state";
-import { buildSlots, changeReference, formatChange, formatEtDateKey, formatPrice, indicatorDemand, lastCandle, tradingDayOf, type ChartLayers, type ChartOptions, type IndicatorSpec } from "@stockwatcher/chart-core";
+import type { DashboardSlot, PanelKind } from "@stockwatcher/app-state";
+import { buildSlots, changeReference, formatChange, formatEtDateKey, formatPrice, indicatorDemand, lastCandle, tradingDayOf, type ChartLayers, type ChartOptions, type IndicatorSpec, type SelectedChartData } from "@stockwatcher/chart-core";
 import { CandleChart, type ChartTrading } from "@stockwatcher/chart-web";
 import { cn, Tip } from "@stockwatcher/chart-web/ui";
 import { TickerLabel } from "../lib/TickerLabel.tsx";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ChartFeed } from "../feed/types.ts";
 import { useChartFeed } from "../feed/useChartFeed.ts";
 import { useChartAlerts, useChartDrawingAlerts } from "../alerts/useChartAlerts.ts";
@@ -19,7 +19,24 @@ import { StarButton } from "../favorites/StarButton.tsx";
 /** A compact chart for a panel of up to four. */
 const CELL_CHART: Partial<ChartOptions> = { fontSize: 10, timeLabelSpacing: 64 };
 
+/** What the selected cell shows, for the page around the panel (the practice page's replay bar and tape). */
+export type CellData = SelectedChartData;
+
+/**
+ * The practice page's chart look where it differs from the dashboard's: with one chart it keeps the
+ * single practice chart's options, saved layout and drawing tools; "Forming" marks the last bar.
+ */
+export interface CellLook {
+  options?: Partial<ChartOptions>;
+  persistKey?: string;
+  defaultToolsVisible?: boolean;
+  barSpacing?: number;
+  formingLabel?: string;
+}
+
 export interface ChartCellProps {
+  /** Which panel the cell belongs to (app-state PanelKind): the live dashboard's or the practice page's. */
+  kind?: PanelKind;
   index: number;
   slot: DashboardSlot;
   /** What this cell shows: the slot's ticker, or a candidate while the slot has none (never written back). */
@@ -41,17 +58,25 @@ export interface ChartCellProps {
   /** Reports the trading day this cell's clock is on (the candidates follow it). */
   onDay: (day: string | null) => void;
   detectionSelection?: { episodeId: string; runEpoch: string };
+  /** Practice: overrides of the chart's look (CellLook). */
+  look?: CellLook;
+  /** Called with what this cell shows while `publish` is on (the selected cell). */
+  onData?: (data: CellData) => void;
+  publish?: boolean;
 }
 
 /**
- * One chart of the dashboard's panel, in its own container. It streams on its own slot of the
+ * One chart of a multi-chart panel (the dashboard's, or the practice page's on its replay
+ * connection: `kind`), in its own container. It streams on its own slot of the
  * page's one socket (`d0`…`d3`; up to 4 per connection, crates/server/src/ws.rs) and is the same
  * CandleChart as the chart page, with the person's synced indicators, levels, settings and this
  * symbol's drawings. Pressing anywhere in it selects it: the selected chart is ringed with the
  * accent (a 1px inset box shadow on an overlay, never a border: the no-borders rule) and is where a picked ticker loads.
  */
-export function ChartCell({ index, slot, symbol, feed, trading, selected, showSelection, multi, fixture, onSelect, onFocusSelect, onPickTicker, onDay, detectionSelection }: ChartCellProps) {
+export function ChartCell({ kind = "dashboard", index, slot, symbol, feed, trading, selected, showSelection, multi, fixture, onSelect, onFocusSelect, onPickTicker, onDay, detectionSelection, look, onData, publish }: ChartCellProps) {
   const [app] = useState(() => getAppStore().getState());
+  const panel = app.panels[kind];
+  const practice = kind === "practice";
   // A press also moves focus into the cell; that focus must not count as a second, plain select,
   // or Shift+click could never take a chart out of the multi-selection. Focus follows the press
   // within the same event dispatch, before this flag is cleared on the next task.
@@ -71,10 +96,11 @@ export function ChartCell({ index, slot, symbol, feed, trading, selected, showSe
   // This cell's effective list (and its zones layer) goes to the server, which computes them
   // (indicators.v1, zones.v1).
   const demand = useMemo(() => indicatorDemand(ownIndicators, chartSettings, ownLayers), [ownIndicators, chartSettings, ownLayers]);
-  const { series, clock, indicators: serverIndicators, levels: serverLevels, zones: serverZones, macdStyles } = useChartFeed(feed, symbol, slot.timeframe, bin, `d${index}`, demand);
+  const { series, tape, clock, indicators: serverIndicators, levels: serverLevels, zones: serverZones, macdStyles } = useChartFeed(feed, symbol, slot.timeframe, bin, `d${index}`, demand);
   const discovery = useDetection(feed.detection);
   const noticeSelection = useApp((s) => s.noticeSelection);
-  const pickedContext = !fixture && noticeSelection?.index === index && noticeSelection.context.symbol === symbol && noticeSelection.source === "live" ? noticeSelection.context : undefined;
+  // A notice's frozen context is a live dashboard event: never drawn on a practice chart.
+  const pickedContext = !practice && !fixture && noticeSelection?.index === index && noticeSelection.context.symbol === symbol && noticeSelection.source === "live" ? noticeSelection.context : undefined;
   const [bound, setBound] = useState(() => bindNoticeContext(null, feed, fixture ? "fixture" : "live", pickedContext));
   const currentBinding = bindNoticeContext(bound, feed, fixture ? "fixture" : "live", pickedContext);
   if (currentBinding !== bound) setBound(currentBinding);
@@ -96,8 +122,8 @@ export function ChartCell({ index, slot, symbol, feed, trading, selected, showSe
   const zones = useZones(feed.rocket, symbol);
 
   const fromRemote = useApp((s) => s.chartSettingsFromRemote);
-  const onIndicatorsChange = linked ? app.setIndicators : (next: IndicatorSpec[]) => app.setDashboardIndicators(index, next);
-  const onLayersChange = linked ? app.setLayers : (next: ChartLayers) => app.setDashboardLayers(index, next);
+  const onIndicatorsChange = linked ? app.setIndicators : (next: IndicatorSpec[]) => panel.setIndicators(index, next);
+  const onLayersChange = linked ? app.setLayers : (next: ChartLayers) => panel.setLayers(index, next);
   const drawingSettings = useApp((s) => s.drawingSettings);
   const tradeQty = useApp((s) => s.tradeQty);
   // This symbol's drawings, synced per drawing like the chart page's.
@@ -128,6 +154,11 @@ export function ChartCell({ index, slot, symbol, feed, trading, selected, showSe
   // Its drawing alerts: the touching cue, fire markers, the toolbox's bell.
   const drawingAlerts = useChartDrawingAlerts(symbol, last?.c ?? null);
   const showRing = showSelection && selected;
+  // The selected cell tells the page what it shows (before paint, so the replay bar and the tape
+  // never lag a frame behind the chart).
+  useLayoutEffect(() => {
+    if (publish && onData) onData({ symbol, series, tape, clock });
+  }, [publish, onData, symbol, series, tape, clock]);
 
   return (
     <section
@@ -189,9 +220,12 @@ export function ChartCell({ index, slot, symbol, feed, trading, selected, showSe
         }
         symbol={symbol}
         // Each cell keeps its own screen layout (toolbox place, pane heights, tools shown) on this device.
-        persistKey={`sw-dash:${index}`}
+        // The practice page's cells keep theirs apart from the dashboard's.
+        persistKey={look?.persistKey ?? `${practice ? "sw-practice" : "sw-dash"}:${index}`}
         // A cell is small: the floating drawing tools would cover the ticker, so they start hidden (the pencil shows them).
-        defaultToolsVisible={false}
+        defaultToolsVisible={look?.defaultToolsVisible ?? false}
+        formingLabel={look?.formingLabel}
+        barSpacing={look?.barSpacing}
         indicators={ownIndicators}
         onIndicatorsChange={onIndicatorsChange}
         indicatorColorActions={app.indicatorColorActions}
@@ -211,17 +245,18 @@ export function ChartCell({ index, slot, symbol, feed, trading, selected, showSe
         onTradeQtyChange={app.setTradeQty}
         trading={trading}
         now={clock?.now ?? null}
-        onTimeframeChange={(tf) => app.setDashboardTimeframe(index, tf)}
+        onTimeframeChange={(tf) => panel.setTimeframe(index, tf)}
         series={series}
         timeframe={slot.timeframe}
         inspectT={inspectT}
         onInspectChange={setInspectT}
-        options={CELL_CHART}
-        alerts={chartAlerts}
-        drawingAlerts={drawingAlerts}
+        options={look?.options ?? CELL_CHART}
+        // Price and drawing alerts watch the live market: the practice page never shows them (as before).
+        alerts={practice ? undefined : chartAlerts}
+        drawingAlerts={practice ? undefined : drawingAlerts}
         detection={annotations}
         volumeShelves={zones.bands}
-        label={`Chart ${index + 1}: ${symbol} ${slot.timeframe} candles${fixture ? ", fixture data" : ""}`}
+        label={practice ? `Practice chart ${index + 1}: ${symbol} ${slot.timeframe} candles, ${fixture ? "fixture data" : "recorded market data"} on the replay clock` : `Chart ${index + 1}: ${symbol} ${slot.timeframe} candles${fixture ? ", fixture data" : ""}`}
       />
     </section>
   );

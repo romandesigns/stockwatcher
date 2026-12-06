@@ -1,36 +1,33 @@
 import {
   buildSlots,
-  changeReference,
   currentReplayDay,
-  formatChange,
   formatDayKey,
   formatEtDateKey,
   formatPrice,
-  indicatorDemand,
   lastCandle,
   replayDayOptions,
   sessionBands,
   tradingDayOf,
   type ChartOptions,
+  type ReplayDayOption,
   type ReplayScope,
 } from "@stockwatcher/chart-core";
 import { PROFILE_BINS } from "@stockwatcher/app-state";
-import { detectionOverlays } from "@stockwatcher/shared";
-import { CandleChart, Icon, ReplayBar, Tape } from "@stockwatcher/chart-web";
+import { Icon, ReplayBar, Tape } from "@stockwatcher/chart-web";
 import { ScrollArea, Tip, ToggleGroup, ToggleGroupItem, cn } from "@stockwatcher/chart-web/ui";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ConnectionGate } from "./ConnectionGate.tsx";
+import type { CellLook } from "./dashboard/ChartCell.tsx";
+import { ChartGrid } from "./dashboard/ChartGrid.tsx";
 import { DashboardPanels } from "./dashboard/DashboardPanels.tsx";
-import { ZoneNote } from "./dashboard/ZoneNote.tsx";
+import { LinkChartsToggle } from "./dashboard/LinkChartsToggle.tsx";
+import { MultiViewMenu } from "./dashboard/MultiViewMenu.tsx";
+import { selectionLabel as describeSelection, usePanel } from "./dashboard/usePanel.ts";
 import { DEFAULT_SYMBOL, followCandidates, followServer, initialSymbol, type SourceChoice } from "./feed/source.ts";
 import { useCandidates } from "./feed/useCandidates.ts";
 import type { ChartFeed } from "./feed/types.ts";
-import { useChartFeed } from "./feed/useChartFeed.ts";
-import { useDetection } from "./feed/useDetection.ts";
 import { useHod } from "./feed/useHod.ts";
 import { usePending } from "./feed/usePending.ts";
-import { useZones } from "./feed/useZones.ts";
-import { TickerLabel } from "./lib/TickerLabel.tsx";
 import { NavToggle } from "./nav/NavToggle.tsx";
 import { SettingsButton } from "./nav/settings.tsx";
 import { usePaperTrading } from "./feed/usePaperTrading.ts";
@@ -42,12 +39,10 @@ import { offPanels } from "./practice/offPanels.ts";
 import { PRACTICE_SIDE } from "./practice/layout.ts";
 import { NotInPractice, PaperSummary, PracticeBadge } from "./practice/PracticeMarker.tsx";
 import { usePracticeToasts } from "./practice/practiceToasts.ts";
+import { createSelectedChart, useSelectedChart, type SelectedChart } from "./practice/selectedChart.ts";
 import { SearchPill } from "./search/SearchPill.tsx";
 import { TickerSearch } from "./search/TickerSearch.tsx";
 import { getAppStore, useApp } from "./state/store.ts";
-import { StarButton } from "./favorites/StarButton.tsx";
-
-const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
 const PHONE_CHART: Partial<ChartOptions> = { priceAxisWidth: 42, volumeHeight: 36, timeAxisHeight: 18, paneGap: 4, fontSize: 9, showProfile: true, profileWidth: 0.2, timeLabelSpacing: 60 };
 /** The session volume profile sits inside the chart (the phone's way): the panels took its side column. */
@@ -59,15 +54,16 @@ function sourceText(choice: SourceChoice): string {
 }
 
 /**
- * The chart's DEVICE-LOCAL saved state lives under this prefix (`sw-chart:toolbox`,
- * `sw-chart:panes`, `sw-chart:toolsVisible`, `sw-chart:tradeQty`: CandleChart keeps them). The
- * user's preferences and drawings are synced across devices instead (settings/sync.ts).
+ * The single practice chart's DEVICE-LOCAL saved state lives under this prefix (`sw-chart:toolbox`,
+ * `sw-chart:panes`, `sw-chart:toolsVisible`: CandleChart keeps them); with one chart shown the
+ * panel's chart keeps using it, so nobody's layout moves. Several charts keep theirs per cell
+ * (`sw-practice:<n>`, ChartCell). The user's preferences and drawings are synced across devices
+ * instead (settings/sync.ts).
  */
 const CHART_KEY = "sw-chart";
 /** How long a picked replay day may read "Loading…" before the label gives up (a refused switch sends
  *  an error frame and never changes the day). A whole-market rebuild takes one to two minutes on the VPS. */
 const PENDING_DAY_TIMEOUT_MS = 5 * 60_000;
-
 
 /** Replay: a clock turned back. Live: a broadcast dot with its waves. */
 const ReplayIcon = <Icon name="replay" />;
@@ -99,79 +95,85 @@ function SourceChip({ choice, mode, className }: { choice: SourceChoice; mode: "
   );
 }
 
-
 /**
  * The practice page (the Chart nav item; replay parity plan Phase 1, owner 2026-11-23): the live
- * dashboard's panels around one chart, all read from the REPLAY market, with the replay bar, the
- * order ticket on the chart and the practice account. The only page that shows replay data; the
+ * dashboard's panels around the charts, all read from the REPLAY market, with the replay bar, the
+ * order ticket on the charts and the practice account. The only page that shows replay data; the
  * dashboard reads live only.
+ *
+ * Its charts are the dashboard's multi-chart panel (owner, 2026-12-05): 1–4 charts (the screen × n
+ * menu), select one (or Shift+click several, or link them all), then a ticker picked anywhere (the
+ * search, a panel row, a practice toast, a replay alert jump) loads there. The panel is its own
+ * synced document (app-state `practice`), never the dashboard's, and every chart streams on this
+ * page's one replay connection, so the one shared replay clock moves them all together: play,
+ * pause, speed, a seek or a day switch rebuild every chart at once. The replay bar and Time & sales
+ * follow the selected chart; each chart's order ticket trades its own ticker on the practice
+ * account, and a fill shows on every chart of that ticker.
  */
 export default function App() {
   return <ConnectionGate source="replay">{(c) => <PracticeApp choice={c.choice} feed={c.feed} />}</ConnectionGate>;
 }
 
 function PracticeApp({ choice, feed }: { choice: SourceChoice; feed: ChartFeed }) {
-  // App state lives in the one store (state/store.ts, @stockwatcher/app-state). The ticker,
-  // timeframe, bin, trade size, search recents, indicators, levels, chart and drawing settings
-  // and drawings are synced live with every other client (desktop, web, phone) and kept on the
-  // server; dialogs and the inspected candle are this page's own. The ticker and timeframe are
-  // the chart page's own (`view`), never the dashboard's slots: picking a ticker here does not
-  // move the live dashboard.
+  // App state lives in the one store (state/store.ts, @stockwatcher/app-state). The panel, bin,
+  // trade size, search recents, indicators, levels, chart and drawing settings and drawings are
+  // synced live with every other client (desktop, web, phone) and kept on the server; the
+  // selection, dialogs and the inspected candles are this page's own.
   // The store's actions (the same functions in every state, so read once; values come through useApp).
   const [app] = useState(() => getAppStore().getState());
-  const syncedSymbol = useApp((s) => s.symbol);
-  const timeframe = useApp((s) => s.timeframe);
+  const { panel, selected, selection, actions } = usePanel("practice");
   const bin = useApp((s) => s.bin);
-  const inspectT = useApp((s) => s.inspectT);
-  // The trading day the replay clock is on; it changes on a day switch (and once a night while playing).
+  // The trading day the replay clock is on (the charts report it); it changes on a day switch (and
+  // once a night while playing), and the candidates follow it.
   const [clockDay, setClockDay] = useState<string | null>(null);
+  const onDay = useCallback((day: string | null) => {
+    if (day) setClockDay(day);
+  }, []);
   const candidates = useCandidates(choice, clockDay, feed.symbols);
   // What is playing now (the day can be switched under a running page): drives the source chip,
-  // the tape note, the chart's label and the search's mock rows. `choice` stays the startup
+  // the tape note, the charts' labels and the search's mock rows. `choice` stays the startup
   // decision (server or fixture), which never changes.
   const current = useMemo(() => followServer(choice, candidates.server), [choice, candidates.server]);
-  // What the chart shows: the ticker last opened on any device, or this source's first one. A
-  // stock that traded out of the price band is no longer let through by the server, so the chart
-  // moves to the first remaining candidate. That fallback is NOT written back: a device with a
-  // momentarily stale candidate list must not move every other device's chart.
-  // A ticker this device opened is never swapped for a candidate (app-state `picked`).
+  // What each chart shows: its slot's ticker, or (empty slot) a different candidate per chart; the
+  // first chart starts on this source's first one, as the single practice chart did. A stock that
+  // traded out of the price band falls back to the first candidate. Neither fallback is written
+  // back: a device with a momentarily stale list must not move every other device's charts. A
+  // ticker this device opened is never swapped for a candidate (app-state `picked`).
   const picked = useApp((s) => s.picked);
-  const symbol = followCandidates(syncedSymbol ?? initialSymbol(choice, DEFAULT_SYMBOL), candidates.symbols, picked);
-  // Drawings follow the shown symbol; before paint, so a ticker switch never flashes the old marks.
+  const shown = panel.slots.slice(0, panel.count).map((slot, i) => {
+    const start = initialSymbol(choice, DEFAULT_SYMBOL);
+    const fallback = i === 0 ? start : (candidates.symbols[i] ?? candidates.symbols[0] ?? start);
+    return followCandidates(slot.symbol ?? fallback, candidates.symbols, picked);
+  });
+  const symbol = shown[selected] ?? shown[0] ?? DEFAULT_SYMBOL;
+  // The page's shown symbol is the selected chart's (app-state `shownSymbol`).
   useLayoutEffect(() => app.showSymbol(symbol), [app, symbol]);
-  // The chart is controlled with the synced values (CandleChart keeps only this screen's layout).
-  const indicators = useApp((s) => s.indicators);
-  const chartSettings = useApp((s) => s.chartSettings);
-  const layers = useApp((s) => s.layers);
-  // What the chart shows of its indicators (and whether its zones layer is on), for the server to
-  // compute (indicators.v1, zones.v1).
-  const demand = useMemo(() => indicatorDemand(indicators, chartSettings, layers), [indicators, chartSettings, layers]);
-  const { series, tape, clock, indicators: serverIndicators, levels: serverLevels, zones: serverZones, macdStyles } = useChartFeed(feed, symbol, timeframe, bin, undefined, demand);
   const trading = usePaperTrading(feed);
   const replayDays = useReplayDays(clockDay);
   const dayOptions = useMemo(() => replayDayOptions(replayDays.state?.days ?? []), [replayDays.state]);
-  // Volume shelves for this symbol from the replay's Runners channel, as a dashboard chart has them.
-  const zones = useZones(feed.rocket, symbol);
+  // What the selected chart shows, for the replay bar and the tape (practice/selectedChart.ts).
+  const [selectedChart] = useState(createSelectedChart);
+  const dayKey = useSelectedChart(selectedChart, (d) => (d?.clock ? formatEtDateKey(tradingDayOf(d.clock.now)) : ""));
+  const clockMode = useSelectedChart(selectedChart, (d) => d?.clock?.mode ?? null);
 
-  // A Signals (or Ross) row picked in the panels: its ticker opens here and its episode is drawn
-  // (the dashboard's ChartCell rule: only the picked row's episode, and only from the current run).
-  const discovery = useDetection(feed.detection);
-  const [episode, setEpisode] = useState<{ symbol: string; episodeId: string; runEpoch: string } | null>(null);
+  // A ticker picked anywhere on this page loads into the selected practice chart(s), or every
+  // chart while linked: the search, a panel row, a practice toast's "Chart", a replay alert jump.
+  // Never the live dashboard's panel.
+  const pick = useCallback((s: string) => actions.loadIntoSelected(s), [actions]);
+  // A Signals (or Ross) row picked in the panels: its ticker loads into the selected chart and its
+  // episode is drawn there (the dashboard's rule: only the picked row's episode, and only from the
+  // current run).
+  const [episode, setEpisode] = useState<{ index: number; symbol: string; episodeId: string; runEpoch: string } | null>(null);
   const pickEpisode = useCallback(
     (s: string, episodeId: string, runEpoch: string) => {
-      setEpisode(runEpoch === feed.detection?.get().frame?.runEpoch ? { symbol: s, episodeId, runEpoch } : null);
-      app.openTicker(s);
+      setEpisode(runEpoch === feed.detection?.get().frame?.runEpoch ? { index: selected, symbol: s, episodeId, runEpoch } : null);
+      actions.loadIntoSelected(s);
     },
-    [app, feed],
+    [actions, feed, selected],
   );
   const clearEpisode = useCallback(() => setEpisode(null), []);
-  const annotations = useMemo(() => {
-    if (!episode || episode.symbol !== symbol || episode.runEpoch !== discovery.frame?.runEpoch) return [];
-    return detectionOverlays(discovery.snapshot, symbol, episode.episodeId).map((x) => (discovery.connected && !discovery.resyncing ? x : { ...x, stale: true, label: `Last known · ${x.label}` }));
-  }, [discovery, symbol, episode]);
-  // A panel row loads its ticker into the practice chart (never the live dashboard's slots).
-  const pick = useCallback((s: string) => app.openTicker(s), [app]);
-  // The replay's own alerts as "Practice" toasts, real live ones meanwhile as "Live" toasts.
+  // The replay's own alerts as "Practice" toasts (their "Chart" loads the selected chart), real
+  // live ones meanwhile as "Live" toasts (theirs opens the live dashboard).
   usePracticeToasts(feed, pick);
   // The dashboard panels that do not run on the replay clock yet, said once.
   const hodState = useHod(feed.hod);
@@ -179,43 +181,27 @@ function PracticeApp({ choice, feed }: { choice: SourceChoice; feed: ChartFeed }
   const off = offPanels(hodState, pendingState);
 
   const phone = useMediaQuery("(max-width: 600px)");
-  // Where the panels stack under the chart (about the dashboard layout's @4xl/panel), the tape is
-  // under the chart too and keeps to a few rows.
+  // Where the panels stack under the charts (about the dashboard layout's @4xl/panel), the tape is
+  // under the charts too and keeps to a few rows.
   const stacked = useMediaQuery("(max-width: 1099px)");
   // A finger (phones, tablets; owner 2026-10-19). The floating drawing tools start hidden there
   // (they covered a third of a phone's plot; the toolbar's pencil shows them, and that choice is
   // kept).
   const coarse = useMediaQuery("(pointer: coarse)");
-  const chartSettingsFromRemote = useApp((s) => s.chartSettingsFromRemote);
-  // The Settings dialog's Drawing tab: which buttons the chart's drawing toolbox shows.
-  const drawingSettings = useApp((s) => s.drawingSettings);
-  const drawings = useApp((s) => s.drawings);
-  const tradeQty = useApp((s) => s.tradeQty);
-  const synced = {
-    indicators,
-    onIndicatorsChange: app.setIndicators,
-    indicatorColorActions: app.indicatorColorActions,
-    serverIndicators,
-    macdStyles,
-    serverLevels,
-    serverZones,
-    layers,
-    onLayersChange: app.setLayers,
-    settings: chartSettings,
-    onSettingsChange: app.setChartSettings,
-    settingsFromRemote: chartSettingsFromRemote,
-    drawingSettings,
-    drawings,
-    onDrawingsChange: app.setDrawings,
-    tradeQty,
-    onTradeQtyChange: app.setTradeQty,
-    detection: annotations,
-    volumeShelves: zones.bands,
-  };
+  const formingLabel = clockMode === "live" ? undefined : "Forming";
+  // One chart keeps the single practice chart's look and saved layout; several are the dashboard's cells.
+  const look = useCallback(
+    (multi: boolean): CellLook =>
+      multi
+        ? { formingLabel }
+        : { options: phone ? PHONE_CHART : DESKTOP_CHART, persistKey: CHART_KEY, defaultToolsVisible: !coarse && !phone, barSpacing: phone ? 10 : undefined, formingLabel },
+    [phone, coarse, formingLabel],
+  );
+
   // Settings: one dialog for every page, rendered by the Shell (nav/settings.tsx). Wider screens
   // open it from the rail's footer; the phone layout (no rail) keeps a gear in this header.
   // Ticker quick-open, VS Code's Ctrl+P (Cmd+P on a Mac): the browser's print shortcut is taken
-  // over on purpose while the app is focused.
+  // over on purpose while the app is focused. Its pick loads into the selected chart.
   const searchOpen = useApp((s) => s.searchOpen);
   const recents = useApp((s) => s.searchRecents);
   useEffect(() => {
@@ -228,39 +214,16 @@ function PracticeApp({ choice, feed }: { choice: SourceChoice; feed: ChartFeed }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [app]);
+  const openSearch = useCallback(() => app.setSearchOpen(true), [app]);
   // The header pill the quick-open panel drops into (wider layouts).
   const pillRef = useRef<HTMLButtonElement>(null);
-  const search = <TickerSearch open={searchOpen} onOpenChange={app.setSearchOpen} symbols={candidates.symbols} search={feed.quoteSearch} mock={current.fixtureData} current={symbol} recents={recents} onSelect={app.openTicker} />;
-  const tickerButton = (size: string) => (
-    <Tip label={`Search tickers (${isMac ? "⌘" : "Ctrl+"}P) · tap, then hold to copy`}>
-      <TickerLabel symbol={symbol} onTap={() => app.setSearchOpen(true)} className={size} />
-    </Tip>
-  );
-
-  const slots = useMemo(() => (series ? buildSlots(series.candles, series.gaps) : []), [series]);
-  const last = useMemo(() => lastCandle(slots), [slots]);
-
-  // Change vs the previous close when the server knows it, else the anchor session's first
-  // candle (changeReference in chart-core; the search rows use the same rule).
-  const reference = useMemo(() => changeReference(series), [series]);
-
-  // Bands change only when the trading day does, not on every clock tick.
-  const dayKey = clock ? formatEtDateKey(tradingDayOf(clock.now)) : "";
-  // Derived during render (React's "adjusting state when a prop changes"), not in an effect: the hooks
-  // above that read it run before the clock is known, and an effect would cost an extra commit.
-  if ((dayKey || null) !== clockDay) setClockDay(dayKey || null);
-  const bands = useMemo(() => {
-    if (!dayKey) return [];
-    const [year, month, day] = dayKey.split("-").map(Number) as [number, number, number];
-    // The server's schedule for the day when the chart has one (an early close ends at 13:00).
-    return sessionBands({ year, month, day }, series?.sessions);
-  }, [dayKey, series?.sessions]);
+  const search = <TickerSearch open={searchOpen} onOpenChange={app.setSearchOpen} symbols={candidates.symbols} search={feed.quoteSearch} mock={current.fixtureData} current={symbol} recents={recents} onSelect={pick} />;
 
   // A day picked here that the server is still switching to (ReplayBar `pendingDay`). Cleared
   // during render once the replay names it (the clock's new trading day refetches the day state),
   // and after a timeout in case the server refused it (an error frame, no day change).
   const [pendingDay, setPendingDay] = useState<string | null>(null);
-  const replayDay = currentReplayDay(replayDays.state, clock);
+  const replayDay = replayDays.state?.day ?? (dayKey || null);
   if (pendingDay && replayDay === pendingDay) setPendingDay(null);
   useEffect(() => {
     if (!pendingDay) return;
@@ -269,50 +232,19 @@ function PracticeApp({ choice, feed }: { choice: SourceChoice; feed: ChartFeed }
   }, [pendingDay]);
   // The day's Runners entries: the scrubber's alert dots and the Prev/Next alert jumps.
   const replayAlerts = useReplayAlerts(replayDay ?? clockDay);
-  // The speed segments are 1× to 30× (chart-core REPLAY_SPEEDS): the server's Max is never offered
-  // here (owner, 2026-11-23), since above about 30× the Runners board skips seconds.
-  // Play/Pause shows a press at once and keeps it until the server's clock agrees, so a missed
-  // clock frame can never leave the button sending the same command again (feed/useReplayPlay.ts).
-  const playState = useReplayPlay(feed, clock);
-  const replay = {
-    clock,
-    play: { playing: playState.playing, pending: playState.pending },
-    onPlayPause: playState.press,
-    onSpeedChange: (speed: number) => feed.control({ action: "speed", value: speed }),
-    // Jump the replay; the server rebuilds from the session start and resends snapshots.
-    onSeek: (t: number) => feed.control({ action: "seek", value: t }),
-    bands,
-    // The histogram re-sums the shown chart's candle volume (what fed the old session timeline).
-    candles: series?.candles ?? [],
-    symbol,
-    price: last ? formatPrice(last.c) : "",
-    // The ticker search; its pick (app.openTicker) replaces this page's chart.
-    onTickerClick: () => app.setSearchOpen(true),
-    alerts: replayAlerts,
-    // An "any ticker" alert jump: that ticker replaces the chart, as a search pick would.
-    onOpenTicker: (s: string) => app.openTicker(s),
-    days: dayOptions,
-    day: replayDay,
-    pendingDay,
-    // The server rebuilds on the new day and resends every snapshot; the clock's new trading day
-    // then refetches the candidates and this list.
-    onDayChange: (day: string) => {
+  const onDayChange = useCallback(
+    (day: string) => {
       setPendingDay(day);
       feed.control({ action: "day", value: day });
     },
-    onDayMenuOpenChange: (open: boolean) => open && replayDays.refresh(),
-    // Only the charts' stocks (quick) or the whole market; same day and time, the account stays.
-    onScopeChange: (scope: ReplayScope) => feed.control({ action: "scope", value: scope }),
-  };
+    [feed],
+  );
   const shownDay = replayDay ?? clockDay;
   const dayLabel = shownDay ? (dayOptions.find((d) => d.value === shownDay)?.label ?? formatDayKey(shownDay)) : null;
   const dayShort = shownDay ? formatDayKey(shownDay) : null;
-  const price = last ? formatPrice(last.c) : "—";
-  const change = last && reference ? formatChange(reference.price, last.c) : "";
-  const changeColor = change.startsWith("-") ? "text-critical" : "text-good";
-  const chartLabel = `Practice chart: ${symbol} ${timeframe} candles, ${current.fixtureData ? "fixture data" : "recorded market data"} on the replay clock`;
   const tapeNote = current.fixtureData ? "Fixture data" : current.label;
-  const mode = clock?.mode === "live" ? "live" : "replay";
+  const mode = clockMode === "live" ? "live" : "replay";
+  const multi = panel.count > 1;
 
   const binSelector = (
     <div className="flex items-center gap-1.5 text-[11px] text-text-faint">
@@ -326,58 +258,28 @@ function PracticeApp({ choice, feed }: { choice: SourceChoice; feed: ChartFeed }
       </ToggleGroup>
     </div>
   );
-
-  const heading = (size: string) => (
-    <div className="flex items-center gap-1">
-      <div className="flex shrink-0 items-baseline gap-2">
-        {tickerButton(size)}
-        <span className={cn("font-mono tabular-nums", size)}>{price}</span>
-        <Tip label="Change since the previous close">
-          <span className={cn("pointer-events-auto font-mono text-[11px]", changeColor)}>{change}</span>
-        </Tip>
-      </div>
-      {symbol && <StarButton symbol={symbol} className="pointer-events-auto" />}
-    </div>
+  // The panel's controls, as on the dashboard: the paperclip (link every chart to the next ticker)
+  // and the screen × n menu. The paperclip only matters with several charts.
+  const panelControls = (
+    <>
+      {multi && <LinkChartsToggle linked={panel.linked} onChange={actions.setLinked} />}
+      <MultiViewMenu count={panel.count} onChange={actions.setCount} />
+    </>
   );
+  const selectionText = multi ? describeSelection(panel, selection, selected) : null;
 
-  // The chart and its tape: the dashboard layout's main area (DashboardPanels' children). The tape
-  // sits beside the chart where the panel is wide, under it otherwise (container queries: the
+  // The charts and the tape: the dashboard layout's main area (DashboardPanels' children). The tape
+  // sits beside the charts where the panel is wide, under them otherwise (container queries: the
   // panel's own width, so the rail and the right column both count).
   const main = (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 @5xl/panel:flex-row">
-      <section aria-label={`Practice chart: ${symbol}`} className="flex min-h-[18rem] min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-card p-1.5">
-        <ZoneNote note={layers.shelves ? zones.note : null} className="px-2 py-1" />
-        <CandleChart
-          className="min-h-0 flex-1"
-          toolbar
-          inspector
-          formingLabel={mode === "live" ? undefined : "Forming"}
-          toolbarInChart={false}
-          headingInToolbar
-          timeframeControl={phone ? "wheel" : "segments"}
-          defaultToolsVisible={!coarse && !phone}
-          heading={heading(phone ? "text-base" : "text-[15px]")}
-          symbol={symbol}
-          persistKey={CHART_KEY}
-          {...synced}
-          trading={trading}
-          now={clock?.now ?? null}
-          onTimeframeChange={app.setTimeframe}
-          series={series}
-          timeframe={timeframe}
-          inspectT={inspectT}
-          onInspectChange={app.setInspectT}
-          options={phone ? PHONE_CHART : DESKTOP_CHART}
-          barSpacing={phone ? 10 : undefined}
-          label={chartLabel}
-        />
-      </section>
+      <ChartGrid kind="practice" shown={shown} feed={feed} trading={trading} fixture={current.fixtureData} onSearch={openSearch} onDay={onDay} detectionSelection={episode} look={look} onSelectedData={selectedChart.set} />
       <section aria-label="Time and sales" className="flex min-h-0 shrink-0 flex-col gap-1.5 rounded-xl bg-card p-3 @5xl/panel:w-60">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <h2 className="panel-title flex-1">Time &amp; sales</h2>
+          <h2 className="panel-title flex-1">Time &amp; sales{multi && <span className="ml-1.5 font-normal text-text-faint">{symbol}</span>}</h2>
           <span className="text-[10px] text-text-faint">{tapeNote}</span>
         </div>
-        <Tape trades={tape} variant={phone ? "compact" : undefined} maxRows={stacked ? 6 : 12} />
+        <SelectedTape store={selectedChart} compact={phone} maxRows={stacked ? 6 : 12} />
         {binSelector}
       </section>
     </div>
@@ -386,14 +288,18 @@ function PracticeApp({ choice, feed }: { choice: SourceChoice; feed: ChartFeed }
   return (
     <div className="flex h-full min-h-0 flex-col gap-2 p-3 text-foreground">
       {phone ? (
-        // Phone layout (no rail): the practice marker and the Settings gear; the ticker is in the chart's toolbar.
+        // Phone layout (no rail): the practice marker, the panel's controls and the Settings gear;
+        // each chart's ticker is in its own toolbar. The account goes to its own line with several
+        // controls on the first.
         <header className="flex min-w-0 flex-col gap-1">
           <div className="flex items-center gap-2">
             <PracticeBadge day={dayLabel} dayShort={dayShort} off={off} />
-            <PaperSummary state={trading?.state ?? null} className="ml-auto" />
+            <PaperSummary state={trading?.state ?? null} className="ml-auto min-w-0" />
+            {panelControls}
             <SourceChip choice={current} mode={mode} />
             <SettingsButton />
           </div>
+          {selectionText && <span className="truncate text-xs text-text-faint">{selectionText}</span>}
           <NotInPractice panels={off} />
           {search}
         </header>
@@ -406,18 +312,20 @@ function PracticeApp({ choice, feed }: { choice: SourceChoice; feed: ChartFeed }
             {/* The rail's collapse toggle at the far left. */}
             <NavToggle />
             <PracticeBadge day={dayLabel} dayShort={dayShort} off={off} />
+            {selectionText && <span className="truncate text-xs text-text-faint">{selectionText}</span>}
             <NotInPractice panels={off} className="hidden min-[1800px]:inline" />
           </div>
-          <SearchPill ref={pillRef} className="min-w-0 overflow-hidden" onOpen={() => app.setSearchOpen(true)} />
+          <SearchPill ref={pillRef} className="min-w-0 overflow-hidden" onOpen={openSearch} />
           <div className="flex min-w-max flex-1 basis-0 items-center justify-end gap-3">
             <PaperSummary state={trading?.state ?? null} />
+            <div className="flex items-center gap-2">{panelControls}</div>
             <SourceChip choice={current} mode={mode} />
           </div>
           {search}
         </header>
       )}
 
-      {/* The live dashboard's panels around the chart (DashboardPanels: the right column and the
+      {/* The live dashboard's panels around the charts (DashboardPanels: the right column and the
           bottom row, each panel shown while it has items), every one on the replay market. */}
       <ScrollArea className="flex-1" viewportClassName="@container/panel flex flex-col">
         <DashboardPanels ross={feed.ross} rocket={feed.rocket} detection={feed.detection} favorites={feed.favorites} pressure={feed.pressure} movers={feed.movers} hod={feed.hod} pending={feed.pending} onPick={pick} onEpisodePick={pickEpisode} onEpisodeClear={clearEpisode} sideColumn={PRACTICE_SIDE}>
@@ -425,12 +333,98 @@ function PracticeApp({ choice, feed }: { choice: SourceChoice; feed: ChartFeed }
         </DashboardPanels>
       </ScrollArea>
 
-      {/* The replay bar spans the page under the chart and the panels, as the approved two-tier
+      {/* The replay bar spans the page under the charts and the panels, as the approved two-tier
           design draws it (ReplayBar picks the compact one-row bar itself when the window is
-          narrower). It pads itself. Outside the scroll, so it stays in reach. */}
+          narrower). It pads itself. Outside the scroll, so it stays in reach. One bar for every
+          chart: they all run on the one replay clock. */}
       <section aria-label="Replay" className="shrink-0 rounded-[14px] bg-card">
-        <ReplayBar {...replay} />
+        <PracticeReplayBar
+          feed={feed}
+          store={selectedChart}
+          alerts={replayAlerts}
+          days={dayOptions}
+          day={replayDay}
+          pendingDay={pendingDay}
+          onDayChange={onDayChange}
+          onDayMenuOpenChange={(open: boolean) => open && replayDays.refresh()}
+          onTickerClick={openSearch}
+          onOpenTicker={pick}
+        />
       </section>
     </div>
+  );
+}
+
+/** Time & sales of the selected chart's ticker (re-renders on its prints only, not the page). */
+function SelectedTape({ store, compact, maxRows }: { store: SelectedChart; compact: boolean; maxRows: number }) {
+  const tape = useSelectedChart(store, (d) => d?.tape ?? NO_TAPE);
+  return <Tape trades={tape} variant={compact ? "compact" : undefined} maxRows={maxRows} />;
+}
+const NO_TAPE: never[] = [];
+
+interface PracticeReplayBarProps {
+  feed: ChartFeed;
+  store: SelectedChart;
+  alerts: ReturnType<typeof useReplayAlerts>;
+  days: ReplayDayOption[];
+  day: string | null;
+  pendingDay: string | null;
+  onDayChange: (day: string) => void;
+  onDayMenuOpenChange: (open: boolean) => void;
+  onTickerClick: () => void;
+  onOpenTicker: (symbol: string) => void;
+}
+
+/**
+ * The replay bar for the whole panel. Play, pause, speed, a seek and a day switch are the one
+ * shared replay's (the server rebuilds and resends every chart's snapshot); the ticker, its price
+ * and the volume histogram are the selected chart's.
+ */
+function PracticeReplayBar({ feed, store, alerts, days, day, pendingDay, onDayChange, onDayMenuOpenChange, onTickerClick, onOpenTicker }: PracticeReplayBarProps) {
+  const clock = useSelectedChart(store, (d) => d?.clock ?? null);
+  const series = useSelectedChart(store, (d) => d?.series);
+  const symbol = useSelectedChart(store, (d) => d?.symbol ?? "");
+  const last = useMemo(() => lastCandle(series ? buildSlots(series.candles, series.gaps) : []), [series]);
+  // Bands change only when the trading day does, not on every clock tick.
+  const dayKey = clock ? formatEtDateKey(tradingDayOf(clock.now)) : "";
+  const bands = useMemo(() => {
+    if (!dayKey) return [];
+    const [year, month, d] = dayKey.split("-").map(Number) as [number, number, number];
+    // The server's schedule for the day when the chart has one (an early close ends at 13:00).
+    return sessionBands({ year, month, day: d }, series?.sessions);
+  }, [dayKey, series?.sessions]);
+  // The speed segments are 1× to 30× (chart-core REPLAY_SPEEDS): the server's Max is never offered
+  // here (owner, 2026-11-23), since above about 30× the Runners board skips seconds.
+  // Play/Pause shows a press at once and keeps it until the server's clock agrees, so a missed
+  // clock frame can never leave the button sending the same command again (feed/useReplayPlay.ts).
+  const playState = useReplayPlay(feed, clock);
+  return (
+    <ReplayBar
+      clock={clock}
+      play={{ playing: playState.playing, pending: playState.pending }}
+      onPlayPause={playState.press}
+      onSpeedChange={(speed: number) => feed.control({ action: "speed", value: speed })}
+      // Jump the replay; the server rebuilds from the session start and resends every chart's snapshot.
+      onSeek={(t: number) => feed.control({ action: "seek", value: t })}
+      bands={bands}
+      // The histogram re-sums the selected chart's candle volume.
+      candles={series?.candles ?? []}
+      symbol={symbol}
+      price={last ? formatPrice(last.c) : ""}
+      // The ticker search; its pick loads into the selected chart.
+      onTickerClick={onTickerClick}
+      alerts={alerts}
+      // An "any ticker" alert jump: that ticker loads into the selected chart, as a search pick would.
+      onOpenTicker={onOpenTicker}
+      days={days}
+      day={day ?? currentReplayDay(null, clock)}
+      pendingDay={pendingDay}
+      // The server rebuilds on the new day and resends every snapshot; the clock's new trading day
+      // then refetches the candidates and this list.
+      onDayChange={onDayChange}
+      onDayMenuOpenChange={onDayMenuOpenChange}
+      // Only the charts' stocks (quick) or the whole market; same day and time, the account stays.
+      onScopeChange={(scope: ReplayScope) => feed.control({ action: "scope", value: scope })}
+    />
   );
 }

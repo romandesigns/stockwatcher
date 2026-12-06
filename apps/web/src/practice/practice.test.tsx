@@ -31,6 +31,19 @@ describe("the dashboard is live only", () => {
   });
 });
 
+describe("the practice page's charts (owner, 2026-12-05)", () => {
+  test("the dashboard's multi-chart panel, as its own panel on the replay connection", () => {
+    const app = src("App.tsx");
+    expect(app).toContain('<ChartGrid kind="practice"');
+    expect(app).toContain('usePanel("practice")');
+    // Every pick on the page loads the practice panel: never the live dashboard's slots or page.
+    expect(app).not.toMatch(/openTickerChart|app\.openTicker\b|setDashboard|selectDashboardChart|app\.loadIntoSelected/);
+    // The page holds no chart subscription of its own: all of the connection's 4 slots are the panel's.
+    expect(app).not.toMatch(/useChartFeed\(/);
+    expect(src("dashboard/Dashboard.tsx")).toContain('<ChartGrid kind="dashboard"');
+  });
+});
+
 describe("the practice marker", () => {
   test("says Practice and the day, and what is not in practice yet", () => {
     const html = renderToStaticMarkup(<PracticeBadge day="Thu, Oct 15" dayShort="Oct 15" off={[{ id: "hod", label: "HOD Momentum" }]} />);
