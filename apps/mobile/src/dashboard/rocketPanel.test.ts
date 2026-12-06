@@ -72,13 +72,17 @@ test("volume shelves: a plain note on rows and both chart screens, bands on both
   expect(note).toContain("<Collapse");
   expect(note).toContain("numberOfLines={1}");
   expect(read("RocketPanel.tsx")).toContain("<ZoneNote note={r.zone ?? null}");
-  for (const screen of ["../screens/ChartScreen.tsx", "../screens/TickerChartScreen.tsx"]) {
+  // The practice screen draws each chart in practice/PracticeChart.tsx (its panel, 2026-12-05):
+  // the screen keeps the selected chart's caption, every chart its own bands.
+  for (const [screen, chart] of [["../screens/ChartScreen.tsx", "../practice/PracticeChart.tsx"], ["../screens/TickerChartScreen.tsx", "../screens/TickerChartScreen.tsx"]] as const) {
     const src = read(screen);
+    const charts = read(chart);
     expect(src).toContain("useZones(feed.rocket");
     // The chart's caption follows the "Volume shelves" level with the bands (owner, 2026-10-23).
     expect(src).toContain("<ZoneNote note={layers.shelves ? zones.note : null}");
-    expect(src).toContain("layers={layers}");
-    expect(src).toContain("volumeShelves={zones.bands}");
+    expect(charts).toContain("useZones(feed.rocket");
+    expect(charts).toContain("layers={layers}");
+    expect(charts).toContain("volumeShelves={zones.bands}");
   }
 });
 
