@@ -834,6 +834,52 @@ async fn at_most_four_charts_per_connection() {
     assert_eq!(next(&mut ws, is("chart.snapshot")).await["timeframe"], "5m");
 }
 
+/// The practice page's multi-chart panel (owner, 2026-12-05): every chart on a replay connection
+/// runs on the one replay clock, so a seek rebuilds them all. Each slot gets a fresh snapshot at
+/// the seek target ("as if watched all day"), whatever its symbol and timeframe.
+#[tokio::test]
+async fn a_seek_resyncs_every_chart_slot_on_the_replay_clock() {
+    let s = stack(&[("REPLAY_AUTOPLAY", "0")]).await;
+    let mut ws = connect(&s.url).await;
+    wait_for_replay(&mut ws).await;
+    send(&mut ws, sub("d0", "SMPL", "1m")).await;
+    next(&mut ws, |m| {
+        m["type"] == "chart.snapshot" && m["symbol"] == "SMPL"
+    })
+    .await;
+    send(&mut ws, sub("d1", "FXLO", "5m")).await;
+    next(&mut ws, |m| {
+        m["type"] == "chart.snapshot" && m["symbol"] == "FXLO"
+    })
+    .await;
+
+    let target = T1040 + 20 * 60_000;
+    send(
+        &mut ws,
+        json!({"type":"replay.control","action":"seek","value":target}),
+    )
+    .await;
+    let (mut smpl, mut fxlo) = (false, false);
+    while !(smpl && fxlo) {
+        let snap = next(&mut ws, is("chart.snapshot")).await;
+        assert_eq!(
+            snap["clock"]["now"], target,
+            "every chart rebuilt to the seek target"
+        );
+        match (snap["symbol"].as_str(), snap["timeframe"].as_str()) {
+            (Some("SMPL"), Some("1m")) => smpl = true,
+            (Some("FXLO"), Some("5m")) => fxlo = true,
+            other => panic!("a snapshot for a chart no slot shows: {other:?}"),
+        }
+        if let Some(last) = snap["candles"].as_array().unwrap().last() {
+            assert!(
+                last["t"].as_i64().unwrap() < target,
+                "rebuilt up to the seek target, not past it"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_refused_chart_names_its_slot() {
     let s = stack(&[("REPLAY_AUTOPLAY", "0")]).await;

@@ -7,6 +7,16 @@ The history of how the chart was built is in `simulator-and-chart.md`; this file
 
 The reference for a screen with several charts. Web `apps/web/src/dashboard/`, phone
 `apps/mobile/src/dashboard/` + `screens/DashboardScreen.tsx`.
+- **The practice page has the same panel** (owner, 2026-12-05): web `App.tsx` and the dashboard
+  share `dashboard/ChartGrid.tsx` + `ChartCell.tsx` (`kind: "practice" | "dashboard"`); the phone's
+  Chart tab uses `practice/PracticeChart.tsx`. Its state is the synced `practice` namespace
+  (app-state `panels.practice`, the dashboard's actions), never the dashboard's. Every chart reads
+  the page's replay connection, so the one replay clock drives them all and a seek resnapshots
+  every slot (`crates/server/tests/market.rs` `a_seek_resyncs_every_chart_slot_on_the_replay_clock`).
+  The replay bar, the header quote and Time & sales follow the selected chart through
+  chart-core `selectedChart.ts` (the page holds no chart slot of its own). The phone shows the
+  selected chart (cover screen) or it and a neighbour (unfolded; app-state `visibleSlots`), with a
+  switcher of the panel's tickers when more are in it.
 - **Panel of 1–4 charts**, each a full `CandleChart` in its own container on its own feed slot.
   The "screen × n" control (`MultiViewMenu` / `CountSheet`) sets n. Web lays the panel out by
   the panel's own width (container queries: stacked below 48rem, two columns from 48rem, three
