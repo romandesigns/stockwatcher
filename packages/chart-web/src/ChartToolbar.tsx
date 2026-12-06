@@ -142,17 +142,20 @@ export function ChartToolbar({ tool, onToolChange, indicators, onIndicatorsChang
           instead of clipping the change and hiding the star (owner, 2026-10-31). On touch it is
           44 px tall so the ticker's touch area is not cut. */}
       {start && <div className="min-w-fit flex-1 pointer-coarse:flex pointer-coarse:min-h-11 pointer-coarse:items-center">{start}</div>}
-      {/* One group on the right, kept on one line: position, timeframes, drawing tools, indicators, levels, Trade. */}
+      {/* The position sits beside the tools, not inside their one-line group: in a narrow cell
+          (four practice charts on a laptop) it wraps onto its own line instead of pushing the
+          Trade button past the chart's edge. */}
+      {pos && (
+        <Tip label={trading?.broker === "alpaca_paper" ? "Alpaca paper position and unrealized P&L" : "Simulated position and unrealized P&L"}>
+          <span className="ml-auto whitespace-nowrap font-mono text-[11px] text-muted-foreground tabular-nums">
+            {pos.qty > 0 ? "+" : ""}
+            {formatSize(pos.qty)} @ {formatPrice(pos.avgPrice)}
+            {pnl !== null && <span className={cn("ml-1.5", pnl >= 0 ? "text-good" : "text-critical")}>{`${pnl >= 0 ? "+" : "−"}$${Math.abs(pnl).toFixed(2)}`}</span>}
+          </span>
+        </Tip>
+      )}
+      {/* One group on the right, kept on one line: timeframes, drawing tools, indicators, levels, Trade. */}
       <div className="ml-auto flex flex-nowrap items-center gap-1.5">
-        {pos && (
-          <Tip label={trading?.broker === "alpaca_paper" ? "Alpaca paper position and unrealized P&L" : "Simulated position and unrealized P&L"}>
-            <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-              {pos.qty > 0 ? "+" : ""}
-              {formatSize(pos.qty)} @ {formatPrice(pos.avgPrice)}
-              {pnl !== null && <span className={cn("ml-1.5", pnl >= 0 ? "text-good" : "text-critical")}>{`${pnl >= 0 ? "+" : "−"}$${Math.abs(pnl).toFixed(2)}`}</span>}
-            </span>
-          </Tip>
-        )}
         {timeframe && onTimeframeChange && (
           <>
             {timeframeControl === "wheel" ? <TimeframeWheel value={timeframe} onChange={onTimeframeChange} /> : <TimeframeSelector value={timeframe} onValueChange={onTimeframeChange} />}
