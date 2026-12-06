@@ -1,9 +1,10 @@
 import { Icon } from "@stockwatcher/chart-web";
 import { Dialog, DialogContent, DialogTitle, Popover, PopoverContent, cn } from "@stockwatcher/chart-web/ui";
 import { createPressHold, type ValueLine } from "@stockwatcher/shared";
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { copyTicker } from "../lib/useTickerPress.ts";
 import { GlyphSvg, inkColor } from "./Glyph.tsx";
+import { createHoverCard } from "./hoverCard.ts";
 
 // The row's exact values, one step away (owner, 2026-12-06, "visual, not numeric", decision 3):
 // on a desktop, hovering the row's TICKER (or keyboard focus on the row) opens the values card
@@ -100,23 +101,30 @@ export function useRowValues(symbol: string, onTap: () => void, lines: readonly 
   const [card, setCard] = useState(false);
   const [sheet, setSheet] = useState(false);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const popupId = useId();
   const latest = useRef(onTap);
   useLayoutEffect(() => {
     latest.current = onTap;
   });
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const clear = () => {
-    if (timer.current !== null) clearTimeout(timer.current);
-    timer.current = null;
-  };
-  const later = useCallback((open: boolean, ms: number) => {
-    if (timer.current !== null) clearTimeout(timer.current);
-    timer.current = setTimeout(() => {
-      timer.current = null;
-      setCard(open);
-    }, ms);
-  }, []);
-  useLayoutEffect(() => () => clear(), []);
+  // The open/close rules live in hoverCard.ts (tested there).
+  const hc = useMemo(() => createHoverCard({ set: setCard, openMs: OPEN_MS, closeMs: CLOSE_MS }), []);
+  useLayoutEffect(() => () => hc.dispose(), [hc]);
+  // While a hover card is open, every pointer move and every scroll decides (hoverCard.ts).
+  useEffect(() => {
+    if (!card || !hc.byHover) return;
+    const onMove = (e: globalThis.PointerEvent) => {
+      if (e.pointerType !== "mouse") return;
+      const t = e.target instanceof Element ? e.target : null;
+      hc.move(!!t && ((anchor !== null && anchor.contains(t)) || t.closest(`[data-values-popup="${popupId}"]`) !== null));
+    };
+    const onScroll = () => hc.scroll();
+    document.addEventListener("pointermove", onMove, { passive: true });
+    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    return () => {
+      document.removeEventListener("pointermove", onMove);
+      window.removeEventListener("scroll", onScroll, { capture: true });
+    };
+  }, [card, anchor, popupId, hc]);
   const ph = useMemo(() => createPressHold({ onTap: () => latest.current(), onHold: () => setSheet(true) }), []);
   useLayoutEffect(() => () => ph.cancel(), [ph]);
   const touch = useRef(false);
@@ -142,26 +150,23 @@ export function useRowValues(symbol: string, onTap: () => void, lines: readonly 
       if (touch.current) e.preventDefault();
     },
     onFocus: (e) => {
-      if (e.currentTarget.matches(":focus-visible")) {
-        clear();
-        setCard(true);
-      }
+      if (e.currentTarget.matches(":focus-visible")) hc.focus();
     },
-    onBlur: () => later(false, CLOSE_MS),
+    onBlur: () => hc.blur(),
   };
   const ticker: RowValues["ticker"] = {
     ref: setAnchor,
     onPointerEnter: (e) => {
-      if (e.pointerType === "mouse") later(true, OPEN_MS);
+      if (e.pointerType === "mouse") hc.enter();
     },
     onPointerLeave: (e) => {
-      if (e.pointerType === "mouse") later(false, CLOSE_MS);
+      if (e.pointerType === "mouse") hc.leave();
     },
     "data-values-ticker": true,
   };
   const overlay = (
     <>
-      <Popover open={card && anchor !== null} onOpenChange={(o) => !o && setCard(false)}>
+      <Popover open={card && anchor !== null} onOpenChange={(o) => !o && hc.close()}>
         <PopoverContent
           anchor={anchor}
           side="right"
@@ -170,10 +175,11 @@ export function useRowValues(symbol: string, onTap: () => void, lines: readonly 
           initialFocus={false}
           finalFocus={false}
           className={cn("w-72 bg-bg-raised")}
-          onPointerEnter={clear}
-          onPointerLeave={() => later(false, CLOSE_MS)}
+          data-values-popup={popupId}
+          onPointerEnter={() => hc.move(true)}
+          onPointerLeave={() => hc.leave()}
         >
-          <Card symbol={symbol} subtitle={title} lines={lines} onOpen={() => latest.current()} onClose={() => setCard(false)} />
+          <Card symbol={symbol} subtitle={title} lines={lines} onOpen={() => latest.current()} onClose={() => hc.close()} />
         </PopoverContent>
       </Popover>
       <Dialog open={sheet} onOpenChange={setSheet}>
