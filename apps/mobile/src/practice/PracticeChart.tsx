@@ -1,7 +1,7 @@
 import type { PanelSlot } from "@stockwatcher/app-state";
 import { PROFILE_BINS } from "@stockwatcher/app-state";
 import { indicatorDemand, type ChartLayers, type DetectionOverlay, type IndicatorSpec, type SelectedChart } from "@stockwatcher/chart-core";
-import { CandleChart, type ChartTrading } from "@stockwatcher/chart-native";
+import { CandleChart, themed, useThemeVersion, type ChartTrading } from "@stockwatcher/chart-native";
 import { memo, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { StyleSheet, View } from "react-native";
 
@@ -41,6 +41,8 @@ export interface PracticeChartProps {
  * two are on screen. Memoised: the screen re-renders for its header, not for every chart.
  */
 export const PracticeChart = memo(function PracticeChart({ index, slot, symbol, feed, trading, selected, ring, formingLabel, detection, store, onSelect }: PracticeChartProps) {
+  // A memo: re-render on a theme switch so the ring and the chart pick up the new palette.
+  useThemeVersion();
   const app = appActions();
   const panel = app.panels.practice;
   const bin = useApp((s) => s.bin);
@@ -141,9 +143,10 @@ export const PracticeChart = memo(function PracticeChart({ index, slot, symbol, 
   );
 });
 
-const styles = StyleSheet.create({
+// Live with the theme (chart-native liveTheme): the accent ring follows a Light/Dark switch.
+const styles = themed(() => StyleSheet.create({
   cell: { flex: 1, borderRadius: 12 },
   // The selection ring: a 1 pt inset shadow in the accent (no-borders rule; the web's ChartCell ring).
   ring: { borderRadius: 12, boxShadow: `inset 0 0 0 1px ${colors.accent}` },
   chart: { flex: 1 },
-});
+}));
