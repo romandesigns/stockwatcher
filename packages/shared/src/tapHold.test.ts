@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
-import { createTapHold } from "./tapHold.ts";
+import { describe, expect, test } from "bun:test";
+import { createPressHold, createTapHold } from "./tapHold.ts";
 
 /** A recognizer on a fake clock: `at(ms)` runs every timer due by then. */
 function rig() {
@@ -99,4 +99,36 @@ test("a second press too late starts over; a cancelled press fires nothing", () 
   th.cancel();
   at(5000);
   expect(log).toEqual(["tap", "tap"]);
+});
+
+
+describe("press-and-hold on a row (2026-12-06)", () => {
+  const prig = () => {
+    let pending: (() => void) | null = null;
+    const log: string[] = [];
+    const ph = createPressHold({ onTap: () => log.push("tap"), onHold: () => log.push("hold") }, { setTimer: (fn) => ((pending = fn), 1), clearTimer: () => (pending = null) });
+    return { ph, log, fire: () => pending?.() };
+  };
+  test("a tap acts at once on release", () => {
+    const r = prig();
+    r.ph.down();
+    r.ph.up();
+    expect(r.log).toEqual(["tap"]);
+  });
+  test("a held press opens the values, and its release does not also tap", () => {
+    const r = prig();
+    r.ph.down();
+    r.fire();
+    r.ph.up();
+    expect(r.log).toEqual(["hold"]);
+    expect(r.ph.firedHold()).toBe(true);
+  });
+  test("a cancelled press does nothing", () => {
+    const r = prig();
+    r.ph.down();
+    r.ph.cancel();
+    r.fire();
+    r.ph.up();
+    expect(r.log).toEqual([]);
+  });
 });

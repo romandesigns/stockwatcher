@@ -143,7 +143,7 @@ describe("demand zone (Runners rows)", () => {
 
 describe("path", () => {
   test("names the path and its age; unknown kinds draw nothing", () => {
-    expect(pathMark("burst", T - 3 * MIN, T, fmt)).toEqual({ kind: "burst", age: "3m", label: `Runners: Buying burst at @${T - 3 * MIN} (3m ago)` });
+    expect(pathMark("burst", T - 3 * MIN, T, fmt)).toEqual({ kind: "burst", age: "3m", ageMs: 3 * MIN, label: `Runners: Buying burst at @${T - 3 * MIN} (3m ago)` });
     expect(pathMark("fast", T - 10_000, T, fmt)!.age).toBe("now");
     expect(pathMark("mystery", T, T, fmt)).toBeNull();
   });

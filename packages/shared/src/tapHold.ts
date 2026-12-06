@@ -86,3 +86,47 @@ export function createTapHold(handlers: TapHoldHandlers, opts: TapHoldOptions = 
     firedHold: () => fired,
   };
 }
+
+/**
+ * Press-and-hold on a panel row (owner, 2026-12-06, "visual, not numeric"): a tap does `onTap` at
+ * once on release (no double-tap wait: the rows no longer copy on tap-then-hold); a press held
+ * `holdMs` does `onHold` (the row's values sheet, with Copy ticker inside it) and the release that
+ * follows does nothing. A press that leaves or is taken by a scroll (`cancel`) does neither.
+ */
+export function createPressHold(handlers: TapHoldHandlers, opts: Pick<TapHoldOptions, "holdMs" | "setTimer" | "clearTimer"> = {}): TapHold {
+  const holdMs = opts.holdMs ?? TAP_HOLD_DEFAULTS.holdMs;
+  const setTimer = opts.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
+  const clearTimer = opts.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
+  let phase: "idle" | "down" | "fired" = "idle";
+  let timer: unknown = null;
+  let fired = false;
+  const stop = () => {
+    if (timer !== null) clearTimer(timer);
+    timer = null;
+  };
+  return {
+    down() {
+      stop();
+      fired = false;
+      phase = "down";
+      timer = setTimer(() => {
+        timer = null;
+        phase = "fired";
+        fired = true;
+        handlers.onHold();
+      }, holdMs);
+    },
+    up() {
+      if (phase === "down") {
+        stop();
+        phase = "idle";
+        handlers.onTap();
+      } else phase = "idle";
+    },
+    cancel() {
+      stop();
+      phase = "idle";
+    },
+    firedHold: () => fired,
+  };
+}

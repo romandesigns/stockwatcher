@@ -105,6 +105,8 @@ export interface PathMark {
   kind: PathKind;
   /** "3m", "now", "1h 05m". */
   age: string;
+  /** The same age in ms (the time ring's fill, glyphs.ts ageRingGlyph). */
+  ageMs: number;
   label: string;
 }
 
@@ -124,7 +126,7 @@ export function pathMark(kind: string | null | undefined, atMs: number | null | 
   if (!kind || !(kind in PATH_NAME) || typeof atMs !== "number" || !Number.isFinite(atMs)) return null;
   const k = kind as PathKind;
   const a = age(nowMs - atMs);
-  return { kind: k, age: a, label: `Runners: ${PATH_NAME[k]} at ${formatTime(atMs)} (${a === "now" ? "just now" : `${a} ago`})${detail ? ` · ${detail}` : ""}` };
+  return { kind: k, age: a, ageMs: Math.max(0, nowMs - atMs), label: `Runners: ${PATH_NAME[k]} at ${formatTime(atMs)} (${a === "now" ? "just now" : `${a} ago`})${detail ? ` · ${detail}` : ""}` };
 }
 
 export type StageKind = "forming" | "armed" | "near" | "crossing" | "triggered" | "invalidated";

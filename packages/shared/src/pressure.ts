@@ -292,6 +292,17 @@ export function gaugeGeometry(reading: number): GaugeGeometry {
 }
 
 /**
+ * Where a 0–100 reading ends on the gauge's arc (viewBox units): the end dot that marks the reading
+ * now that the number is off the ring (owner, 2026-12-06, "visual, not numeric": the risk number
+ * is on hover/tap, the dot marks the reading).
+ */
+export function gaugeEnd(reading: number): { x: number; y: number } {
+  const v = Math.max(0, Math.min(100, Number.isFinite(reading) ? reading : 0)) / 100;
+  const [x, y] = point(GAUGE.start + GAUGE.sweep * v);
+  return { x: Math.round(x * 100) / 100, y: Math.round(y * 100) / 100 };
+}
+
+/**
  * Which colour fills the ring: the side the build-up pushes (the server's `side`), green toward
  * limit up, red toward limit down, the platform's status good/critical (the candles' colours);
  * `halted` is the neutral grey. Each app maps the tone to its own tokens.
