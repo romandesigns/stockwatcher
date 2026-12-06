@@ -54,7 +54,8 @@
 //! Fast move, Running after Run +20%): the newest row of the stock records it ([`Alert::also`],
 //! a secondary source chip, `also` on the wire, never a second row), the forward log gets an
 //! `also` line (restored after a restart) and a [`NoticeKind::FollowUp`] notice leaves, once per
-//! path per row. The row's own path, or a path already on it, adds nothing.
+//! path per row. The row's own path, or a path already on it, adds nothing. A pre-market climb
+//! row (running v4, [`running::PRE_REASON`]) records the path and its line but sends no notice.
 //!
 //! A Runners stock's volume-shelf entry (`crate::zones`, handed over by
 //! [`RocketBoard::add_shelf_entries`]) is a [`NoticeKind::Shelf`] notice too; no row changes.
@@ -2994,6 +2995,10 @@ impl RocketBoard {
         if a.kind == path || a.also.iter().any(|x| x.kind == path) {
             return true;
         }
+        // A pre-market climb row (running v4) records the path but sends no follow-up: on the
+        // contest's judge days those notices were 4 % of all alerts for 0.15 pp recall
+        // (`running` module docs, v4). The chip and the `also` line stay.
+        let quiet = a.kind == AlertKind::Running && running::is_pre_market_climb(&a.reasons);
         // "after" names the latest evidence before this one: the last follow-up, else the row.
         let (first, first_at_ns) = a
             .also
@@ -3029,7 +3034,9 @@ impl RocketBoard {
             }),
         };
         self.pending.push((date, line));
-        self.notice(n);
+        if !quiet {
+            self.notice(n);
+        }
         self.revision += 1;
         true
     }

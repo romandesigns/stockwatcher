@@ -2199,3 +2199,47 @@ fn the_board_ticks_its_input_detectors_before_04_00_and_cuts_their_files_at_20_0
     // And the next day's state is reported at once.
     assert_eq!(b.detector_readiness()["x-gap-1"]["date"], "2026-10-15");
 }
+
+/// Running v4 (contest round 3): a pre-market climb row records a later path (its `also` chip)
+/// but sends no follow-up notice; any other running row still does.
+#[test]
+fn a_pre_market_climb_row_takes_later_paths_quietly() {
+    let mut b = board(vec![], fixed(0.5, 10));
+    b.tick(at(9, 0, 1), |_| None);
+    let mut climb = test_row("CLMB", at(8, 0, 0), AlertKind::Running, MState::Running);
+    climb.reasons = vec![
+        "+16% off the 60-min low (needs 15%)".into(),
+        "new 1-hour high".into(),
+        "$12k in 5 min".into(),
+        running::PRE_REASON.into(),
+    ];
+    let plain = test_row("PLN", at(8, 0, 0), AlertKind::Running, MState::Running);
+    b.alerts.push(climb);
+    b.alerts.push(plain);
+    let _ = b.take_notices();
+    let run = |sym: &str| {
+        (
+            Arc::<str>::from(sym),
+            crate::zones::Run {
+                start_ns: at(9, 0, 0),
+                start_price: 1.0,
+                plus20_ns: at(9, 5, 0),
+                close: 1.22,
+                exec_ns: at(9, 5, 0) - 500_000_000,
+                early: false,
+            },
+        )
+    };
+    b.add_runs(vec![run("CLMB"), run("PLN")]);
+    b.tick(at(9, 5, 1), |_| None);
+    let n = b.take_notices();
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert_eq!(n[0].kind, NoticeKind::FollowUp);
+    assert_eq!(n[0].symbol, "PLN");
+    // Neither became a second row; both carry the run as evidence.
+    assert_eq!(b.alerts().len(), 2);
+    for a in b.alerts() {
+        assert_eq!(a.also.len(), 1, "{}", a.symbol);
+        assert_eq!(a.also[0].kind, AlertKind::Run);
+    }
+}
