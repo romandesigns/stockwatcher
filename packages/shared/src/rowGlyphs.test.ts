@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { glyphAria, type GlyphSpec } from "./glyphs.ts";
 import { LULD_PAUSE_MS, type PressureCard } from "./pressure.ts";
+import { alertLastPrice } from "./protocol.ts";
 import {
   activityDeliveredGlyph,
   alertRowGlyphs,
@@ -118,6 +119,14 @@ describe("Halt watcher", () => {
     expect(news.pause).toBeNull();
     expect(news.halted?.label).toBe("Trading halt (T1)");
   });
+  test("the order line stays on the row: band price and time to it, the band alone when halted", () => {
+    const eta = { ...card, toBandSecs: 120 } as PressureCard;
+    expect(haltRowGlyphs(eta, 0, t, p).bandText).toEqual({ long: "Upper band 3.36 · ~2 min at this pace", short: "↑ 3.36 · ~2 min" });
+    expect(haltRowGlyphs({ ...eta, side: "bear", band: 2.9 } as PressureCard, 0, t, p).bandText.short).toBe("↓ 2.90 · ~2 min");
+    const halted = haltRowGlyphs({ ...eta, halt: { start: 0, reason: "LUDP" } } as PressureCard, 0, t, p);
+    expect(halted.bandText).toEqual({ long: "Upper band 3.36", short: "↑ 3.36" });
+    expect(halted.values.at(-1)).toEqual({ glyph: null, value: "Upper band 3.36", label: "As of the halt" });
+  });
 });
 
 describe("Ross Panel", () => {
@@ -180,6 +189,18 @@ describe("Alerts", () => {
     expect(g.sessions.w).toBe(3 * 9 - 1);
     expect(g.expiry).toBeNull();
     expect(alertRowGlyphs(rule(), 0, null, 2.4).proximity).not.toBeNull();
+  });
+  test("the proximity meter's price comes from alerts.status `last`, and only a good one", () => {
+    const status = { phoneToday: 0, phoneBudget: 20, devices: 0, dropped: 0, last: { XLAB: { price: 2.4, ts: 1 }, BAD: { price: Number.NaN, ts: 1 }, ZERO: { price: 0, ts: 1 } } };
+    expect(alertLastPrice(status, "XLAB")).toBe(2.4);
+    expect(alertLastPrice(status, "BAD")).toBeNull();
+    expect(alertLastPrice(status, "ZERO")).toBeNull();
+    expect(alertLastPrice(status, "NONE")).toBeNull();
+    expect(alertLastPrice({ phoneToday: 0, phoneBudget: 20, devices: 0, dropped: 0 }, "XLAB")).toBeNull();
+    expect(alertLastPrice(null, "XLAB")).toBeNull();
+    const g = alertRowGlyphs(rule(), 0, null, alertLastPrice(status, "XLAB"));
+    expect(g.proximity?.value).toBe("2.40 → 2.50");
+    expect(g.values.map((l) => l.label)).toContain(g.proximity!.label);
   });
   test("overnight adds a fourth session; the expiry ring drains from the last edit", () => {
     const g = alertRowGlyphs(rule({ sessions: ["overnight"], expiresAt: 100 * MIN, editedAt: 20 * MIN, createdAt: 0, fire: "every" }), 60 * MIN, "expires Fri");

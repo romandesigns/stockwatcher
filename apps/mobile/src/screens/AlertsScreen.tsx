@@ -12,7 +12,7 @@ import {
 } from "@stockwatcher/app-state";
 import { etParts, etToUtc, formatEtDate, formatEtTime, withAlpha } from "@stockwatcher/chart-core";
 import { themed, Icon, Segmented, Sheet, UI, useThemeVersion } from "@stockwatcher/chart-native";
-import { activityDeliveredGlyph, alertRowGlyphs, type AlertEventWire } from "@stockwatcher/shared";
+import { activityDeliveredGlyph, alertLastPrice, alertRowGlyphs, type AlertEventWire } from "@stockwatcher/shared";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -47,8 +47,8 @@ const CHIP: Readonly<Record<AlertDisplayKind, { bg: string; fg: string }>> = the
  * "Visual, not numeric" (owner, 2026-12-06; shared alertRowGlyphs, the web's twin): a price
  * rule's direction is a glyph with its level kept as typed text; repeat, the session pills and an
  * expiry ring replace the meta words, and only what no glyph holds ("snoozed until 10:45",
- * "modelled band") stays as a faint note. No live price per alert here (yet), so no proximity
- * glyph. Activity keeps its exact times (a log, decision 9) and gains the delivery glyph.
+ * "modelled band") stays as a faint note. A live alert's price rule also draws its proximity
+ * meter from the server's last print (alerts.status `last`). Activity keeps its exact times (a log, decision 9) and gains the delivery glyph.
  */
 export function AlertsScreen() {
   useThemeVersion();
@@ -126,7 +126,8 @@ function Alerts() {
               // The meta's words no glyph holds: after the fire mode and sessions, minus the expiry (its ring).
               const note = meta.split(" · ").slice(2).filter((p) => !p.startsWith("expires ")).join(" · ");
               const snoozed = r.snoozeUntil !== null && r.snoozeUntil > now;
-              const g = alertRowGlyphs(r, now, r.expiresAt !== null && !snoozed ? `expires ${expiryText(r.expiresAt, now)}` : null);
+              const price = isActiveAlert(r, states[r.id], now) ? alertLastPrice(status, r.symbol) : null;
+              const g = alertRowGlyphs(r, now, r.expiresAt !== null && !snoozed ? `expires ${expiryText(r.expiresAt, now)}` : null, price);
               return (
                 <Pressable
                   key={r.id}

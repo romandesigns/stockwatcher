@@ -1,6 +1,6 @@
 import { formatEtTime, formatPrice } from "@stockwatcher/chart-core";
 import { themed, UI, useThemeVersion } from "@stockwatcher/chart-native";
-import { buildupWithEta, haltRowGlyphs, haltSentence, pressureFreshnessLine, riskPhrase, type PressureCard, type PressureChannel } from "@stockwatcher/shared";
+import { bandEtaShort, buildupWithEta, haltRowGlyphs, haltSentence, pressureFreshnessLine, riskPhrase, type PressureCard, type PressureChannel } from "@stockwatcher/shared";
 import { memo, useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
@@ -35,8 +35,10 @@ function changeText(pct: number): string {
  * the risk number is off the ring (an end dot marks the reading), the cue and band text became
  * the pressure-rise chevrons (pointing the side's way) and the LULD band wall with the price dot
  * closing in; a halt shows the pause glyph and a ring draining over the 5-minute LULD pause. The
- * exact risk, band price, time to it and flow are in the cell's accessible name and its values
- * sheet (press and hold). Tap a cell to open its ticker's chart (the chart modal).
+ * order line stays on the cell, always visible (owner, 2026-12-06): the wall glyph with the band
+ * price ("$3.63") and, under it, the time to it ("~2 min"); a wide cell has the whole short line
+ * "↑ $3.63 · ~2 min". The exact risk, flow and the rest are in the cell's accessible name and its
+ * values sheet (press and hold). Tap a cell to open its ticker's chart (the chart modal).
  */
 export function HaltWatcher({ channel, onPick, reducedMotion, gap = 0 }: { channel: PressureChannel; onPick: (symbol: string) => void; reducedMotion: boolean; gap?: number }) {
   useThemeVersion();
@@ -94,8 +96,19 @@ const MiniCard = memo(function MiniCard({ card, width, onPick, reducedMotion, st
         <Glyph g={g.halted} />
         <Glyph g={g.pause} testID="halt-pause" />
         <Glyph g={g.rise} testID="halt-rise" />
-        <Glyph g={g.band} testID="halt-band" />
       </View>
+      {/* The order line (the band price and the time to it): always visible, never behind a hold. */}
+      <View style={styles.glyphs} testID="halt-band-line">
+        <Glyph g={g.band} testID="halt-band" />
+        <Text style={[styles.band, (stale || halted) && styles.bandQuiet]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>
+          {roomy ? g.bandText.short : dollars(card.band)}
+        </Text>
+      </View>
+      {!roomy && !!bandEtaShort(band) && (
+        <Text style={[styles.eta, (stale || halted) && styles.bandQuiet]} numberOfLines={1}>
+          {bandEtaShort(band)}
+        </Text>
+      )}
     </Pressable>
   );
 });
@@ -107,4 +120,7 @@ const styles = themed(() => StyleSheet.create({
   symbol: { color: UI.text, fontSize: 11.5, fontFamily: fonts.semibold, maxWidth: "100%" },
   price: { color: UI.textDim, fontSize: 12, fontVariant: ["tabular-nums"], fontFamily: fonts.regular },
   glyphs: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5, minHeight: 16, maxWidth: "100%" },
+  band: { color: UI.text, fontSize: 11, fontVariant: ["tabular-nums"], fontFamily: fonts.regular, flexShrink: 1 },
+  eta: { color: UI.textDim, fontSize: 10.5, fontVariant: ["tabular-nums"], fontFamily: fonts.regular },
+  bandQuiet: { color: UI.textFaint },
 }));

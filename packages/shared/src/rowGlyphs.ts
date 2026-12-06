@@ -37,7 +37,7 @@ import {
 } from "./glyphs.ts";
 import type { DetectionGroup, DetectionRowView } from "./detection.ts";
 import type { FavoriteRowView, FavoriteRowWire } from "./favorites.ts";
-import { LULD_PAUSE_MS, bandLine, type PressureCard } from "./pressure.ts";
+import { LULD_PAUSE_MS, bandLine, bandLineShort, type PressureCard } from "./pressure.ts";
 import type { AlertEventWire, MoverRowWire, RossRowWire } from "./protocol.ts";
 import type { RocketPanelWire, RocketRowView, RocketRowWire, RocketTone } from "./rocket.ts";
 import { ROSS_NEW_NS, type RossRowView, type RossTone } from "./ross.ts";
@@ -235,6 +235,12 @@ export interface HaltGlyphs {
   halted: GlyphSpec | null;
   /** A LULD pause draining over its 5 minutes; null for another halt (no expected end) or without a clock. */
   pause: GlyphSpec | null;
+  /**
+   * The order line, always on the row (owner, 2026-12-06, kept from 2026-11-03: the band is the
+   * price to place an order at ahead of the halt): "Upper band $3.63 · ~2 min at this pace", and
+   * "↑ $3.63 · ~2 min" for a narrow row. Just the band while halted or without a countdown.
+   */
+  bandText: { long: string; short: string };
   values: ValueLine[];
 }
 
@@ -244,18 +250,19 @@ export interface HaltGlyphs {
  */
 export function haltRowGlyphs(c: PressureCard, nowMs: number | null, formatTime: (ms: number) => string, formatPrice: (p: number) => string): HaltGlyphs {
   const change = delta(c.changePct);
+  const bandText = { long: bandLine(c, formatPrice), short: bandLineShort(c, formatPrice) };
   if (c.halt) {
     const luld = c.halt.reason === "LUDP";
     const end = c.halt.start + LULD_PAUSE_MS;
     const halted = haltedGlyph(`Halted ${formatTime(c.halt.start)}`, luld ? "LULD pause" : `Trading halt${c.halt.reason ? ` (${c.halt.reason})` : ""}`);
     const pause = luld && nowMs !== null ? timeRingGlyph((end - nowMs) / LULD_PAUSE_MS, `reopens ~${formatTime(end)}`, "Time left in the pause (a pause can be extended)", { tone: "warning" }) : null;
-    return { change, rise: null, band: null, halted, pause, values: [haltRiskLine(c), ...lines(change, halted, pause)] };
+    return { change, rise: null, band: null, halted, pause, bandText, values: [haltRiskLine(c), ...lines(change, halted, pause), { glyph: null, value: bandText.long, label: "As of the halt" }] };
   }
   const rise = pressureRiseGlyph(c.rise, c.riseSecs, c.side);
   const band = luldBandGlyph(c.toBand, c.side, bandLine(c, formatPrice));
   const share = Math.round((c.side === "bear" ? 1 - c.buyShare : c.buyShare) * 100);
   const flow: ValueLine = { glyph: null, value: `${share}% ${c.side === "bear" ? "on downticks" : "on upticks"}`, label: `pressure ${Math.round(c.pressure)} · ${c.pace.toFixed(1)}× its pace this session` };
-  return { change, rise, band, halted: null, pause: null, values: [haltRiskLine(c), ...lines(rise, band), flow, ...priceLine(formatPrice(c.price)), ...lines(change)] };
+  return { change, rise, band, halted: null, pause: null, bandText, values: [haltRiskLine(c), ...lines(rise, band), flow, ...priceLine(formatPrice(c.price)), ...lines(change)] };
 }
 
 // ---------------------------------------------------------------------------------------- Ross Panel

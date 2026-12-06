@@ -11,7 +11,7 @@ import {
   type AlertRule,
 } from "@stockwatcher/app-state";
 import { etToUtc, etParts, formatEtDate } from "@stockwatcher/chart-core";
-import { alertRowGlyphs } from "@stockwatcher/shared";
+import { alertLastPrice, alertRowGlyphs } from "@stockwatcher/shared";
 import { Icon } from "@stockwatcher/chart-web";
 import { Popover, PopoverContent, PopoverTrigger, ScrollArea, Slider, Switch, cn } from "@stockwatcher/chart-web/ui";
 import type { DrawingTone } from "@stockwatcher/chart-core";
@@ -131,8 +131,10 @@ function Alerts() {
               // the fire mode and the sessions, minus the expiry (its ring).
               const note = meta.split(" · ").slice(2).filter((p) => !p.startsWith("expires ")).join(" · ");
               const snoozed = r.snoozeUntil !== null && r.snoozeUntil > now;
-              // No live price per alert on this page (yet): proximity is drawn only with one.
-              const glyphs = alertRowGlyphs(r, now, r.expiresAt !== null && !snoozed ? `expires ${expiryText(r.expiresAt, now)}` : null);
+              // The proximity meter: the server's last print for the symbol (alerts.status
+              // `last`, the evaluator's own), only while the alert still watches.
+              const price = isActiveAlert(r, states[r.id], now) ? alertLastPrice(status, r.symbol) : null;
+              const glyphs = alertRowGlyphs(r, now, r.expiresAt !== null && !snoozed ? `expires ${expiryText(r.expiresAt, now)}` : null, price);
               return <AlertRow key={r.id} symbol={r.symbol} rule={conditionText(r.rule)} meta={meta} glyphs={glyphs} note={note} state={alertDisplay(r, states[r.id], now)} actions={actionsFor(r)} onOpen={() => openAlertForm(r, { editId: r.id })} onOpenChart={() => openTickerChart(r.symbol)} />;
             })
           )}

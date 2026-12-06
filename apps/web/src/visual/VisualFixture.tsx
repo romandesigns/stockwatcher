@@ -5,12 +5,14 @@ import "@fontsource-variable/geist-mono";
 import "../index.css";
 import { TooltipProvider } from "@stockwatcher/chart-web/ui";
 import {
+  alertLastPrice,
   alertRowGlyphs,
   detectionSnapshotView,
   EMPTY_DETECTION,
   EMPTY_MOVERS,
   rossDemoPanel,
   type AlertEventWire,
+  type AlertsStatusWire,
   type BurstOutcomeWire,
   type DetectionCoreEpisode,
   type DetectionMessage,
@@ -156,6 +158,8 @@ const rules = [
   { id: "a2", symbol: "DUMP", rule: { kind: "price", dir: "below", price: 1.95 }, fire: "every", sessions: ["regular", "overnight"], expiresAt: null, editedAt: T, createdAt: T, state: { kind: "cooling", label: "Cooling 4m" } },
   { id: "a3", symbol: "HALT", rule: { kind: "halt" }, fire: "every", sessions: ["regular"], expiresAt: null, editedAt: T, createdAt: T, state: { kind: "fired", label: "Fired 10:42" } },
 ] as const;
+/** alerts.status `last`: the server's last print per alerted symbol (the proximity meter). */
+const lastPrices: AlertsStatusWire = { phoneToday: 2, phoneBudget: 20, devices: 1, dropped: 0, last: { KLMN: { price: 3.31, ts: T - 4_000 }, DUMP: { price: 2.04, ts: T - 2_000 } } };
 const events: AlertEventWire[] = [
   { id: "e1", alertId: "a1", symbol: "KLMN", kind: "fired", t: T - 3 * MIN, at: T - 3 * MIN, text: "Crossed above 3.50 at 3.51", price: 3.51, app: true, phone: "sent", note: "" },
   { id: "e2", alertId: "a3", symbol: "HALT", kind: "held", t: T - 9 * MIN, at: T - 9 * MIN, text: "Halted · LUDP", app: false, phone: "held", note: "quiet hours" },
@@ -201,7 +205,7 @@ function Fixture() {
               symbol={r.symbol}
               rule={r.rule.kind === "price" ? `Price crosses ${r.rule.dir} ${r.rule.price.toFixed(2)}` : "Trading halts"}
               meta=""
-              glyphs={alertRowGlyphs(r, T, r.expiresAt !== null ? "expires Tue" : null)}
+              glyphs={alertRowGlyphs(r, T, r.expiresAt !== null ? "expires Tue" : null, r.state.kind === "fired" ? null : alertLastPrice(lastPrices, r.symbol))}
               state={r.state}
               actions={[{ label: "Edit", onSelect: () => {} }]}
               onOpenChart={() => pick(r.symbol)}

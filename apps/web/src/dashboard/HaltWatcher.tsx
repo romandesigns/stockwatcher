@@ -27,8 +27,10 @@ function changeText(pct: number): string {
  * compact one-line row per build-up (2026-12-06, "visual, not numeric"): the gauge filled with the
  * halt risk on the left (no number: an end dot marks the reading), then the ticker, the price
  * dimmed and the Δ bar, then the pressure rise as chevrons and the LULD band as a wall the price
- * dot closes in on. The band price and the time to it at this pace (owner, 2026-11-03: time to
- * place an order ahead of the halt) are the wall's tooltip and the row's values card. Laid out by the
+ * dot closes in on. Under it, always visible, the order line: the wall glyph with the band price
+ * and the time to it at this pace ("Upper band $3.63 · ~2 min", "↑ $3.63 · ~2 min" on a narrow
+ * row; owner, 2026-11-03: time to place an order ahead of the halt, kept on the row 2026-12-06).
+ * Laid out by the
  * panel's own width (container queries): one column, two once the panel is wide enough for two
  * rows side by side. It scrolls inside the panel. Pressing a row loads its ticker into the
  * selected chart (press and hold shows its values, with Copy ticker). A halted row keeps its frozen
@@ -65,9 +67,10 @@ const GaugeRow = memo(function GaugeRow({ card, onPick, stale, freshness, nowMs 
   const band = stale ? { ...card, toBandSecs: undefined } : card;
   const buildup = buildupWithEta(band, formatPrice);
   // "Visual, not numeric" (owner, 2026-12-06): the risk number is off the ring (decision 7), the
-  // cue "+45 in 30s · 1.3% to LULD up" is the rise chevrons and the band wall, and the band price
-  // with the time to it at this pace (owner, 2026-11-03: the order price) is the wall's tooltip
-  // and the values card's. A halt is the pause glyph with its pause draining as a ring.
+  // cue "+45 in 30s · 1.3% to LULD up" is the rise chevrons and the band wall. The band price with
+  // the time to it at this pace (owner, 2026-11-03: the order price) stays on the row as the
+  // second line, beside the wall (2026-12-06). A halt is the pause glyph with its pause draining
+  // as a ring, and its band line without a countdown.
   const g = useMemo(() => haltRowGlyphs(stale ? { ...card, toBandSecs: undefined } : card, stale ? null : nowMs, hhmm, dollars), [card, stale, nowMs]);
   const v = useRowValues(card.symbol, () => onPick(card.symbol), g.values, "Halt watcher");
   return (
@@ -81,18 +84,25 @@ const GaugeRow = memo(function GaugeRow({ card, onPick, stale, freshness, nowMs 
         <div className="w-10 shrink-0">
           <PressureGauge compact value={card.risk} side={card.side} halted={halted} stale={stale} label={`${stale ? `${freshness}. Last known: ` : halted ? "Halted. " : ""}${phrase}`} />
         </div>
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 font-mono">
-          {/* The ticker never truncates; on a narrow row the price gives way first. */}
-          <span {...v.ticker} className="shrink-0 text-sm font-semibold">
-            {card.symbol}
-          </span>
-          <span className="hidden text-[12.5px] text-muted-foreground tabular-nums @[15rem]/hwrow:inline">{formatPrice(card.price)}</span>
-          <Glyph g={g.change} className="hidden @[11rem]/hwrow:inline-flex" />
-          <span className={cn("ml-auto flex shrink-0 items-center gap-2 transition-opacity duration-200 motion-reduce:transition-none", stale && "opacity-60")}>
-            <Glyph g={g.halted} />
-            <Glyph g={g.pause} />
-            <Glyph g={g.rise} />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5 font-mono">
+          <div className="flex min-w-0 items-center gap-1.5">
+            {/* The ticker never truncates; on a narrow row the price gives way first. */}
+            <span {...v.ticker} className="shrink-0 text-sm font-semibold">
+              {card.symbol}
+            </span>
+            <span className="hidden text-[12.5px] text-muted-foreground tabular-nums @[15rem]/hwrow:inline">{formatPrice(card.price)}</span>
+            <Glyph g={g.change} className="hidden @[11rem]/hwrow:inline-flex" />
+            <span className={cn("ml-auto flex shrink-0 items-center gap-2 transition-opacity duration-200 motion-reduce:transition-none", stale && "opacity-60")}>
+              <Glyph g={g.halted} />
+              <Glyph g={g.pause} />
+              <Glyph g={g.rise} />
+            </span>
+          </div>
+          {/* The order line: what to act on, always visible (no countdown when halted or stale). */}
+          <span data-testid="halt-band-line" className={cn("flex min-w-0 items-center gap-1.5 text-xs tabular-nums transition-colors duration-200 motion-reduce:transition-none", stale || halted ? "text-text-faint" : "text-foreground")}>
             <Glyph g={g.band} />
+            <span className="truncate @[15rem]/hwrow:hidden">{g.bandText.short}</span>
+            <span className="hidden truncate @[15rem]/hwrow:inline">{g.bandText.long}</span>
           </span>
         </div>
       </button>
