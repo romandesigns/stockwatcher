@@ -101,8 +101,8 @@ const GaugeRow = memo(function GaugeRow({ card, onPick, stale, freshness, nowMs 
           {/* The order line: what to act on, always visible (no countdown when halted or stale). */}
           <span data-testid="halt-band-line" className={cn("flex min-w-0 items-center gap-1.5 text-xs tabular-nums transition-colors duration-200 motion-reduce:transition-none", stale || halted ? "text-text-faint" : "text-foreground")}>
             <Glyph g={g.band} />
-            <span className="truncate @[15rem]/hwrow:hidden">{g.bandText.short}</span>
-            <span className="hidden truncate @[15rem]/hwrow:inline">{g.bandText.long}</span>
+            <span className="truncate @[26rem]/hwrow:hidden">{g.bandText.short}</span>
+            <span className="hidden truncate @[26rem]/hwrow:inline">{g.bandText.long}</span>
           </span>
         </div>
       </button>
