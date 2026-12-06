@@ -16,6 +16,7 @@ pub mod chart_context;
 pub mod config;
 pub mod context;
 pub mod cue_notices;
+pub mod daily_chart;
 pub mod day_line;
 pub mod days;
 pub mod detection;

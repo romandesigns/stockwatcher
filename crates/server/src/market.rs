@@ -3137,6 +3137,7 @@ impl Market {
                 market.publish_quotes();
                 // Before the Runners frame, whose demand-zone mark reads the same zones.
                 market.flush_chart_zones();
+                market.flush_daily_charts();
                 market.publish_pressure();
                 market.broadcast_rocket();
                 // Before the broadcast, and whether or not anyone is subscribed: the context
@@ -4819,7 +4820,7 @@ impl Market {
         // Live: a symbol whose history is still in the archive gets an empty chart now and its
         // load jumps the queue; the `Loaded` broadcast then sends this connection the real one.
         crate::history::request_load(self, core, symbol);
-        let found = if scoping {
+        let found = if scoping || tf.daily() {
             None
         } else {
             core.engine.snapshot(symbol, tf, Some(bin))
@@ -4848,11 +4849,33 @@ impl Market {
         snap.clock = clock;
         // 1h only: the earlier sessions' hours, from the cache the socket warmed off this lock.
         crate::prior_sessions::prepend(self, &mut snap);
-        if let Some(c) = &clock_state {
+        if tf.daily() {
+            // 1d / 1w (crate::daily_chart): bars from the archive's daily history (warmed by the
+            // socket off this lock) and the engine's day. No session schedule: every bar is a
+            // regular session, and the clients' extended-hours filter does not apply to them.
+            if !scoping {
+                snap.candles = self.daily_candles(core, symbol, tf, clock_state.as_ref());
+                snap.session = Self::daily_session(core, symbol);
+            }
+        } else if let Some(c) = &clock_state {
             snap.sessions = schedule_through(std::mem::take(&mut snap.sessions), c.now);
         }
         snap.prev_close = self.prev_close_for(core, &snap).map(Price::to_f64);
-        let indicators = studies.map(|s| core.indicators.snapshot(&core.engine, s));
+        if tf.daily() && snap.prev_close.is_none() {
+            // No closes file entry: the daily history's own previous close (split-adjusted to
+            // the chart's day), so the header still has a change on a week's chart.
+            let today = Self::daily_today(clock_state.as_ref());
+            snap.prev_close = self
+                .daily_store()
+                .and_then(|st| st.days(symbol, today).last().map(|d| d.c));
+        }
+        let indicators = studies.map(|s| {
+            if tf.daily() {
+                crate::daily_chart::indicators_frame(s, &snap.candles)
+            } else {
+                core.indicators.snapshot(&core.engine, s)
+            }
+        });
         Ok(SnapshotOut {
             seq: core.seq,
             json: serde_json::to_string(&snap).expect("snapshot serializes"),
@@ -4863,6 +4886,129 @@ impl Market {
                 .unwrap_or_default(),
             indicators,
         })
+    }
+
+    /// The daily history of this market's archive (crate::daily_chart), when it has one.
+    pub fn daily_store(&self) -> Option<Arc<crate::daily_chart::Store>> {
+        self.0.running_archive.get().map(crate::daily_chart::store)
+    }
+
+    /// The trading date a `1d`/`1w` chart builds its forming bar for: the replay's day, else the
+    /// clock's (live: today).
+    fn daily_today(clock: Option<&ClockState>) -> NaiveDate {
+        match clock {
+            Some(c) if c.mode == ClockMode::Replay => c
+                .day
+                .unwrap_or_else(|| market_events::session::trading_date(c.now)),
+            Some(c) => market_events::session::trading_date(c.now),
+            None => market_events::session::trading_date(crate::history::wall_now()),
+        }
+    }
+
+    fn daily_candles(
+        &self,
+        core: &Core,
+        symbol: &str,
+        tf: Timeframe,
+        clock: Option<&ClockState>,
+    ) -> Vec<chart_engine::wire::CandleWire> {
+        let store = self.daily_store();
+        crate::daily_chart::candles(
+            store.as_deref(),
+            &core.engine,
+            symbol,
+            tf,
+            Self::daily_today(clock),
+        )
+    }
+
+    /// The symbol's current session as its intraday chart names it: the previous close is looked
+    /// up by its date, as on every other timeframe.
+    fn daily_session(core: &Core, symbol: &str) -> Option<chart_engine::wire::SessionInfo> {
+        [Timeframe::M5, Timeframe::M1, Timeframe::S15]
+            .into_iter()
+            .find_map(|t| core.engine.snapshot(symbol, t, None))
+            .and_then(|s| s.session)
+    }
+
+    /// Reads `symbol`'s daily history into the cache (crate::daily_chart::Store::warm). Blocking:
+    /// call on a blocking thread, never under the core lock. When a first or newer index finishes
+    /// building in the background, every connection showing a `1d`/`1w` chart takes a fresh
+    /// snapshot (`OutKind::Loaded`).
+    pub fn daily_warm(&self, symbol: &str) {
+        let Some(store) = self.daily_store() else {
+            return;
+        };
+        let weak = Arc::downgrade(&self.0);
+        let st = store.clone();
+        store.warm(symbol, move || {
+            let Some(inner) = weak.upgrade() else { return };
+            let market = Market(inner);
+            let seq = market.0.core.lock().map(|c| c.seq).unwrap_or(0);
+            let items = crate::daily_chart::watched_symbols(&st)
+                .into_iter()
+                .map(OutKind::Loaded)
+                .collect();
+            market.send_all(seq, items);
+        });
+    }
+
+    /// A `1d`/`1w` slot's hold on its live bar (crate::daily_chart::DailyLease).
+    pub fn daily_lease(
+        &self,
+        symbol: &str,
+        tf: Timeframe,
+    ) -> Option<crate::daily_chart::DailyLease> {
+        let store = self.daily_store()?;
+        Some(crate::daily_chart::DailyLease::new(store, symbol, tf))
+    }
+
+    /// The forming `1d`/`1w` bars that moved, and their indicators: from the 1 Hz broadcast tick.
+    pub fn flush_daily_charts(&self) {
+        let Some(store) = self.daily_store() else {
+            return;
+        };
+        if crate::daily_chart::watched_symbols(&store).is_empty() {
+            return;
+        }
+        let today = Self::daily_today(self.clock().as_ref());
+        let (seq, frames) = {
+            let guard = self.0.core();
+            if guard.rebuilding {
+                return;
+            }
+            let frames =
+                crate::daily_chart::flush(&store, &guard.engine, today, self.0.bin.to_f64());
+            (guard.seq, frames)
+        };
+        let items = frames
+            .into_iter()
+            .map(|f| match f {
+                crate::daily_chart::Frame::Candle {
+                    symbol,
+                    tf,
+                    update,
+                    json,
+                } => OutKind::Chart {
+                    symbol,
+                    timeframe: Some(tf),
+                    update,
+                    json,
+                },
+                crate::daily_chart::Frame::Indicators {
+                    symbol,
+                    tf,
+                    rth,
+                    json,
+                } => OutKind::Indicator {
+                    symbol,
+                    timeframe: tf,
+                    rth,
+                    json,
+                },
+            })
+            .collect();
+        self.send_all(seq, items);
     }
 
     /// Counts a chart slot on `symbol` until the lease is dropped (the slot changes symbol,
@@ -4885,6 +5031,11 @@ impl Market {
     /// Counts a slot's `studies` in the indicator registry's demand until the lease is dropped
     /// (the slot changes its studies, unsubscribes, or the connection ends, however it ends).
     pub fn indicators_acquire(&self, studies: Studies) -> IndicatorLease {
+        if studies.chart.timeframe.daily()
+            && let Some(store) = self.daily_store()
+        {
+            store.studies_acquire(&studies);
+        }
         self.0.core().indicators.acquire(&studies);
         IndicatorLease {
             inner: self.0.clone(),
@@ -4895,8 +5046,17 @@ impl Market {
     /// A `chart.indicators` frame alone (`chart.indicators.set`, or a slot whose candles shared
     /// another slot's snapshot), with the engine seq it is consistent with.
     pub fn indicators_snapshot(&self, studies: &Studies) -> (u64, String) {
+        let tf = studies.chart.timeframe;
+        let clock = tf.daily().then(|| self.clock()).flatten();
         let mut guard = self.0.core();
         let core = &mut *guard;
+        if tf.daily() {
+            let candles = self.daily_candles(core, &studies.chart.symbol, tf, clock.as_ref());
+            return (
+                core.seq,
+                crate::daily_chart::indicators_frame(studies, &candles),
+            );
+        }
         (core.seq, core.indicators.snapshot(&core.engine, studies))
     }
 
@@ -6886,6 +7046,11 @@ impl IndicatorLease {
 
 impl Drop for IndicatorLease {
     fn drop(&mut self) {
+        if self.studies.chart.timeframe.daily()
+            && let Some(a) = self.inner.running_archive.get()
+        {
+            crate::daily_chart::store(a).studies_release(&self.studies);
+        }
         if let Ok(mut core) = self.inner.core.lock() {
             core.indicators.release(&self.studies);
         }

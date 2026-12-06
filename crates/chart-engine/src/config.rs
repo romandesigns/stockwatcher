@@ -59,6 +59,11 @@ impl EngineConfig {
         if tfs.len() != self.timeframes.len() || tfs.is_empty() {
             return Err("timeframes must be non-empty and distinct".into());
         }
+        if let Some(bad) = tfs.iter().find(|t| t.daily()) {
+            return Err(format!(
+                "timeframe {bad} is built outside the engine (crate::daily)"
+            ));
+        }
         let max = *tfs.last().expect("non-empty");
         if let Some(bad) = tfs.iter().find(|t| max.nanos() % t.nanos() != 0) {
             return Err(format!("timeframe {bad} does not divide {max}"));
