@@ -27,6 +27,9 @@ export const APP_NS = {
   // The Favorites panel's list (owner, 2026-10-26), in the owner's order. The server reads it
   // too: it builds the panel's rows (crates/server/src/favorites.rs, same validation).
   favorites: "favorites",
+  // The colour theme (owner, 2026-12-06): "system" (default), "dark" or "light", the same on
+  // every device (shared palette.ts parseThemePref reads it).
+  theme: "theme",
 } as const;
 
 /** The session volume profile's bin widths, the same on every client. */

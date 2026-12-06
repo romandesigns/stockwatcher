@@ -26,7 +26,7 @@ import {
   type Timeframe,
   type ToolboxPlacement,
 } from "@stockwatcher/chart-core";
-import { DETECTORS_NS, HOD_FILTER_NS, detectorPatch, parseDetectorSwitches, parseNoticeChartContext, pushRecentTicker, type NoticeChartContext, type AlertEventWire, type AlertsServerMessage, type AlertsStatusWire, type SettingsSync } from "@stockwatcher/shared";
+import { DETECTORS_NS, HOD_FILTER_NS, detectorPatch, parseThemePref, type ThemePref, parseDetectorSwitches, parseNoticeChartContext, pushRecentTicker, type NoticeChartContext, type AlertEventWire, type AlertsServerMessage, type AlertsStatusWire, type SettingsSync } from "@stockwatcher/shared";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { parseBrokerStatus, parseTradingAccount, TRADING_NS, type BrokerStatus, type LiveAccount, type TradingAccount } from "./trading.ts";
 import { ALERTS_NS, editedAlert, mergeActivity, parseAlertPrefs, parseAlertRules, parseAlertStates, type AlertPrefs, type AlertRule, type AlertStateWire } from "./alerts.ts";
@@ -158,6 +158,8 @@ export interface AppState {
   detectors: Record<string, boolean>;
   /** The HOD panel's category filter as stored (packages/shared hod.ts `parseHodFilter` reads it with the policy). */
   hodFilter: unknown;
+  /** The colour theme setting (APP_NS.theme): follow the system (default), dark or light. */
+  themePref: ThemePref;
   /** Which account the live market's orders go to (Settings → Trading), and the server's word on Alpaca paper. */
   tradingAccount: TradingAccount;
   brokerStatus: BrokerStatus;
@@ -231,6 +233,7 @@ export interface AppState {
   setTimeframe(tf: Timeframe): void;
   setBin(bin: number): void;
   setTradeQty(qty: number): void;
+  setThemePref(pref: ThemePref): void;
   /** Writes the shown symbol's drawings back as a per-drawing patch (never overwrites another device's edit of a different drawing). */
   setDrawings(next: Drawing[]): void;
   /** How many charts the dashboard shows (clamped to 1–4); the selection moves inside the new count. */
@@ -351,6 +354,7 @@ function syncedFrom(sync: SettingsSync, shownSymbol: string) {
     alertPrefs: parseAlertPrefs(sync.get(ALERTS_NS.prefs)),
     detectors: parseDetectorSwitches(sync.get(DETECTORS_NS)),
     hodFilter: sync.get(HOD_FILTER_NS) ?? null,
+    themePref: parseThemePref(sync.get(APP_NS.theme)),
     tradingAccount: parseTradingAccount(sync.get(TRADING_NS.account)),
     brokerStatus: parseBrokerStatus(sync.get(TRADING_NS.status)),
   };
@@ -572,6 +576,7 @@ export function createAppStore({ sync, device, legacy }: AppStoreOptions): AppSt
     },
     setBin: (bin) => writeView({ bin }),
     setTradeQty: (qty) => sync.set(APP_NS.tradeQty, parseTradeQty(qty)),
+    setThemePref: (pref) => sync.set(APP_NS.theme, parseThemePref(pref)),
     setDrawings: (next) => {
       const ns = get().shownSymbol ? drawingsNs(get().shownSymbol) : null;
       if (!ns) return;
@@ -713,6 +718,8 @@ export function createAppStore({ sync, device, legacy }: AppStoreOptions): AppSt
         return store.setState({ drawingSettings: parseDrawingSettings(sync.get(ns)) });
       case APP_NS.tradeQty:
         return store.setState({ tradeQty: parseTradeQty(sync.get(ns)) });
+      case APP_NS.theme:
+        return store.setState({ themePref: parseThemePref(sync.get(ns)) });
       case APP_NS.searchRecents:
         return store.setState({ searchRecents: parseSearchRecents(sync.get(ns)) });
       case APP_NS.favorites:
