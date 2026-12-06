@@ -1,4 +1,4 @@
-import { Icon, UI } from "@stockwatcher/chart-native";
+import { themed, Icon, UI, useThemeVersion } from "@stockwatcher/chart-native";
 import { Pressable, StyleSheet } from "react-native";
 
 import { appActions, useApp } from "../state/store";
@@ -10,6 +10,7 @@ import { appActions, useApp } from "../state/store";
  * Pressable inside a row's Pressable it takes its own press, so the row does not open.
  */
 export function StarToggle({ symbol, size = 16, quiet = false }: { symbol: string; size?: number; quiet?: boolean }) {
+  useThemeVersion();
   const on = useApp((s) => s.favorites.includes(symbol));
   return (
     <Pressable
@@ -26,6 +27,6 @@ export function StarToggle({ symbol, size = 16, quiet = false }: { symbol: strin
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   box: { width: 28, height: 28, borderRadius: 8, alignItems: "center", justifyContent: "center" },
-});
+}));

@@ -1,3 +1,4 @@
+import { themed, useThemeVersion } from "@stockwatcher/chart-native";
 import { EMPTY_HOD, EMPTY_PENDING, type HodChannel, type PendingChannel } from "@stockwatcher/shared";
 import { useCallback, useSyncExternalStore } from "react";
 import { ScrollView, StyleSheet, Text } from "react-native";
@@ -33,6 +34,7 @@ function useChannel<S>(channel: { get(): S; subscribe(cb: () => void): () => voi
  * do not run on the replay clock yet, which one quiet line says rather than two empty cards.
  */
 export function PracticePanels({ feed, onPick, reducedMotion, style }: { feed: MobileFeed; onPick: (symbol: string) => void; reducedMotion: boolean; style?: object }) {
+  useThemeVersion();
   const hod = useChannel<ReturnType<HodChannel["get"]>>(feed.hod, EMPTY_HOD);
   const pending = useChannel<ReturnType<PendingChannel["get"]>>(feed.pending, EMPTY_PENDING);
   const off = [hod.available && hod.connected && !hod.enabled ? "HOD Momentum" : null, pending.available && pending.snapshot && !pending.enabled ? "News pending" : null].filter((x): x is string => x !== null);
@@ -53,6 +55,6 @@ export function PracticePanels({ feed, onPick, reducedMotion, style }: { feed: M
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   note: { color: colors.textFaint, fontFamily: fonts.regular, fontSize: 12, lineHeight: 16, paddingHorizontal: 2 },
-});
+}));

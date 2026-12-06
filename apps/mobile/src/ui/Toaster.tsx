@@ -1,4 +1,4 @@
-import { Icon, UI } from "@stockwatcher/chart-native";
+import { themed, Icon, UI, useThemeVersion } from "@stockwatcher/chart-native";
 import { useEffect, useSyncExternalStore } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated";
@@ -20,6 +20,7 @@ const ABOVE_TAB_BAR = 72;
  * button takes touches; the rest lets them through. Rendered once, at the app's root.
  */
 export function Toaster() {
+  useThemeVersion();
   const insets = useSafeAreaInsets();
   const toast = useSyncExternalStore(subscribeToast, getToast);
   useEffect(() => {
@@ -61,7 +62,7 @@ export function Toaster() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   layer: { position: "absolute", left: 16, right: 16, alignItems: "center" },
   pill: { flexDirection: "row", alignItems: "center", gap: 8, maxWidth: "100%", backgroundColor: UI.raised, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 9, boxShadow: "0 6px 18px rgba(0,0,0,0.35)" },
   withAction: { paddingVertical: 5, paddingRight: 5 },
@@ -71,4 +72,4 @@ const styles = StyleSheet.create({
   // 36 pt tall inside the pill, 44+ with its hit slop.
   action: { height: 36, paddingHorizontal: 12, borderRadius: 18, alignItems: "center", justifyContent: "center" },
   actionText: { color: colors.accent, fontFamily: fonts.semibold, fontSize: 14 },
-});
+}));

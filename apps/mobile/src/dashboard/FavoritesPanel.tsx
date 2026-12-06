@@ -1,26 +1,17 @@
 import { formatEtTime } from "@stockwatcher/chart-core";
-import { Icon, UI } from "@stockwatcher/chart-native";
-import { favoriteRowMarks, favoriteRows, rocketNow, runnersBySymbol, type FavoriteRowView, type FavoritesChannel, type RocketChannel, type RossTone, type RowMarks } from "@stockwatcher/shared";
+import { themed, Icon, UI, useThemeVersion } from "@stockwatcher/chart-native";
+import { favoriteRowGlyphs, favoriteRowMarks, favoriteRows, rocketNow, runnersBySymbol, type FavoriteRowView, type FavoriteRowWire, type FavoritesChannel, type RocketChannel, type RowMarks } from "@stockwatcher/shared";
 import { memo, useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from "react-native";
 
 import { useFavorites, useRocket } from "../feed/hooks";
-import { Flame, MarksLine, RowLine, useReadoutPress, useWall } from "./RowMarks";
+import { Flame, MarksLine, RowLine, useWall } from "./RowMarks";
+import { Glyph } from "../glyphs/Glyph";
+import { useRowPress } from "../glyphs/ValuesSheet";
 import { Collapse } from "../motion/Collapse";
 import { appActions, useApp } from "../state/store";
 import { fonts } from "../theme";
 import { StarToggle } from "../ui/StarToggle";
-import { useTickerPress } from "../ui/useTickerPress";
-
-const TONE: Record<RossTone, string> = {
-  good: UI.good,
-  critical: UI.critical,
-  warning: UI.warning,
-  accent: UI.accent,
-  text: UI.text,
-  muted: UI.textDim,
-  dim: UI.textFaint,
-};
 
 const hhmm = (ms: number) => formatEtTime(ms);
 
@@ -29,11 +20,15 @@ const hhmm = (ms: number) => formatEtTime(ms);
  * tickers, in their order, each with its price and day change, the day's line, volume, RVOL,
  * distance from the high and the context the server has (today's Runners entry, the pullback
  * trigger and stop, pillars and news, a halt). A row quiet for five minutes says so and dims.
- * Tapping a row opens its chart; tap, then hold copies the ticker; the star takes it off; the
+ * Since 2026-12-06 ("visual, not numeric"; shared rowGlyphs.ts favoriteRowGlyphs, the web's twin)
+ * the day change is the Δ bar, HALTED the pause glyph, a stale price the slashed empty ring; the
+ * price stays, dimmed, dropped first on a narrow row.
+ * Tapping a row opens its chart; press and hold opens its values sheet; the star takes it off; the
  * arrows move it. No favorites, no card (the dashboard's rule): stars on the chart, the search,
  * Runners and Ross rows add them. The row chart's width follows the row (Fold cover to unfolded).
  */
 export function FavoritesPanel({ channel, runners, onPick, reducedMotion, gap = 0 }: { channel: FavoritesChannel; runners: RocketChannel; onPick: (symbol: string) => void; reducedMotion: boolean; gap?: number }) {
+  useThemeVersion();
   const list = useApp((s) => s.favorites);
   const state = useFavorites(channel);
   const rows = useMemo(() => favoriteRows(list, state, hhmm), [list, state]);
@@ -47,7 +42,7 @@ export function FavoritesPanel({ channel, runners, onPick, reducedMotion, gap = 
     return new Map(
       list.flatMap((s) => {
         const w = bySymbol.get(s);
-        return w ? [[s, { marks: favoriteRowMarks(w, byRunner.get(s), nowMs, hhmm), trigger: w.levels?.trigger ?? null }] as const] : [];
+        return w ? [[s, { marks: favoriteRowMarks(w, byRunner.get(s), nowMs, hhmm), trigger: w.levels?.trigger ?? null, wire: w }] as const] : [];
       }),
     );
   }, [list, state, rocket, nowMs]);
@@ -68,7 +63,7 @@ export function FavoritesPanel({ channel, runners, onPick, reducedMotion, gap = 
         )}
         <View style={[styles.rows, reconnecting && styles.dimmed]}>
           {rows.map((r, i) => (
-            <Row key={r.symbol} symbol={r.symbol} row={r.view} marks={marks.get(r.symbol)?.marks ?? null} trigger={marks.get(r.symbol)?.trigger ?? null} first={i === 0} last={i === rows.length - 1} onPick={onPick} />
+            <Row key={r.symbol} symbol={r.symbol} row={r.view} wire={marks.get(r.symbol)?.wire ?? null} marks={marks.get(r.symbol)?.marks ?? null} trigger={marks.get(r.symbol)?.trigger ?? null} first={i === 0} last={i === rows.length - 1} onPick={onPick} />
           ))}
         </View>
       </View>
@@ -83,11 +78,11 @@ export function FavoritesPanel({ channel, runners, onPick, reducedMotion, gap = 
  * the narrowest rows (the Fold's cover screen) the line moves to the end of the marks line, so the
  * move and star controls keep their room. A stale row says how long ago it last traded.
  */
-const Row = memo(function Row({ symbol, row: r, marks: m, trigger, first, last, onPick }: { symbol: string; row: FavoriteRowView | null; marks: RowMarks | null; trigger: number | null; first: boolean; last: boolean; onPick: (symbol: string) => void }) {
-  const facts = r ? [r.volume && `${r.volume} volume`, r.fromHigh, r.pmHigh].filter(Boolean).join(" · ") : "";
-  // The read-out adds the facts the row stopped spelling out to the marks' labels.
-  const readMarks = useMemo(() => (m && facts ? { ...m, tail: { tone: m.tail?.tone ?? "muted", label: [m.tail?.label, facts].filter(Boolean).join(" · ") } } : m), [m, facts]);
-  const press = useReadoutPress(useTickerPress(symbol, () => onPick(symbol)), readMarks);
+const Row = memo(function Row({ symbol, row: r, wire, marks: m, trigger, first, last, onPick }: { symbol: string; row: FavoriteRowView | null; wire: FavoriteRowWire | null; marks: RowMarks | null; trigger: number | null; first: boolean; last: boolean; onPick: (symbol: string) => void }) {
+  useThemeVersion();
+  // The values sheet carries the facts the row stopped spelling out (volume, from the high, PM high).
+  const g = useMemo(() => favoriteRowGlyphs(wire, r, m), [wire, r, m]);
+  const press = useRowPress(symbol, () => onPick(symbol), g.values);
   // The row chart takes about a quarter of the row: 72 dp on the Fold's cover screen, wider unfolded.
   const [width, setWidth] = useState(0);
   const onLayout = (e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width);
@@ -98,7 +93,7 @@ const Row = memo(function Row({ symbol, row: r, marks: m, trigger, first, last, 
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={r?.aria || symbol}
-      accessibilityHint="Opens its chart. Press and hold to read its marks; tap, then press and hold to copy"
+      accessibilityHint="Opens its chart. Press and hold for its values"
       {...press}
       onLayout={onLayout}
       style={({ pressed }) => [styles.row, m?.flame?.lit && { backgroundColor: UI.raised }, r?.stale && styles.dimmed, pressed && { backgroundColor: UI.raised }]}
@@ -106,13 +101,9 @@ const Row = memo(function Row({ symbol, row: r, marks: m, trigger, first, last, 
       <View style={styles.line}>
         <Flame flame={m?.flame ?? null} />
         <Text style={styles.symbol}>{symbol}</Text>
-        {r && !r.empty && <Text style={styles.price}>{r.price}</Text>}
-        {r?.change ? <Text style={[styles.small, { color: TONE[r.changeTone] }]}>{r.change}</Text> : null}
-        {r?.halted && (
-          <View style={styles.badge}>
-            <Text style={styles.badgeText}>HALTED</Text>
-          </View>
-        )}
+        {r && !r.empty && (width === 0 || width >= PRICE_MIN_ROW) && <Text style={styles.price}>{r.price}</Text>}
+        <Glyph g={g.change} />
+        <Glyph g={g.halted} />
         <View style={styles.controls}>
           {!narrow && chart}
           {!first && <Move symbol={symbol} up />}
@@ -126,7 +117,7 @@ const Row = memo(function Row({ symbol, row: r, marks: m, trigger, first, last, 
         <Text style={styles.note}>No trades today yet</Text>
       ) : (
         <View style={styles.body}>
-          <View style={styles.lines}>{m && <MarksLine marks={m} extra={r.stale ? <Text style={styles.note}>{r.stale}</Text> : undefined} />}</View>
+          <View style={styles.lines}>{m ? <MarksLine marks={m} extra={g.stale ? <Glyph g={g.stale} testID="favorite-stale" /> : undefined} /> : <Glyph g={g.stale} testID="favorite-stale" />}</View>
           {narrow && chart}
         </View>
       )}
@@ -134,7 +125,11 @@ const Row = memo(function Row({ symbol, row: r, marks: m, trigger, first, last, 
   );
 });
 
+/** Below this row width the price is dropped first (it stays in the values sheet). */
+const PRICE_MIN_ROW = 300;
+
 function Move({ symbol, up = false }: { symbol: string; up?: boolean }) {
+  useThemeVersion();
   return (
     <Pressable
       accessibilityRole="button"
@@ -148,7 +143,7 @@ function Move({ symbol, up = false }: { symbol: string; up?: boolean }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   card: { borderRadius: 14, backgroundColor: UI.panel, paddingVertical: 10, paddingHorizontal: 8, gap: 6 },
   head: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 4 },
   title: { color: UI.text, fontSize: 14, fontFamily: fonts.semibold },
@@ -159,7 +154,7 @@ const styles = StyleSheet.create({
   row: { gap: 4, paddingVertical: 8, paddingHorizontal: 10, borderRadius: 10, backgroundColor: UI.row },
   line: { flexDirection: "row", alignItems: "center", gap: 7 },
   symbol: { color: UI.text, fontSize: 14, fontFamily: fonts.semibold },
-  price: { color: UI.text, fontSize: 13, fontVariant: ["tabular-nums"] },
+  price: { color: UI.textDim, fontSize: 12.5, fontVariant: ["tabular-nums"] },
   small: { fontSize: 12, fontVariant: ["tabular-nums"] },
   badge: { borderRadius: 4, paddingHorizontal: 5, paddingVertical: 1, backgroundColor: UI.warning },
   badgeText: { color: UI.accentFg, fontSize: 9, fontFamily: fonts.semibold },
@@ -172,4 +167,4 @@ const styles = StyleSheet.create({
   chip: { borderRadius: 4, paddingHorizontal: 5, paddingVertical: 1, backgroundColor: UI.raised },
   chipText: { fontSize: 10, fontFamily: fonts.semibold },
   note: { color: UI.textFaint, fontSize: 11, fontFamily: fonts.regular },
-});
+}));

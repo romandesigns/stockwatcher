@@ -1,3 +1,4 @@
+import { themed, useThemeVersion } from "@stockwatcher/chart-native";
 import { formatPrice, formatVolume } from "@stockwatcher/chart-core";
 import { mostActiveTickers, tickerUniverse, type QuoteChannel, type TickerInfo } from "@stockwatcher/shared";
 import { memo, useMemo } from "react";
@@ -15,6 +16,7 @@ const LIMIT = 40;
  * The web's TickerList for React Native.
  */
 export function TickerList({ quotes, symbols, selectedSymbol, selectedIndex, onPick }: { quotes: QuoteChannel; symbols: readonly string[]; selectedSymbol: string; selectedIndex: number; onPick: (symbol: string) => void }) {
+  useThemeVersion();
   const board = useQuoteBoard(quotes, true);
   const rows = useMemo(() => mostActiveTickers(tickerUniverse(symbols, board), LIMIT), [symbols, board]);
   return (
@@ -35,6 +37,7 @@ export function TickerList({ quotes, symbols, selectedSymbol, selectedIndex, onP
 }
 
 const Row = memo(function Row({ row, active, onPick }: { row: TickerInfo; active: boolean; onPick: (s: string) => void }) {
+  useThemeVersion();
   const down = (row.changePct ?? 0) < 0;
   // Tap: load into the selected chart; tap, then hold: copy the ticker.
   const press = useTickerPress(row.symbol, () => onPick(row.symbol));
@@ -57,7 +60,7 @@ const Row = memo(function Row({ row, active, onPick }: { row: TickerInfo; active
   );
 });
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   box: { backgroundColor: colors.bgPanel, borderRadius: 12, paddingVertical: 6, paddingHorizontal: 6, gap: 2 },
   head: { flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", paddingHorizontal: 4, paddingBottom: 2 },
   title: { color: colors.textDim, fontSize: 12, fontFamily: fonts.semibold },
@@ -68,4 +71,4 @@ const styles = StyleSheet.create({
   num: { color: colors.textDim, fontSize: 12, fontVariant: ["tabular-nums"], textAlign: "right" },
   pct: { width: 62 },
   vol: { width: 48, color: colors.textFaint },
-});
+}));

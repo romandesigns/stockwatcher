@@ -1,4 +1,4 @@
-import { UI } from "@stockwatcher/chart-native";
+import { themed, UI, useThemeVersion } from "@stockwatcher/chart-native";
 import type { ZoneNoteView } from "@stockwatcher/shared";
 import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
 
@@ -14,6 +14,7 @@ import { fonts } from "../theme";
  * `gap` is the parent's gap (Collapse cancels it while closed).
  */
 export function ZoneNote({ note, reducedMotion, gap = 0, style }: { note: ZoneNoteView | null; reducedMotion: boolean; gap?: number; style?: StyleProp<ViewStyle> }) {
+  useThemeVersion();
   return (
     <Collapse open={note !== null} reducedMotion={reducedMotion} gap={gap}>
       {note && (
@@ -28,8 +29,8 @@ export function ZoneNote({ note, reducedMotion, gap = 0, style }: { note: ZoneNo
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   line: { flexDirection: "row", alignItems: "center" },
   text: { flexShrink: 1, fontSize: 11, fontFamily: fonts.regular, fontVariant: ["tabular-nums"] },
   rate: { color: UI.textFaint, fontFamily: fonts.regular },
-});
+}));

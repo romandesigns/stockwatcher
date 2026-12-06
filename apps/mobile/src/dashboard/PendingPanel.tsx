@@ -1,4 +1,4 @@
-import { Icon, UI } from "@stockwatcher/chart-native";
+import { themed, Icon, UI, useThemeVersion } from "@stockwatcher/chart-native";
 import {
   fmtPendingClock,
   fmtPendingHm,
@@ -30,7 +30,8 @@ function mix(a: string, b: string, t: number): string {
   const c = [0, 1, 2].map((i) => Math.round(p(a, i) * (1 - t) + p(b, i) * t));
   return `#${c.map((v) => v.toString(16).padStart(2, "0")).join("")}`;
 }
-const OFFERING_ROW = mix(UI.row, UI.critical, 0.06);
+/** The offering row's faint red wash, in the current theme. */
+const offeringRow = () => mix(UI.row, UI.critical, 0.06);
 
 function usePendingState(channel: PendingChannel) {
   const subscribe = useCallback((cb: () => void) => channel.subscribe(cb), [channel]);
@@ -62,6 +63,7 @@ const tone = (x: number | null) => (x === null ? UI.textFaint : x > 0 ? UI.good 
  * Tapping a card's head opens its chart (tap, then hold copies); a headline with a link opens it.
  */
 export function PendingPanel({ channel, onPick, reducedMotion, gap = 0 }: { channel: PendingChannel; onPick: (symbol: string) => void; reducedMotion: boolean; gap?: number }) {
+  useThemeVersion();
   const state = usePendingState(channel);
   const now = useSecondClock(state.cards.length > 0);
   const cards = visiblePendingCards(state, now);
@@ -102,6 +104,7 @@ export function PendingPanel({ channel, onPick, reducedMotion, gap = 0 }: { chan
 }
 
 const PendingCard = memo(function PendingCard({ card: c, now, onPick, reducedMotion }: { card: PendingCardWire; now: number; onPick: (s: string) => void; reducedMotion: boolean }) {
+  useThemeVersion();
   const press = useTickerPress(c.sym, () => onPick(c.sym));
   const resumed = c.phase === "resumed";
   const counting = !resumed && c.resume_at !== null;
@@ -110,7 +113,7 @@ const PendingCard = memo(function PendingCard({ card: c, now, onPick, reducedMot
   const statusColor = resumed ? UI.textDim : c.offering ? UI.critical : UI.warning;
   const url = news?.url ?? null;
   return (
-    <View style={[styles.item, { backgroundColor: c.offering && !resumed ? OFFERING_ROW : UI.row, opacity: resumed ? 0.6 : 1 }]}>
+    <View style={[styles.item, { backgroundColor: c.offering && !resumed ? offeringRow() : UI.row, opacity: resumed ? 0.6 : 1 }]}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={pendingSentence(c, now)}
@@ -190,7 +193,7 @@ const PendingCard = memo(function PendingCard({ card: c, now, onPick, reducedMot
   );
 });
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   card: { borderRadius: 14, backgroundColor: UI.panel, paddingVertical: 10, paddingHorizontal: 8, gap: 6 },
   head: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 4, minHeight: 32 },
   title: { color: UI.text, fontSize: 14, fontFamily: fonts.semibold },
@@ -220,4 +223,4 @@ const styles = StyleSheet.create({
   link: { minHeight: 44, justifyContent: "center" },
   headline: { color: UI.text, fontSize: 12, lineHeight: 16, fontFamily: fonts.regular },
   foot: { color: UI.textDim, fontSize: 11, fontVariant: ["tabular-nums"], paddingHorizontal: 6, paddingBottom: 2 },
-});
+}));

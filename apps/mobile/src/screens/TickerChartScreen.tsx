@@ -1,5 +1,5 @@
 import { buildSlots, changeReference, formatChange, formatEtTime12, formatPrice, indicatorDemand, lastCandle, type Timeframe } from "@stockwatcher/chart-core";
-import { CandleChart } from "@stockwatcher/chart-native";
+import { CandleChart, themed, useThemeVersion } from "@stockwatcher/chart-native";
 import { BREAKOUT_LABEL, bindNoticeContext, breakoutClockText, breakoutOverlays, breakoutSummary, detectionFamilyLabel, detectionOverlays, detectionPrice, detectionStateLabel, groupDetections, type NoticeChartContext } from "@stockwatcher/shared";
 import { useNavigation, type RouteProp } from "@react-navigation/native";
 import { useMemo, useState, useSyncExternalStore } from "react";
@@ -44,6 +44,7 @@ type Props = { route: RouteProp<RootStackParamList, "TickerChart"> };
  * strip still ends above the chart's toolbar and its timeframe wheel.
  */
 export function TickerChartScreen({ route }: Props) {
+  useThemeVersion();
   const feed = useDashboardFeed();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
@@ -79,6 +80,7 @@ export function TickerChartScreen({ route }: Props) {
 const noop = () => {};
 
 function Header({ symbol, price, change }: { symbol: string; price: string; change: string }) {
+  useThemeVersion();
   // Tap, then press and hold copies the ticker, like every other ticker label in the app (owner,
   // 2026-10-20: it did nothing here). The press sits inside the swipe-down strip; a swipe takes the
   // responder away, which cancels the press, so dismissing never copies.
@@ -105,6 +107,7 @@ function Header({ symbol, price, change }: { symbol: string; price: string; chan
 }
 
 function ModalChart({ feed, symbol, detectionEpisodeId, detectionRunEpoch, noticeContext }: { feed: MobileFeed; symbol: string; detectionEpisodeId?: string; detectionRunEpoch?: string; noticeContext?: NoticeChartContext }) {
+  useThemeVersion();
   const [app] = useState(appActions);
   // The dashboard's modal reads only the live market (owner, 2026-11-23: no replay on the dashboard).
   const source = "live";
@@ -229,7 +232,7 @@ function ModalChart({ feed, symbol, detectionEpisodeId, detectionRunEpoch, notic
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg, paddingHorizontal: 6 },
   swap: { flex: 1, gap: 6 },
   // With the top inset, the handle and the 44 pt row fill the swipe-to-dismiss strip (CHART_MODAL_GRAB).
@@ -249,4 +252,4 @@ const styles = StyleSheet.create({
   detectionState: { color: colors.accent, fontFamily: fonts.semibold, fontSize: 11 },
   detectionId: { color: colors.textFaint, fontFamily: fonts.regular, fontSize: 9 },
   detectionDetails: { maxHeight: "42%", paddingHorizontal: 6 },
-});
+}));

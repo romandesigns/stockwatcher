@@ -1,8 +1,8 @@
 import { easeOut } from "@stockwatcher/chart-core";
-import { UI } from "@stockwatcher/chart-native";
-import { GAUGE, gaugeCaption, gaugeGeometry, gaugeTone } from "@stockwatcher/shared";
+import { themed, UI, useThemeVersion } from "@stockwatcher/chart-native";
+import { GAUGE, gaugeCaption, gaugeEnd, gaugeGeometry, gaugeTone } from "@stockwatcher/shared";
 import { useEffect, useRef, useState } from "react";
-import Svg, { Path, Text as SvgText } from "react-native-svg";
+import Svg, { Circle, Path, Text as SvgText } from "react-native-svg";
 
 import { fonts } from "../theme";
 
@@ -34,7 +34,7 @@ function useSweep(target: number, reducedMotion: boolean): number {
   return reducedMotion ? target : value;
 }
 
-const FILL = { good: UI.good, critical: UI.critical, halted: UI.textFaint } as const;
+const FILL = themed(() => ({ good: UI.good, critical: UI.critical, halted: UI.textFaint } as const));
 
 /**
  * The Halt watcher's gauge for React Native (react-native-svg; the web's PressureGauge, design
@@ -42,8 +42,13 @@ const FILL = { good: UI.good, critical: UI.critical, halted: UI.textFaint } as c
  * `value` (the halt risk since 2026-10-20; the prop was `pressure` before), in the colour of the
  * side the build-up pushes (green toward limit up, red toward limit down), the reading inside the
  * ring and "limit-up/limit-down risk" under it. Halted: a grey fill, the frozen value shown.
+ *
+ * `compact` (the dashboard's strip, "visual, not numeric", owner decision 7, 2026-12-06): the
+ * number is off the ring (it is in the accessible name and the row's values sheet) and an end dot
+ * marks the reading instead (shared gaugeEnd), so the fill reads without its number.
  */
 export function PressureGauge({ value, side, halted, label, width, reducedMotion, compact = false, stale = false }: { value: number; side: "bull" | "bear"; halted: boolean; label: string; width: number; reducedMotion: boolean; /** The one-row strip's mini ring: no caption, the reading larger (a caption is unreadable at ~56 px). */ compact?: boolean; stale?: boolean }) {
+  useThemeVersion();
   const shown = useSweep(Math.max(0, Math.min(100, Math.round(value))), reducedMotion || stale);
   const g = gaugeGeometry(shown);
   const neutral = halted || stale;
@@ -54,9 +59,7 @@ export function PressureGauge({ value, side, halted, label, width, reducedMotion
       <Path d={g.track} fill="none" stroke={UI.raised} strokeWidth={GAUGE.stroke} strokeLinecap="round" />
       {g.value && <Path d={g.value} fill="none" stroke={FILL[tone]} strokeOpacity={neutral ? 0.55 : 1} strokeWidth={GAUGE.stroke} strokeLinecap="round" />}
       {compact ? (
-        <SvgText x={GAUGE.cx} y={101} textAnchor="middle" fill={ink} fontSize={52} fontFamily={fonts.semibold}>
-          {String(g.label)}
-        </SvgText>
+        <Circle cx={gaugeEnd(shown).x} cy={gaugeEnd(shown).y} r={GAUGE.stroke * 0.62} fill={FILL[tone]} fillOpacity={neutral ? 0.55 : 1} stroke={UI.panel} strokeWidth={GAUGE.stroke * 0.25} />
       ) : (
         <>
           <SvgText x={GAUGE.cx} y={90} textAnchor="middle" fill={ink} fontSize={36} fontFamily={fonts.semibold}>

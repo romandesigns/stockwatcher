@@ -1,4 +1,5 @@
-import { TIMEFRAMES, type Timeframe } from "@stockwatcher/chart-core";
+import { themed, useThemeVersion } from "./liveTheme.ts";
+import { type Timeframe, TIMEFRAMES, withAlpha } from "@stockwatcher/chart-core";
 import { useEffect, useRef } from "react";
 import { StyleSheet, View } from "react-native";
 import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
@@ -26,6 +27,7 @@ const RIDGE = 3.5;
 const RIDGES = Math.ceil(DRUM_H / RIDGE) + 2;
 
 function Label({ text, index, pos }: { text: string; index: number; pos: SharedValue<number> }) {
+  useThemeVersion();
   // Only the current label is visible; a neighbour fades in as the wheel turns towards it.
   const style = useAnimatedStyle(() => ({ opacity: interpolate(Math.abs(pos.value - index), [0, 0.6], [1, 0], Extrapolation.CLAMP) }));
   return <Animated.Text style={[s.label, style]}>{text}</Animated.Text>;
@@ -42,6 +44,7 @@ function Label({ text, index, pos }: { text: string; index: number; pos: SharedV
  * surface: it blends into the app background (owner, 2026-10-18).
  */
 export function TimeframeWheel({ value, onChange, haptics = true, reducedMotion = false }: { value: Timeframe; onChange: (tf: Timeframe) => void; haptics?: boolean; reducedMotion?: boolean }) {
+  useThemeVersion();
   const index = Math.max(0, TIMEFRAMES.indexOf(value));
   const last = TIMEFRAMES.length - 1;
   const pos = useSharedValue(index);
@@ -139,7 +142,7 @@ export function TimeframeWheel({ value, onChange, haptics = true, reducedMotion 
   );
 }
 
-const s = StyleSheet.create({
+const s = themed(() => StyleSheet.create({
   // A toolbar button's height, but no surface and no inset (owner, 2026-10-18): it sits on the app
   // background flush with the screen's left edge, and the drum alone says "wheel".
   wheel: { height: HEIGHT, flexDirection: "row", alignItems: "center", gap: 6 },
@@ -149,5 +152,5 @@ const s = StyleSheet.create({
   // includeFontPadding off: Android pads text vertically, which pushes a centred label low.
   label: { height: LABEL, lineHeight: LABEL, includeFontPadding: false, textAlignVertical: "center", textAlign: "left", color: UI.text, fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
   drum: { width: DRUM_W, height: DRUM_H, borderRadius: DRUM_W / 2, backgroundColor: UI.raised, overflow: "hidden" },
-  ridge: { height: RIDGE, borderBottomWidth: 1, borderBottomColor: "rgba(228,232,237,0.28)" },
-});
+  ridge: { height: RIDGE, borderBottomWidth: 1, borderBottomColor: withAlpha(UI.text, 0.28) },
+}));

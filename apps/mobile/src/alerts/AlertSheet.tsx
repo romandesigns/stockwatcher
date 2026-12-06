@@ -15,7 +15,7 @@ import {
   type MoveWindow,
 } from "@stockwatcher/app-state";
 import { DRAWING_PART_LABELS, MAX_TOLERANCE_PCT, MAX_TOLERANCE_TICKS, formatPrice, snapPrice, type DrawingAlertPart } from "@stockwatcher/chart-core";
-import { Segmented, Sheet, UI } from "@stockwatcher/chart-native";
+import { themed, Segmented, Sheet, UI, useThemeVersion } from "@stockwatcher/chart-native";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
@@ -29,6 +29,7 @@ type Signal = "halt" | "luld" | "hod" | "pressure";
 
 /** A toggle chip (sessions, notify, choices that wrap): pressed = raised, never accent; 40 pt tall. */
 function Chip({ on, label, onPress }: { on: boolean; label: string; onPress: () => void }) {
+  useThemeVersion();
   return (
     <Pressable accessibilityRole="button" accessibilityState={{ selected: on }} onPress={onPress} style={({ pressed }) => [st.chip, on && st.chipOn, pressed && { opacity: 0.85 }]}>
       <Text style={[st.chipText, on && { color: UI.text }]}>{label}</Text>
@@ -37,6 +38,7 @@ function Chip({ on, label, onPress }: { on: boolean; label: string; onPress: () 
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
+  useThemeVersion();
   return (
     <View style={{ gap: 6 }}>
       <Text style={st.label}>{label}</Text>
@@ -51,6 +53,7 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
  * tab's New alert and a row's Edit. Rendered once at the app's root; opened through actions.ts.
  */
 export function AlertSheet() {
+  useThemeVersion();
   const s = useSyncExternalStore(alertSheet.subscribe, alertSheet.get);
   const reducedMotion = useReducedMotion();
   const close = () => alertSheet.set({ open: false });
@@ -62,6 +65,7 @@ export function AlertSheet() {
 }
 
 function Body({ s, d, close }: { s: AlertSheetState; d: AlertRule; close: () => void }) {
+  useThemeVersion();
   const r = d.rule;
   const [symbol, setSymbol] = useState(d.symbol);
   const [tab, setTab] = useState<Tab>(r.kind === "price" ? "price" : r.kind === "move" ? "move" : r.kind === "drawing" ? "drawing" : "signal");
@@ -227,7 +231,7 @@ function Body({ s, d, close }: { s: AlertSheetState; d: AlertRule; close: () => 
   );
 }
 
-const st = StyleSheet.create({
+const st = themed(() => StyleSheet.create({
   label: { color: UI.textDim, fontSize: 12 },
   hint: { color: UI.textFaint, fontSize: 12, lineHeight: 17 },
   input: { height: 44, backgroundColor: UI.row, borderRadius: 10, paddingHorizontal: 12, color: UI.text, fontSize: 15, fontVariant: ["tabular-nums"] },
@@ -237,9 +241,10 @@ const st = StyleSheet.create({
   chipText: { color: UI.textDim, fontSize: 13, fontFamily: fonts.semibold },
   cta: { height: 48, borderRadius: 12, backgroundColor: UI.accent, alignItems: "center", justifyContent: "center", marginTop: 4 },
   ctaText: { color: UI.accentFg, fontSize: 15, fontFamily: fonts.semibold },
-});
+}));
 
 /** chart-native Segmented, filled, each option named by its label for screen readers. */
 function Seg<T extends string>({ value, onChange, options }: { value: T; onChange: (v: T) => void; options: readonly { value: T; label: string }[] }) {
+  useThemeVersion();
   return <Segmented fill value={value} onChange={onChange} options={options.map((o) => ({ ...o, a11y: o.label }))} />;
 }

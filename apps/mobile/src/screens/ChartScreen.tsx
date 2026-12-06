@@ -15,7 +15,7 @@ import {
   type SelectedChart,
 } from "@stockwatcher/chart-core";
 import { visibleSlots } from "@stockwatcher/app-state";
-import { Icon, ReplayBar, ReplayDaySheet, Sheet, TapeSheet } from "@stockwatcher/chart-native";
+import { Icon, ReplayBar, ReplayDaySheet, Sheet, TapeSheet, themed, useThemeVersion } from "@stockwatcher/chart-native";
 import { detectionFamilyLabel, detectionOverlays, detectionStateLabel, groupDetections, type ConnectionStatus } from "@stockwatcher/shared";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type ComponentProps } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
@@ -82,6 +82,7 @@ const COUNTS = [1, 2, 3, 4] as const;
  * chart while linked.
  */
 export function ChartScreen() {
+  useThemeVersion();
   const { ready, status, signIn } = useConnection("mobile", "replay");
   if (!ready) return <View style={styles.screen} />;
   // The server refused the hello: no token yet, or not this one (production requires one).
@@ -90,6 +91,7 @@ export function ChartScreen() {
 }
 
 function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | null; status: ConnectionStatus }) {
+  useThemeVersion();
   const insets = useSafeAreaInsets();
   // App state lives in the one store (src/state/store.ts, @stockwatcher/app-state): the practice
   // panel, bin, trade size, search recents, chart and drawing settings, indicators, levels and
@@ -468,7 +470,7 @@ function SelectedReplayBar({ store, feed, ...rest }: BarProps & { store: Selecte
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg, paddingHorizontal: SCREEN_PAD, gap: SCREEN_GAP },
   zone: { paddingHorizontal: 2 },
   header: { flexDirection: "row", alignItems: "center", gap: 8 },
@@ -501,4 +503,4 @@ const styles = StyleSheet.create({
   detectionMeta: { color: colors.textFaint, fontFamily: fonts.regular, fontSize: 10, lineHeight: 14 },
   detectionButton: { minHeight: 34, justifyContent: "center" },
   detectionState: { color: colors.accent, fontFamily: fonts.semibold, fontSize: 11 },
-});
+}));

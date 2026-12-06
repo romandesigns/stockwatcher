@@ -1,7 +1,9 @@
 import { chartSettingsSection, drawingSettingsSection, SettingsSheet } from "@stockwatcher/chart-native";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { useReducedMotion } from "../motion/useReducedMotion";
+import { useThemeStore } from "../themeStore";
+import { appearanceSection } from "./appearance";
 import { appActions, useApp } from "../state/store";
 import { rocketSection } from "./rocketWatch";
 import { tradingAccountSection } from "./tradingAccount";
@@ -22,11 +24,14 @@ export function SettingsHost() {
   const liveAccount = useApp((s) => s.tradingAccount.live);
   const brokerStatus = useApp((s) => s.brokerStatus);
   const reducedMotion = useReducedMotion();
+  // The synced theme setting into the theme store (cached on this phone for the next launch).
+  const themePref = useApp((s) => s.themePref);
+  useEffect(() => useThemeStore.getState().setPref(themePref), [themePref]);
   return (
     <SettingsSheet
       open={open}
       onClose={() => app.setSettingsOpen(false)}
-      sections={[tradingAccountSection(liveAccount, brokerStatus, app.setLiveAccount), chartSettingsSection(chartSettings, app.setChartSettings, indicators), drawingSettingsSection(drawingSettings, app.setDrawingSettings, reducedMotion), rocketSection()]}
+      sections={[tradingAccountSection(liveAccount, brokerStatus, app.setLiveAccount), chartSettingsSection(chartSettings, app.setChartSettings, indicators), drawingSettingsSection(drawingSettings, app.setDrawingSettings, reducedMotion), rocketSection(), appearanceSection()]}
       reducedMotion={reducedMotion}
     />
   );

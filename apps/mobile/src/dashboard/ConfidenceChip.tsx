@@ -1,4 +1,4 @@
-import { Icon, UI } from "@stockwatcher/chart-native";
+import { themed, Icon, UI, useThemeVersion } from "@stockwatcher/chart-native";
 import type { ConfidenceView } from "@stockwatcher/shared";
 import { useEffect, useState } from "react";
 import { StyleSheet, Text } from "react-native";
@@ -24,6 +24,7 @@ const MAX_W = 112;
  * keeps the whole sentence (packages/shared confidence.ts).
  */
 export function ConfidenceChip({ confidence, reducedMotion, compact = false }: { confidence: ConfidenceView | null; reducedMotion: boolean; compact?: boolean }) {
+  useThemeVersion();
   const open = confidence !== null;
   const progress = useSharedValue(open ? 1 : 0);
   useEffect(() => {
@@ -54,8 +55,8 @@ export function ConfidenceChip({ confidence, reducedMotion, compact = false }: {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   clip: { flexShrink: 0, overflow: "hidden" },
   chip: { flexDirection: "row", alignItems: "center", gap: 3, borderRadius: 4, paddingHorizontal: 5, paddingVertical: 1, backgroundColor: UI.raised },
   text: { fontSize: 10, color: UI.text, fontFamily: fonts.regular },
-});
+}));

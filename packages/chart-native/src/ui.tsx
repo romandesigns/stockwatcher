@@ -3,6 +3,7 @@ import * as Haptics from "expo-haptics";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
 import Svg, { Path } from "react-native-svg";
+import { themed, UI, useThemeVersion } from "./liveTheme.ts";
 
 // The chart's own native UI pieces (toolbar buttons, segmented controls,
 // icons) and its haptics. They live in the chart package so every screen
@@ -10,22 +11,8 @@ import Svg, { Path } from "react-native-svg";
 // (60/30/10; no borders, boundaries by surface contrast) and can be
 // overridden per chart.
 
-export const UI = {
-  bg: "#0f1216",
-  panel: "#151a20",
-  row: "#1c222a",
-  raised: "#272e38",
-  /** The web's --border: a muted line, used only where the owner approved one (the Drawing tab's toolbox preview). */
-  border: "#262d36",
-  text: "#e4e8ed",
-  textDim: "#98a2ae",
-  textFaint: "#66707c",
-  accent: "#8b9cff",
-  accentFg: "#0f1216",
-  good: "#3fb97a",
-  critical: "#f0645c",
-  warning: "#e0a63a",
-} as const;
+// The palette is live (light mode, 2026-12-06): liveTheme.ts.
+export { UI } from "./liveTheme.ts";
 
 /** Plays a chart haptic. Fire and forget: a device without a haptic engine just stays quiet. */
 export function playHaptic(style: HapticStyle | "success"): void {
@@ -38,7 +25,7 @@ export function playHaptic(style: HapticStyle | "success"): void {
   p.catch(() => {});
 }
 
-const HUES = { good: UI.good, critical: UI.critical, warning: UI.warning } as const;
+const HUES = themed(() => ({ good: UI.good, critical: UI.critical, warning: UI.warning } as const));
 
 export interface IconProps {
   /** A named icon, or any duotone definition (a layer swatch, an indicator glyph). */
@@ -58,6 +45,7 @@ export interface IconProps {
  * what the web's --icon-secondary color-mix spells.
  */
 export function Icon({ name, def, color, size }: IconProps) {
+  useThemeVersion();
   const d = def ?? (name ? ICONS[name] : undefined);
   if (!d) return null;
   const w = size ?? d.w;
@@ -77,6 +65,7 @@ export function Icon({ name, def, color, size }: IconProps) {
 
 /** The toolbar icons by name (kept for callers of the old per-kind switch); the same 16 px marks as chart-web's toolbar. */
 export function ToolIcon({ kind, color }: { kind: DrawingKind | "cursor" | "trash" | "indicators" | "levels" | "trades" | "undo" | "redo" | "pencil" | "trade" | "chart"; color: string }) {
+  useThemeVersion();
   return <Icon name={kind} color={color} />;
 }
 
@@ -100,6 +89,7 @@ export interface SegmentedProps<T extends string> {
 
 /** Segmented control: a panel track, the selected option raised one surface step. */
 export function Segmented<T extends string>({ options, value, onChange, style, fill }: SegmentedProps<T>) {
+  useThemeVersion();
   return (
     <View style={[styles.track, style]} accessibilityRole="radiogroup">
       {options.map((o) => {
@@ -130,6 +120,7 @@ export function Segmented<T extends string>({ options, value, onChange, style, f
  * same name as the accessible label.
  */
 export function ToolButton({ onPress, label, children, disabled, primary, style, hint = true }: { onPress: () => void; label: string; children: ReactNode; disabled?: boolean; primary?: boolean; style?: StyleProp<ViewStyle>; hint?: boolean }) {
+  useThemeVersion();
   const [showHint, setShowHint] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => {
@@ -177,7 +168,7 @@ export function ToolButton({ onPress, label, children, disabled, primary, style,
   );
 }
 
-export const styles = StyleSheet.create({
+export const styles = themed(() => StyleSheet.create({
   // Recessed: segmented controls sit in sheets (the panel colour), so the track is the darker base.
   track: { flexDirection: "row", backgroundColor: UI.bg, borderRadius: 10, padding: 3, gap: 2 },
   segment: { minWidth: 32, height: 32, paddingHorizontal: 10, borderRadius: 8, alignItems: "center", justifyContent: "center", flexDirection: "row", gap: 4 },
@@ -192,4 +183,4 @@ export const styles = StyleSheet.create({
   hintWrap: { position: "relative", zIndex: 1 },
   hint: { position: "absolute", top: 36, right: 0, zIndex: 20, elevation: 8, backgroundColor: UI.raised, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4, minWidth: 64 },
   hintText: { color: UI.text, fontSize: 11 },
-});
+}));

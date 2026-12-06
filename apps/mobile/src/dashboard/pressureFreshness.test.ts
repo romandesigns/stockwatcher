@@ -29,6 +29,9 @@ test("native stale gauges reuse grey and cancel sweeps without calling a stale c
   expect(src).toContain("const neutral = halted || stale;");
   expect(src).toContain("gaugeTone(side, neutral)");
   expect(src).toContain('stale ? "last known risk" : gaugeCaption(side, halted)');
-  expect(read("HaltWatcher.tsx")).toContain("stale ? UI.textFaint");
+  // Stale cells dim as a whole and their band glyph loses the countdown (an old pace's ETA).
+  expect(read("HaltWatcher.tsx")).toContain("stale && { opacity: 0.6 }");
+  expect(read("HaltWatcher.tsx")).toContain("stale ? { ...card, toBandSecs: undefined } : card");
+  expect(read("HaltWatcher.tsx")).toContain("haltRowGlyphs(band, stale ? null : nowMs");
   expect(read("HaltWatcher.tsx")).toContain('key={stale ? "stale" : "live"}');
 });

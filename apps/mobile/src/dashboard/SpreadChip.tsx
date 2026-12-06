@@ -1,4 +1,4 @@
-import { UI } from "@stockwatcher/chart-native";
+import { themed, UI, useThemeVersion } from "@stockwatcher/chart-native";
 import type { SpreadTone, SpreadView } from "@stockwatcher/shared";
 import { useEffect, useState } from "react";
 import { StyleSheet, Text } from "react-native";
@@ -12,11 +12,11 @@ import { colors, fonts } from "../theme";
  * normal spread is a quiet raised chip; a warning or danger one takes its status tint, so the
  * chip draws the eye only when the cost is the news. Fills, never a border.
  */
-const LOOK: Record<SpreadTone, { bg: string; fg: string }> = {
+const LOOK: Record<SpreadTone, { bg: string; fg: string }> = themed(() => ({
   muted: { bg: UI.raised, fg: UI.textDim },
   warning: { bg: colors.warningBg, fg: UI.warning },
   critical: { bg: colors.criticalBg, fg: UI.critical },
-};
+}));
 
 /** The widest the chip gets ("Spread 12.3%" at 10 dp): the open width's animation target. */
 const MAX_W = 96;
@@ -31,6 +31,7 @@ const MAX_W = 96;
  * also in the accessible name ("costly to trade"), so colour is never the only signal.
  */
 export function SpreadChip({ spread, reducedMotion }: { spread: SpreadView | null; reducedMotion: boolean }) {
+  useThemeVersion();
   const open = spread !== null;
   const progress = useSharedValue(open ? 1 : 0);
   useEffect(() => {
@@ -52,7 +53,7 @@ export function SpreadChip({ spread, reducedMotion }: { spread: SpreadView | nul
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   clip: { flexShrink: 0, overflow: "hidden" },
   chip: { borderRadius: 4, paddingHorizontal: 5, paddingVertical: 1, fontSize: 10, fontVariant: ["tabular-nums"], overflow: "hidden" },
-});
+}));

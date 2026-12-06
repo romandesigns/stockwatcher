@@ -1,17 +1,19 @@
-import { formatEtTime } from "@stockwatcher/chart-core";
-import { UI } from "@stockwatcher/chart-native";
-import { detectionFamilyLabel, detectionStateLabel, groupDetections, rocketNow, ROSS_NEAR_PREVIEW, rossAttention, rossFreshness, rossItemCount, rossNearView, rossPanelMode, rossRowMarks, rossRowView, runnersBySymbol, type DetectionChannel, type DetectionEpisode, type RocketChannel, type RossChannel, type RossNearRowView, type RossRowView, type RossTone, type RowMarks, type TailMark } from "@stockwatcher/shared";
+import { formatEtTime, withAlpha } from "@stockwatcher/chart-core";
+import { themed, UI, useThemeVersion } from "@stockwatcher/chart-native";
+import { detectionFamilyLabel, detectionLinkGlyphs, detectionStage, detectionStageGlyphKind, detectionStateLabel, groupDetections, rossRowGlyphs, type RossGlyphs, rocketNow, ROSS_NEAR_PREVIEW, rossAttention, rossFreshness, rossItemCount, rossNearView, rossPanelMode, rossRowMarks, rossRowView, runnersBySymbol, type DetectionChannel, type DetectionEpisode, type RocketChannel, type RossChannel, type RossNearRowView, type RossRowView, type RossTone, type RowMarks, type TailMark } from "@stockwatcher/shared";
 import { memo, useEffect, useState } from "react";
 import { Animated, Linking, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { useDetection, useRocket, useRoss } from "../feed/hooks";
-import { Flame, MarksLine, RowLine, useReadoutPress, useWall } from "./RowMarks";
+import { Flame, MarksLine, RowLine, useWall } from "./RowMarks";
+import { Glyph } from "../glyphs/Glyph";
+import { useRowPress } from "../glyphs/ValuesSheet";
 import { Collapse } from "../motion/Collapse";
 import { fonts } from "../theme";
 import { useTickerPress } from "../ui/useTickerPress";
 import { StarToggle } from "../ui/StarToggle";
 
-const TONE: Record<RossTone, string> = {
+const TONE: Record<RossTone, string> = themed(() => ({
   good: UI.good,
   critical: UI.critical,
   warning: UI.warning,
@@ -19,7 +21,7 @@ const TONE: Record<RossTone, string> = {
   text: UI.text,
   muted: UI.textDim,
   dim: UI.textFaint,
-};
+}));
 
 const hhmm = (ns: number) => formatEtTime(Math.round(ns / 1_000_000));
 
@@ -28,11 +30,15 @@ const hhmm = (ns: number) => formatEtTime(Math.round(ns / 1_000_000));
  * card under the Halt watcher row, the web side panel's rows stacked for the narrow screen. A
  * row earns a coloured edge only at the trigger or crossing it. The cues are the micro-pullback
  * stages the Detection Panel shows (one detector, 2026-10-21): stages, not entry signals.
- * Tapping a row opens its chart (the chart modal); tap, then hold copies the ticker. No rows, no
+ * Tapping a row opens its chart (the chart modal); press and hold opens its values sheet. Since
+ * 2026-12-06 ("visual, not numeric"; shared rowGlyphs.ts rossRowGlyphs, the web's twin) the day
+ * gain is the Δ bar, NEW a ring draining over its 5 minutes (so the accent stays for the crossing
+ * edge), HALTED the pause glyph, the detection line a family + stage glyph. No rows, no
  * card (owner, 2026-10-22): it opens and closes by its real height (Collapse), `gap` being the
  * list's gap it sits in.
  */
 export function RossPanel({ channel, detection, runners, onPick, reducedMotion, gap = 0 }: { channel: RossChannel; detection: DetectionChannel; runners: RocketChannel; onPick: (symbol: string, episodeId?: string, runEpoch?: string) => void; reducedMotion: boolean; gap?: number }) {
+  useThemeVersion();
   const state = useRoss(channel);
   const detections = useDetection(detection);
   const detectionEpoch = detections.frame?.runEpoch;
@@ -43,7 +49,12 @@ export function RossPanel({ channel, detection, runners, onPick, reducedMotion, 
   const wall = useWall(15_000, rocket.serverEvents === true);
   const byRunner = runnersBySymbol(rocket);
   const nowMs = rocketNow(rocket, wall);
-  const rows = panel?.rows.map((w) => ({ ...rossRowView(w, panel.cutoff, hhmm), marks: rossRowMarks(w, byRunner.get(w.symbol), nowMs, formatEtTime), trigger: w.setup?.trigger?.price ?? null })) ?? [];
+  const rows =
+    panel?.rows.map((w) => {
+      const view = rossRowView(w, panel.cutoff, hhmm);
+      const marks = rossRowMarks(w, byRunner.get(w.symbol), nowMs, formatEtTime);
+      return { ...view, marks, trigger: w.setup?.trigger?.price ?? null, glyphs: rossRowGlyphs(w, view, marks, panel.cutoff) };
+    }) ?? [];
   const attention = panel ? rossAttention(panel) : 0;
   // A dropped socket keeps the last rows and says so: they are the last known state, not now.
   const fresh = rossFreshness(state, hhmm);
@@ -95,6 +106,7 @@ export function RossPanel({ channel, detection, runners, onPick, reducedMotion, 
  * rest open from a "more" row, closed by default, by their real height (Collapse).
  */
 function NearSection({ rows, total, onPick, reducedMotion, dimmed }: { rows: RossNearRowView[]; total: number; onPick: (symbol: string) => void; reducedMotion: boolean; dimmed: boolean }) {
+  useThemeVersion();
   const [open, setOpen] = useState(false);
   const head = rows.slice(0, ROSS_NEAR_PREVIEW);
   const rest = rows.slice(ROSS_NEAR_PREVIEW);
@@ -123,6 +135,7 @@ function NearSection({ rows, total, onPick, reducedMotion, dimmed }: { rows: Ros
 }
 
 const NearRow = memo(function NearRow({ row: r, onPick }: { row: RossNearRowView; onPick: (symbol: string) => void }) {
+  useThemeVersion();
   const press = useTickerPress(r.symbol, () => onPick(r.symbol));
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={r.aria} accessibilityHint="Opens its chart" {...press} style={({ pressed }) => [styles.nearRow, pressed && { backgroundColor: UI.raised }]}>
@@ -142,7 +155,7 @@ const NearRow = memo(function NearRow({ row: r, onPick }: { row: RossNearRowView
 });
 
 /** Only a crossing in progress (accent) and a price at the trigger (amber) earn an edge: a broke-trigger is a past stage, never a green "go". */
-const EDGE: Partial<Record<RossRowView["setup"]["state"], string>> = { crossing: UI.accent, near: UI.warning };
+const EDGE: Partial<Record<RossRowView["setup"]["state"], string>> = themed(() => ({ crossing: UI.accent, near: UI.warning }));
 
 /**
  * One member as a lighter row (owner, 2026-10-26, design canvas "StockWatcher lighter rows";
@@ -150,8 +163,13 @@ const EDGE: Partial<Record<RossRowView["setup"]["state"], string>> = { crossing:
  * thick tail, the trigger a dotted level), then the marks line. Press and hold reads every mark
  * out; the flame lights on a fresh Buying burst that holds its alert price. The cue edges stay.
  */
-const Row = memo(function Row({ row: r, episode, detectionCurrent, onPick, reducedMotion }: { row: RossRowView & { marks: RowMarks; trigger: number | null }; episode?: DetectionEpisode; detectionCurrent: boolean; onPick: (symbol: string) => void; reducedMotion: boolean }) {
-  const press = useReadoutPress(useTickerPress(r.symbol, () => onPick(r.symbol)), r.marks);
+const Row = memo(function Row({ row: r, episode, detectionCurrent, onPick, reducedMotion }: { row: RossRowView & { marks: RowMarks; trigger: number | null; glyphs: RossGlyphs }; episode?: DetectionEpisode; detectionCurrent: boolean; onPick: (symbol: string) => void; reducedMotion: boolean }) {
+  useThemeVersion();
+  const [width, setWidth] = useState(0);
+  const g = r.glyphs;
+  const press = useRowPress(r.symbol, () => onPick(r.symbol), g.values);
+  const detState = episode ? detectionStateLabel(episode.state) : "";
+  const det = episode ? detectionLinkGlyphs(episode.family, detState, detectionStageGlyphKind(detectionStage(episode, detectionCurrent))) : null;
   const edge = EDGE[r.setup.state];
   const m = r.marks;
   // The filing or story behind the news pillar, and an offering's filing: links BESIDE the row
@@ -165,12 +183,13 @@ const Row = memo(function Row({ row: r, episode, detectionCurrent, onPick, reduc
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={r.aria}
-      accessibilityHint="Opens its chart. Press and hold to read its marks; tap, then press and hold to copy"
+      accessibilityHint="Opens its chart. Press and hold for its values"
       {...press}
+      onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
       style={({ pressed }) => [
         styles.row,
         m.flame?.lit && { backgroundColor: UI.raised },
-        r.setup.state === "crossing" && { backgroundColor: "rgba(139,156,255,0.10)" },
+        r.setup.state === "crossing" && { backgroundColor: withAlpha(UI.accent, 0.1) },
         r.dimmed && { opacity: 0.6 },
         pressed && { backgroundColor: UI.raised },
       ]}
@@ -180,13 +199,10 @@ const Row = memo(function Row({ row: r, episode, detectionCurrent, onPick, reduc
       <View style={styles.line}>
         <Flame flame={m.flame} />
         <Text style={styles.symbol}>{r.symbol}</Text>
-        <Text style={styles.price}>{r.price}</Text>
-        <Text style={[styles.small, { color: UI.good }]}>{r.gain}</Text>
-        {r.badge && (
-          <View style={[styles.badge, { backgroundColor: r.badge.label === "NEW" ? UI.accent : UI.warning }]}>
-            <Text style={styles.badgeText}>{r.badge.label}</Text>
-          </View>
-        )}
+        {(width === 0 || width >= PRICE_MIN_ROW) && <Text style={styles.price}>{r.price}</Text>}
+        <Glyph g={g.change} />
+        <Glyph g={g.isNew} testID="ross-new" />
+        <Glyph g={g.halted} />
         <View style={styles.chartSlot}>
           <DayLine line={r.line} tail={m.tail} trigger={m.stage ? r.trigger : null} reducedMotion={reducedMotion} />
         </View>
@@ -204,7 +220,14 @@ const Row = memo(function Row({ row: r, episode, detectionCurrent, onPick, reduc
           ))}
         </View>
       )}
-      {episode && <Text style={styles.note}>Detection: {detectionFamilyLabel(episode.family)} · {detectionStateLabel(episode.state)} · experimental{detectionCurrent ? "" : " · last received"}</Text>}
+      {episode && det && (
+        // The detection as family + stage glyphs (its words are the line's accessible name).
+        <View style={styles.detLine} accessible accessibilityLabel={`Detection: ${detectionFamilyLabel(episode.family)} · ${detState} · experimental${detectionCurrent ? "" : " · last received"}`}>
+          <Glyph g={det.family} />
+          <Glyph g={det.stage} />
+          {!detectionCurrent && <Text style={styles.note}>last received</Text>}
+        </View>
+      )}
     </Pressable>
       {links.map((l) => (
         <Pressable key={l.key} accessibilityRole="link" accessibilityLabel={l.label} accessibilityHint="Opens in the browser" onPress={() => void Linking.openURL(l.href).catch(() => {})} style={({ pressed }) => [styles.link, pressed && { backgroundColor: UI.raised }]}>
@@ -216,6 +239,9 @@ const Row = memo(function Row({ row: r, episode, detectionCurrent, onPick, reduc
     </View>
   );
 });
+
+/** Below this row width the price is dropped first (it stays in the values sheet). */
+const PRICE_MIN_ROW = 280;
 
 /** The row chart's box (dp): fits the Fold's ~360 dp cover screen beside the row's text. */
 export const DAY_LINE_W = 72;
@@ -231,6 +257,7 @@ export const DAY_LINE_H = 28;
  * line first arrives; with reduced motion it simply appears. The box is reserved either way.
  */
 export function DayLine({ line, tail = null, trigger = null, reducedMotion }: { line: RossRowView["line"]; tail?: TailMark | null; trigger?: number | null; reducedMotion: boolean }) {
+  useThemeVersion();
   const has = line !== null;
   const [o] = useState(() => new Animated.Value(has ? (reducedMotion ? 1 : 0) : 0));
   useEffect(() => {
@@ -256,6 +283,7 @@ export function DayLine({ line, tail = null, trigger = null, reducedMotion }: { 
 
 /** A dot that breathes while something needs attention; still with reduced motion. */
 function Pulse({ color, size, reducedMotion }: { color: string; size: number; reducedMotion: boolean }) {
+  useThemeVersion();
   const [o] = useState(() => new Animated.Value(1));
   useEffect(() => {
     if (reducedMotion) {
@@ -269,13 +297,13 @@ function Pulse({ color, size, reducedMotion }: { color: string; size: number; re
   return <Animated.View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: color, opacity: o }} />;
 }
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   card: { borderRadius: 14, backgroundColor: UI.panel, paddingVertical: 10, paddingHorizontal: 8, gap: 6 },
   head: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 4 },
   title: { color: UI.text, fontSize: 14, fontFamily: fonts.semibold },
   band: { color: UI.textFaint, fontSize: 11, fontVariant: ["tabular-nums"] },
-  count: { marginLeft: "auto", flexDirection: "row", alignItems: "center", gap: 5, height: 22, paddingHorizontal: 8, borderRadius: 11, backgroundColor: "rgba(139,156,255,0.16)" },
-  countText: { color: "#c3cbff", fontSize: 11 },
+  count: { marginLeft: "auto", flexDirection: "row", alignItems: "center", gap: 5, height: 22, paddingHorizontal: 8, borderRadius: 11, backgroundColor: withAlpha(UI.accent, 0.16) },
+  countText: { color: UI.accentText, fontSize: 11 },
   stale: { fontSize: 11, paddingHorizontal: 4, paddingBottom: 2 },
   // The card's own row gap: the rows are separated by space, never borders.
   rows: { gap: 6 },
@@ -289,13 +317,14 @@ const styles = StyleSheet.create({
   chartSlot: { marginLeft: "auto" },
   line: { flexDirection: "row", alignItems: "center", gap: 7 },
   symbol: { color: UI.text, fontSize: 14, fontFamily: fonts.semibold },
-  price: { color: UI.text, fontSize: 13, fontVariant: ["tabular-nums"] },
+  price: { color: UI.textDim, fontSize: 12.5, fontVariant: ["tabular-nums"] },
   small: { fontSize: 12, fontVariant: ["tabular-nums"] },
   m1: { marginLeft: "auto", fontSize: 12, fontFamily: fonts.semibold, fontVariant: ["tabular-nums"] },
   badge: { borderRadius: 4, paddingHorizontal: 5, paddingVertical: 1 },
   badgeText: { color: UI.accentFg, fontSize: 9, fontFamily: fonts.semibold },
   setup: { flexShrink: 1, fontSize: 11 },
   note: { color: UI.textDim, fontFamily: fonts.regular, fontVariant: ["tabular-nums"] },
+  detLine: { flexDirection: "row", alignItems: "center", gap: 6 },
   tag: { marginLeft: "auto", fontSize: 11 },
   near: { gap: 6, paddingTop: 8 },
   nearHead: { flexDirection: "row", alignItems: "baseline", gap: 6, paddingHorizontal: 4 },
@@ -317,4 +346,4 @@ const styles = StyleSheet.create({
   linkText: { fontSize: 11, fontFamily: fonts.regular },
   more: { minHeight: 44, justifyContent: "center", paddingHorizontal: 10, borderRadius: 10 },
   moreText: { color: UI.textDim, fontSize: 12 },
-});
+}));

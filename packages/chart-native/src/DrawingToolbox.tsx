@@ -1,4 +1,5 @@
-import { DEFAULT_DRAWING_SETTINGS, DRAWING_COLORS, DRAWING_LABELS, toolboxLayout, toolboxPlacement, toolboxPosition, type DrawingKind, type DrawingSettings, type Size, type ToolboxPlacement } from "@stockwatcher/chart-core";
+import { themed, useThemeVersion } from "./liveTheme.ts";
+import { DEFAULT_DRAWING_SETTINGS, DRAWING_COLORS, DRAWING_LABELS, type DrawingKind, type DrawingSettings, type Size, toolboxLayout, toolboxPlacement, type ToolboxPlacement, toolboxPosition, withAlpha } from "@stockwatcher/chart-core";
 import { useRef, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, View, type LayoutChangeEvent } from "react-native";
 import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
@@ -72,6 +73,7 @@ const lineLength = (n: number, grip: boolean, separator: boolean) => PAD * 2 + (
  * motion notes).
  */
 export function DrawingToolbox({ placement, onPlacementChange, container, tool, onToolChange, color, canColor, onColorChange, canDelete, onDelete, canAlert = false, onAlert, alerted = false, canUndo, canRedo, onUndo, onRedo, haptics = true, settings = DEFAULT_DRAWING_SETTINGS, preview = false }: DrawingToolboxProps) {
+  useThemeVersion();
   const [box, setBox] = useState<Size>({ width: 300, height: 40 });
   const [colorsOpen, setColorsOpen] = useState(false);
   const start = useRef<{ left: number; top: number } | null>(null);
@@ -228,15 +230,15 @@ export function DrawingToolbox({ placement, onPlacementChange, container, tool, 
   );
 }
 
-const s = StyleSheet.create({
+const s = themed(() => StyleSheet.create({
   // The preview sits in the flow (the Drawing tab), centred, with a muted 1 px border (owner-approved) because
   // it sits on the sheet's own colour; the floating palette is absolute.
   previewBox: { position: "relative", alignSelf: "center", borderWidth: 1, borderColor: UI.border },
-  box: { position: "absolute", alignItems: "center", gap: GAP, padding: PAD, borderRadius: 12, backgroundColor: "rgba(21,26,32,0.95)", shadowColor: "#000", shadowOpacity: 0.35, shadowRadius: 8, shadowOffset: { width: 0, height: 2 }, elevation: 6 },
+  box: { position: "absolute", alignItems: "center", gap: GAP, padding: PAD, borderRadius: 12, backgroundColor: withAlpha(UI.panel, 0.95), shadowColor: "#000", shadowOpacity: 0.35, shadowRadius: 8, shadowOffset: { width: 0, height: 2 }, elevation: 6 },
   grip: { alignItems: "center", justifyContent: "center" },
   btn: { width: BTN, height: BTN, borderRadius: 7, alignItems: "center", justifyContent: "center" },
   sepV: { width: 18, height: 1, backgroundColor: UI.row, marginVertical: 2 },
   sepH: { width: 1, height: 18, backgroundColor: UI.row, marginHorizontal: 2 },
-  group: { alignItems: "center", gap: 0, borderRadius: 9, backgroundColor: "rgba(228,232,237,0.07)" },
+  group: { alignItems: "center", gap: 0, borderRadius: 9, backgroundColor: withAlpha(UI.text, 0.07) },
   colors: { gap: 2, padding: 2, borderRadius: 9, backgroundColor: UI.row },
-});
+}));

@@ -1,4 +1,6 @@
 import { ICON_SECONDARY_OPACITY } from "@stockwatcher/chart-core";
+import { liveTheme, themed } from "@stockwatcher/chart-native";
+import { paletteFor, type Palette } from "@stockwatcher/shared";
 import { Platform } from "react-native";
 
 // Design tokens, mirroring apps/web/src/index.css `:root`. Change both
@@ -10,32 +12,13 @@ import { Platform } from "react-native";
 //   10  accent                       primary action, active state, focus.
 //       Never a background or body text, so it keeps meaning "look here".
 // good/warning/critical are status colours, always paired with a word.
-// Dark-first; a light theme is not built yet.
+// Dark and light (owner, 2026-12-06): the values are @stockwatcher/shared palette.ts's
+// DARK_PALETTE / LIGHT_PALETTE; `colors` is LIVE, always the current theme's (chart-native
+// liveTheme.ts `themed`). Read it during render, in a component that calls useThemeVersion()
+// (or usePalette()), and wrap module-level style sheets and tone maps in `themed(() => ...)`, so
+// a theme change reaches every screen without a reload.
 
-export const colors = {
-  bg: "#0f1216",
-  bgPanel: "#151a20",
-  bgRow: "#1c222a",
-
-  border: "#262d36",
-  text: "#e4e8ed",
-  textDim: "#98a2ae",
-  textFaint: "#66707c",
-
-  accent: "#8b9cff",
-  accentFg: "#0f1216",
-  /** Panel titles (owner, 2026-10-26): the web's --heading, the accent mixed 62% toward the text. */
-  heading: "#adb9f8",
-
-  good: "#3fb97a",
-  goodBg: "rgba(63, 185, 122, 0.14)",
-  warning: "#e0a63a",
-  warningBg: "rgba(224, 166, 58, 0.14)",
-  /** "Look now" (owner, 2026-10-26): a row's flame; the web's --flame. */
-  flame: "#ff8a3d",
-  critical: "#f0645c",
-  criticalBg: "rgba(240, 100, 92, 0.14)",
-} as const;
+export const colors: Palette = themed(() => paletteFor(liveTheme().dark ? "dark" : "light"));
 
 // Duotone icons (web: --icon-primary / --icon-secondary). Every icon is
 // chart-native's <Icon>, drawn from chart-core's shared definitions: primary

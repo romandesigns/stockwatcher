@@ -1,5 +1,5 @@
 import { dayChartContext, DEFAULT_CHART_SETTINGS, DEFAULT_LAYERS, formatEtTime12, INDICATOR_PLACEMENT, indicatorDemand, tickerIndicatorValues, type ChartLayers, type ChartSettings, type EventMarker, type IndicatorSpec } from "@stockwatcher/chart-core";
-import { CandleChart, Icon, UI } from "@stockwatcher/chart-native";
+import { CandleChart, themed, Icon, UI, useThemeVersion } from "@stockwatcher/chart-native";
 import { NO_TICKER, tickerPageView, type TickerAlertView, type TickerChannel, type TickerMissedView, type TickerPackageWire, type TickerPageView, type TickerState, type Tone } from "@stockwatcher/shared";
 import { useNavigation, type RouteProp } from "@react-navigation/native";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
@@ -24,7 +24,7 @@ type Props = { route: RouteProp<RootStackParamList, "InsightsTicker"> };
 
 const NOOP = () => () => {};
 const time = (ms: number, seconds?: boolean) => formatEtTime12(ms, seconds);
-const TONE: Record<Tone, string> = { neutral: colors.text, up: colors.good, down: colors.critical, dim: colors.textDim };
+const TONE: Record<Tone, string> = themed(() => ({ neutral: colors.text, up: colors.good, down: colors.critical, dim: colors.textDim }));
 /** The chart's metrics: the ticker modal's legible set. */
 const OPTIONS = { priceAxisWidth: 52, volumeHeight: 32, timeAxisHeight: 18, paneGap: 4, fontSize: 10, timeLabelSpacing: 64 } as const;
 /** The chart's tool row above the plot, and each oscillator pane (RSI, MACD) under it: the chart grows by them rather than squeezing the candles. */
@@ -47,6 +47,7 @@ interface ChartIndicators {
  * (crates/server/src/insights) on the dashboard's socket; nothing is computed here.
  */
 export function InsightsTickerScreen({ route }: Props) {
+  useThemeVersion();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const reducedMotion = useReducedMotion();
@@ -114,6 +115,7 @@ export function InsightsTickerScreen({ route }: Props) {
 }
 
 function DayStep({ dir, day, onDay }: { dir: "prev" | "next"; day: string | null; onDay: (d: string | null) => void }) {
+  useThemeVersion();
   const label = dir === "prev" ? "Previous trading day" : "Next trading day";
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={day ? `${label}, ${day}` : `${label} (none)`} accessibilityState={{ disabled: !day }} disabled={!day} onPress={() => onDay(day)} style={({ pressed }) => [styles.square, !day && { opacity: 0.4 }, pressed && { backgroundColor: UI.raised }]}>
@@ -123,6 +125,7 @@ function DayStep({ dir, day, onDay }: { dir: "prev" | "next"; day: string | null
 }
 
 function Body({ pkg, view, wide, reducedMotion, chart }: { pkg: TickerPackageWire; view: TickerPageView; wide: boolean; reducedMotion: boolean; chart: ChartIndicators }) {
+  useThemeVersion();
   const [settings, setSettings] = useState<ChartSettings>(() => ({ ...DEFAULT_CHART_SETTINGS, highLow: true }));
   const [layers, setLayers] = useState<ChartLayers>(TICKER_LAYERS);
   // Indicators are computed on the server over this package's bars (`insights.ticker.indicators.v1`),
@@ -268,6 +271,7 @@ function Body({ pkg, view, wide, reducedMotion, chart }: { pkg: TickerPackageWir
 }
 
 function Section({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
+  useThemeVersion();
   return (
     <View style={{ gap: 8 }}>
       <View style={styles.sectionHead}>
@@ -282,6 +286,7 @@ function Section({ title, note, children }: { title: string; note?: string; chil
 }
 
 function AlertCard({ a, selected, onSelect }: { a: TickerAlertView; selected: boolean; onSelect: (n: number) => void }) {
+  useThemeVersion();
   // A held alert has no marker on the chart, so tapping it picks nothing out.
   const marker = a.marker || null;
   return (
@@ -324,6 +329,7 @@ function AlertCard({ a, selected, onSelect }: { a: TickerAlertView; selected: bo
 }
 
 function MissedCard({ m }: { m: TickerMissedView }) {
+  useThemeVersion();
   return (
     <View style={[styles.card, { gap: 4 }]} accessible accessibilityLabel={`Missed ${m.kind} at ${m.time}. ${m.levels}. ${m.outcome}. ${m.why}`}>
       <View style={styles.rowTop}>
@@ -341,7 +347,7 @@ function MissedCard({ m }: { m: TickerMissedView }) {
 }
 
 const mono = { fontVariant: ["tabular-nums" as const] };
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg, paddingHorizontal: 12 },
   top: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 48 },
   square: { width: 44, height: 44, borderRadius: 12, backgroundColor: colors.bgPanel, alignItems: "center", justifyContent: "center" },
@@ -380,4 +386,4 @@ const styles = StyleSheet.create({
   outcomes: { flexDirection: "row", flexWrap: "wrap", columnGap: 12, rowGap: 2 },
   kindRow: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: 36, paddingHorizontal: 12, borderRadius: 8, backgroundColor: colors.bgRow },
   more: { alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 6, minHeight: 44, paddingHorizontal: 8, borderRadius: 10 },
-});
+}));

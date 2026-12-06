@@ -1,4 +1,5 @@
-import { formatSymbolCount, type ReplayDayOption } from "@stockwatcher/chart-core";
+import { themed, useThemeVersion } from "./liveTheme.ts";
+import { formatSymbolCount, type ReplayDayOption, withAlpha } from "@stockwatcher/chart-core";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Sheet } from "./sheets.tsx";
 import { Icon, UI } from "./ui.tsx";
@@ -28,6 +29,7 @@ export function ReplayDaySheet({
   onSelect: (day: string) => void;
   reducedMotion?: boolean;
 }) {
+  useThemeVersion();
   return (
     <Sheet open={open} onClose={onClose} title="Replay day" reducedMotion={reducedMotion}>
       <Text style={s.caption}>Switching days restarts the replay and resets the simulated account.</Text>
@@ -67,13 +69,13 @@ export function ReplayDaySheet({
   );
 }
 
-const s = StyleSheet.create({
+const s = themed(() => StyleSheet.create({
   caption: { color: UI.textFaint, fontSize: 11, marginTop: -4, marginBottom: 10 },
   row: { minHeight: 48, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 10, borderRadius: 10 },
   label: { color: UI.text, fontSize: 14, fontVariant: ["tabular-nums"] },
-  fixture: { color: UI.warning, fontSize: 9, fontWeight: "600", letterSpacing: 0.6, backgroundColor: "rgba(224,166,58,0.14)", borderRadius: 4, paddingHorizontal: 6, paddingVertical: 2, overflow: "hidden" },
+  fixture: { color: UI.warning, fontSize: 9, fontWeight: "600", letterSpacing: 0.6, backgroundColor: withAlpha(UI.warning, 0.14), borderRadius: 4, paddingHorizontal: 6, paddingVertical: 2, overflow: "hidden" },
   right: { marginLeft: "auto", flexDirection: "row", alignItems: "center", gap: 6 },
   count: { color: UI.textFaint, fontSize: 11, fontVariant: ["tabular-nums"] },
   check: { width: 16, alignItems: "flex-end" },
   empty: { color: UI.textFaint, fontSize: 12, paddingVertical: 8 },
-});
+}));

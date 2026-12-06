@@ -1,3 +1,4 @@
+import { themed, useThemeVersion } from "@stockwatcher/chart-native";
 import { authenticatedFetch, parseScorecard, pct, scorecardRows, type ScorecardDay, type ScorecardRow } from "@stockwatcher/shared";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from "react-native";
@@ -39,6 +40,7 @@ function useScorecard(days: number, token: string | null | undefined): { load: L
 const dayLabel = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
 
 export function ScorecardView({ days = 30, token }: { days?: number; token?: string | null }) {
+  useThemeVersion();
   const { load, retry } = useScorecard(days, token);
   if (load.state === "loading") return <Text style={styles.faint} accessibilityRole="text">Loading the scorecard…</Text>;
   if (load.state === "error") {
@@ -55,6 +57,7 @@ export function ScorecardView({ days = 30, token }: { days?: number; token?: str
 }
 
 function ScorecardBody({ days }: { days: readonly ScorecardDay[] }) {
+  useThemeVersion();
   const rows = useMemo(() => scorecardRows(days), [days]);
   const latest = days[0];
   if (!latest || rows.length === 0) {
@@ -79,6 +82,7 @@ function ScorecardBody({ days }: { days: readonly ScorecardDay[] }) {
 }
 
 function KindCard({ row }: { row: ScorecardRow }) {
+  useThemeVersion();
   const [open, setOpen] = useState(false);
   const [width, setWidth] = useState(0);
   const k = row.latest;
@@ -118,6 +122,7 @@ function KindCard({ row }: { row: ScorecardRow }) {
 }
 
 function Trend({ values, w, h }: { values: readonly (number | null)[]; w: number; h: number }) {
+  useThemeVersion();
   const runs = trendRuns(values, w, h);
   const n = values.length;
   const last = n ? values[n - 1] : null;
@@ -135,7 +140,7 @@ function Trend({ values, w, h }: { values: readonly (number | null)[]; w: number
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   stack: { gap: space.sm },
   card: { backgroundColor: colors.bgPanel, borderRadius: radius.lg + 4, padding: space.md, gap: 6, minHeight: 44 },
   pressed: { backgroundColor: colors.bgRow },
@@ -152,4 +157,4 @@ const styles = StyleSheet.create({
   warning: { color: colors.warning, fontFamily: fonts.regular, fontSize: 12 },
   button: { alignSelf: "flex-start", minHeight: 44, justifyContent: "center", paddingHorizontal: space.lg, borderRadius: radius.lg, backgroundColor: colors.bgRow },
   buttonText: { color: colors.text, fontFamily: fonts.semibold, fontSize: 14 },
-});
+}));

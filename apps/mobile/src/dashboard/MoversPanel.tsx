@@ -1,8 +1,7 @@
 import { formatEtTime, formatPrice } from "@stockwatcher/chart-core";
-import { Icon, Segmented, UI } from "@stockwatcher/chart-native";
+import { themed, Icon, Segmented, UI, useThemeVersion } from "@stockwatcher/chart-native";
 import {
   DEFAULT_MOVER_SORT,
-  formatChangePct,
   GAINERS_PICK_LABEL,
   GAINERS_PICK_SHORT,
   GAINERS_PICKS,
@@ -13,12 +12,13 @@ import {
   pickSession,
   type GainersPick,
   type MoversState,
-  formatDollarVolume,
   MOVER_SORT_KEYS,
   MOVER_SORT_ICON,
   MOVER_SORT_LABEL,
   moverLine,
+  moverRowGlyphs,
   moverRowMarks,
+  sideTriangleGlyph,
   moversCount,
   moversRows,
   nextMoverSort,
@@ -42,8 +42,9 @@ import { Collapse } from "../motion/Collapse";
 import { getPreference, setPreference } from "../storage/preferences";
 import { fonts } from "../theme";
 import { StarToggle } from "../ui/StarToggle";
-import { useTickerPress } from "../ui/useTickerPress";
-import { Flame, MarksLine, RowLine, useReadoutPress, useWall } from "./RowMarks";
+import { Glyph } from "../glyphs/Glyph";
+import { useRowPress } from "../glyphs/ValuesSheet";
+import { Flame, MarksLine, RowLine, useWall } from "./RowMarks";
 
 const hhmm = (ms: number) => formatEtTime(ms);
 
@@ -131,6 +132,7 @@ function useGainersPick(channel: MoversChannel, on: boolean): [GainersPick, (p: 
  * good-green dot on the session open now; 44 dp tall. The range goes on the caption line under it.
  */
 function SessionSwitch({ pick, state, onPick }: { pick: GainersPick; state: MoversState; onPick: (p: GainersPick) => void }) {
+  useThemeVersion();
   const live = liveSession(state);
   return (
     <View style={styles.switchTrack} accessibilityRole="radiogroup" accessibilityLabel="Trading session">
@@ -170,6 +172,7 @@ const DIR_WORDS: Record<MoverSortKey, [string, string]> = {
  * again flips it (shared nextMoverSort).
  */
 function SortControl({ kind, sort, onPress, fill }: { kind: MoversKind; sort: MoverSort; onPress: (key: MoverSortKey) => void; fill: boolean }) {
+  useThemeVersion();
   return (
     <Segmented
       fill={fill}
@@ -210,8 +213,11 @@ function SortControl({ kind, sort, onPress, fill }: { kind: MoversKind; sort: Mo
  * One row per name in the lighter-row language (Favorites): flame, ticker, price, day change, the
  * live day line (the same RowLine: 30 s closes from 04:00 ET with the live price as its end, the
  * previous close dotted, the last minute as a tail), dollar volume, the star; the Runners path on
- * the marks line. Tapping a row opens its chart; tap, then hold copies; press and hold reads the
- * marks. Rows are memoized on their wire object, which the channel keeps for a row an update did
+ * the marks line. Since 2026-12-06 ("visual, not numeric") the day change is the Δ bar (log scale,
+ * right = up), the dollar volume four pills ($250K / $1M / $10M / $50M+), HALTED a pause glyph, the
+ * Bull / Bear heads up / down triangles; the price stays as the one number, dimmed, and is the
+ * first thing a narrow row drops (shared rowGlyphs.ts moverRowGlyphs, the web's same glyphs).
+ * Tapping a row opens its chart; press and hold opens its values sheet (Copy ticker inside). Rows are memoized on their wire object, which the channel keeps for a row an update did
  * not touch, so a frame re-renders only the rows it changed.
  *
  * Top Gainers by trading session (owner, 2026-12-02; the web panel's twin): a switch under the
@@ -221,6 +227,7 @@ function SortControl({ kind, sort, onPress, fill }: { kind: MoversKind; sort: Mo
  * with one line saying when it opens (shared gainersView, moversCount).
  */
 export function MoversPanel({ kind, channel, runners, onPick, reducedMotion, gap = 0 }: { kind: MoversKind; channel: MoversChannel; runners: RocketChannel; onPick: (symbol: string) => void; reducedMotion: boolean; gap?: number }) {
+  useThemeVersion();
   const state = useMovers(channel);
   const rocket = useRocket(runners);
   const wall = useWall(15_000, rocket.serverEvents === true);
@@ -285,19 +292,17 @@ export function MoversPanel({ kind, channel, runners, onPick, reducedMotion, gap
   );
 }
 
-const SECTION: Record<"bull" | "bear", { title: string; dot: string }> = {
-  bull: { title: "Bull", dot: UI.good },
-  bear: { title: "Bear", dot: UI.critical },
-};
+const SECTION: Record<"bull" | "bear", { title: string }> = { bull: { title: "Bull" }, bear: { title: "Bear" } };
 
-/** One Hot stocks section: its dot, title and count over its rows; closed while it has none. */
+/** One Hot stocks section: its triangle (up for Bull, down for Bear: told apart by shape, not only hue), title and count over its rows; closed while it has none. */
 function MoverSection({ list, rows, byRunner, nowMs, width, onPick, reducedMotion }: { list: "bull" | "bear"; rows: MoverRowWire[]; byRunner: ReadonlyMap<string, RocketRowWire>; nowMs: number; width: number; onPick: (symbol: string) => void; reducedMotion: boolean }) {
+  useThemeVersion();
   const s = SECTION[list];
   return (
     <Collapse open={rows.length > 0} reducedMotion={reducedMotion} gap={CARD_GAP}>
       <View style={styles.section} accessibilityLabel={s.title}>
         <View style={styles.sectionHead}>
-          <View style={[styles.dot, { backgroundColor: s.dot }]} />
+          <Glyph g={sideTriangleGlyph(list)} testID={`section-${list}`} />
           <Text accessibilityRole="header" style={styles.sectionTitle}>
             {s.title}
           </Text>
@@ -311,6 +316,7 @@ function MoverSection({ list, rows, byRunner, nowMs, width, onPick, reducedMotio
 
 /** A list's first rows, then the rest behind "Show all" (opened by its real height). */
 function MoverList({ label, rows, list, changeWord = "today", byRunner, nowMs, width, onPick, reducedMotion }: { label: string; rows: MoverRowWire[]; list: MoversList; changeWord?: string; byRunner: ReadonlyMap<string, RocketRowWire>; nowMs: number; width: number; onPick: (symbol: string) => void; reducedMotion: boolean }) {
+  useThemeVersion();
   const [all, setAll] = useState(false);
   const head = rows.slice(0, MOVERS_PREVIEW);
   const rest = rows.slice(MOVERS_PREVIEW);
@@ -333,20 +339,19 @@ function MoverList({ label, rows, list, changeWord = "today", byRunner, nowMs, w
 
 const ROWS_GAP = 6;
 
-const MoverRow = memo(function MoverRow({ row: r, list, changeWord, runner, nowMs, width, onPick }: { row: MoverRowWire; list: MoversList; changeWord: string; runner: RocketRowWire | undefined; nowMs: number; width: number; onPick: (symbol: string) => void }) {
+const MoverRow = memo(function MoverRow({ row: r, changeWord, runner, nowMs, width, onPick }: { row: MoverRowWire; list: MoversList; changeWord: string; runner: RocketRowWire | undefined; nowMs: number; width: number; onPick: (symbol: string) => void }) {
+  useThemeVersion();
   const price = r.price / 1_000_000;
   const m = useMemo(() => moverRowMarks(price, runner, nowMs, hhmm, r.day_line), [price, runner, nowMs, r.day_line]);
-  const press = useReadoutPress(useTickerPress(r.symbol, () => onPick(r.symbol)), m);
+  const g = useMemo(() => moverRowGlyphs(r, m, changeWord), [r, m, changeWord]);
+  const press = useRowPress(r.symbol, () => onPick(r.symbol), g.values);
   const line = useMemo(() => moverLine(r), [r]);
-  const change = formatChangePct(r.chg);
-  const dollars = formatDollarVolume(r.dv);
   const shown = formatPrice(price);
-  const changeColor = r.chg > 0 ? UI.good : r.chg < 0 ? UI.critical : UI.textDim;
-  // The split note (crates/server/src/quotes.rs PcBasis): why the change may not be against the close.
-  const basis = r.pcb === "split" ? "vs previous close, split-adjusted" : r.pcb === "guard" ? "vs today's first price: the previous close is on another share basis (split)" : "";
-  // The row chart takes about a quarter of the row beside the numbers; on the narrowest rows (the
+  // The row chart takes about a quarter of the row beside the glyphs; on the narrowest rows (the
   // Fold's cover screen) it moves under them, beside the marks, and takes the room that is left.
+  // The price is the first thing a narrow row drops (it stays in the values sheet).
   const narrow = width > 0 && width < NARROW_ROW;
+  const showPrice = width === 0 || width >= PRICE_MIN_ROW;
   const chartW = narrow ? Math.max(72, width - 20 - 120) : Math.max(72, Math.min(160, Math.round(width * 0.26)));
   const color = line?.tone === "critical" ? UI.critical : UI.good;
   const chart = width > 0 ? <RowLine line={line} tail={m.tail} width={chartW} color={color} /> : null;
@@ -354,27 +359,20 @@ const MoverRow = memo(function MoverRow({ row: r, list, changeWord, runner, nowM
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${r.symbol} ${shown}, ${change} ${changeWord}${basis ? ` ${basis}` : ""}, ${dollars} traded${r.halted ? ", halted" : ""}`}
-      accessibilityHint="Opens its chart. Press and hold to read its marks; tap, then press and hold to copy"
+      accessibilityLabel={`${r.symbol} ${shown}, ${g.change.value} ${changeWord}, ${g.dollarVolume.value} traded${r.halted ? ", halted" : ""}`}
+      accessibilityHint="Opens its chart. Press and hold for its values"
       {...press}
       style={({ pressed }) => [styles.row, m.flame?.lit && { backgroundColor: UI.raised }, pressed && { backgroundColor: UI.raised }]}
     >
       <View style={styles.line}>
         <Flame flame={m.flame} />
         <Text style={styles.symbol}>{r.symbol}</Text>
-        <Text style={styles.price}>{shown}</Text>
-        <Text style={[styles.small, { color: changeColor }, list === "gainers" && styles.strong]}>
-          {change}
-          {basis ? <Text style={styles.basis}> s</Text> : null}
-        </Text>
-        {r.halted && (
-          <View style={styles.badge}>
-            <Text style={styles.badgeText}>HALTED</Text>
-          </View>
-        )}
+        {showPrice && <Text style={styles.price}>{shown}</Text>}
+        <Glyph g={g.change} testID="mover-change" />
+        <Glyph g={g.halted} />
         <View style={styles.controls}>
           {!narrow && chart}
-          <Text style={[styles.dollars, { color: list === "gainers" ? UI.textDim : UI.text }]}>{dollars}</Text>
+          <Glyph g={g.dollarVolume} testID="mover-dv" />
           <StarToggle symbol={r.symbol} />
         </View>
       </View>
@@ -390,7 +388,10 @@ const MoverRow = memo(function MoverRow({ row: r, list, changeWord, runner, nowM
   );
 });
 
-const styles = StyleSheet.create({
+/** Below this row width the price is dropped first (the canvas's container rule, ~13rem). */
+const PRICE_MIN_ROW = 220;
+
+const styles = themed(() => StyleSheet.create({
   card: { borderRadius: 14, backgroundColor: UI.panel, paddingVertical: 10, paddingHorizontal: 8, gap: CARD_GAP },
   head: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 4, minHeight: 24 },
   title: { color: UI.text, fontSize: 14, fontFamily: fonts.semibold },
@@ -408,7 +409,7 @@ const styles = StyleSheet.create({
   row: { gap: 4, minHeight: 44, justifyContent: "center", paddingVertical: 8, paddingLeft: 10, paddingRight: 4, borderRadius: 10, backgroundColor: UI.row },
   line: { flexDirection: "row", alignItems: "center", gap: 7 },
   symbol: { color: UI.text, fontSize: 14, fontFamily: fonts.semibold },
-  price: { color: UI.text, fontSize: 13, fontVariant: ["tabular-nums"] },
+  price: { color: UI.textDim, fontSize: 12.5, fontVariant: ["tabular-nums"] },
   small: { fontSize: 12, fontVariant: ["tabular-nums"] },
   strong: { fontFamily: fonts.semibold },
   basis: { color: UI.textFaint, fontSize: 9 },
@@ -427,4 +428,4 @@ const styles = StyleSheet.create({
   note: { color: UI.textDim, fontSize: 13, lineHeight: 19, paddingHorizontal: 4, paddingVertical: 4, fontFamily: fonts.regular },
   more: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, minHeight: 44, borderRadius: 10 },
   moreText: { color: UI.textDim, fontSize: 12, fontFamily: fonts.regular },
-});
+}));

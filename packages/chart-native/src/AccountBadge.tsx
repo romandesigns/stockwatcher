@@ -1,3 +1,4 @@
+import { themed, useThemeVersion } from "./liveTheme.ts";
 import { brokerLabel, brokerOf, buyingPower, freshNotice, type PaperState } from "@stockwatcher/chart-core";
 import { useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
@@ -12,6 +13,7 @@ const tint = (hex: string, a: number) => {
 };
 
 export function AccountBadge({ state }: { state: PaperState | null | undefined }) {
+  useThemeVersion();
   const broker = brokerOf(state);
   const alpaca = broker === "alpaca_paper";
   const down = alpaca && state?.link !== undefined && state.link.state !== "live";
@@ -29,6 +31,7 @@ export function AccountBadge({ state }: { state: PaperState | null | undefined }
 }
 
 export function BuyingPower({ state }: { state: PaperState | null | undefined }) {
+  useThemeVersion();
   const bp = buyingPower(state);
   if (bp === null) return null;
   return (
@@ -41,6 +44,7 @@ export function BuyingPower({ state }: { state: PaperState | null | undefined })
 
 /** Alpaca paper's latest refusal, shown once for a few seconds; tap to dismiss. */
 export function BrokerNotice({ state }: { state: PaperState | null | undefined }) {
+  useThemeVersion();
   const [seenAt, setSeenAt] = useState(() => state?.notice?.at ?? 0);
   const notice = freshNotice(state, seenAt, Date.now());
   useEffect(() => {
@@ -57,7 +61,7 @@ export function BrokerNotice({ state }: { state: PaperState | null | undefined }
   );
 }
 
-const s = StyleSheet.create({
+const s = themed(() => StyleSheet.create({
   badge: { flexDirection: "row", alignItems: "center", gap: 4, borderRadius: 4, paddingHorizontal: 6, paddingVertical: 2 },
   badgeText: { fontSize: 9, fontWeight: "600", letterSpacing: 0.6 },
   row: { flexDirection: "row", justifyContent: "space-between", alignItems: "baseline" },
@@ -77,4 +81,4 @@ const s = StyleSheet.create({
     backgroundColor: UI.raised,
   },
   noticeText: { flex: 1, color: UI.text, fontSize: 13 },
-});
+}));

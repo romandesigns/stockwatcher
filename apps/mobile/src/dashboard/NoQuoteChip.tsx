@@ -1,4 +1,4 @@
-import { Icon, UI } from "@stockwatcher/chart-native";
+import { themed, Icon, UI, useThemeVersion } from "@stockwatcher/chart-native";
 import type { QuoteWarningView } from "@stockwatcher/shared";
 import { useEffect, useState } from "react";
 import { StyleSheet, Text } from "react-native";
@@ -23,6 +23,7 @@ const MAX_W = 104;
  * says "No quote"; the accessible name keeps the whole sentence.
  */
 export function NoQuoteChip({ warning, reducedMotion, compact = false }: { warning: QuoteWarningView | null; reducedMotion: boolean; compact?: boolean }) {
+  useThemeVersion();
   const open = warning !== null;
   const progress = useSharedValue(open ? 1 : 0);
   useEffect(() => {
@@ -53,8 +54,8 @@ export function NoQuoteChip({ warning, reducedMotion, compact = false }: { warni
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   clip: { flexShrink: 0, overflow: "hidden" },
   chip: { flexDirection: "row", alignItems: "center", gap: 3, borderRadius: 4, paddingHorizontal: 5, paddingVertical: 1, backgroundColor: colors.warningBg },
   text: { fontSize: 10, color: UI.warning, fontFamily: fonts.regular },
-});
+}));

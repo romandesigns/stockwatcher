@@ -1,19 +1,20 @@
-import { Icon, UI } from "@stockwatcher/chart-native";
-import { marksReadout, rossLinePaths, rowLineOverlay, type FlameMark, type PathKind, type RossLineView, type RossTone, type RowMarks, type StageMark, type TailMark } from "@stockwatcher/shared";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { themed, Icon, UI, useThemeVersion } from "@stockwatcher/chart-native";
+import { pathRing, rossLinePaths, rowLineOverlay, type FlameMark, type PathKind, type RossLineView, type RossTone, type RowMarks, type StageMark, type TailMark } from "@stockwatcher/shared";
+import { useEffect, useState, type ReactNode } from "react";
+import { StyleSheet, View } from "react-native";
 import Svg, { Circle, Line, Path, Rect } from "react-native-svg";
 
 import { colors, fonts } from "../theme";
-import { showToast } from "../ui/toast";
+import { Glyph } from "../glyphs/Glyph";
 
 // The lighter rows on the phone (owner, 2026-10-26, approved design canvas "StockWatcher lighter
 // rows"; the web's apps/web/src/dashboard/RowMarks.tsx, one derivation in shared rowMarks.ts).
-// The phone has no hover, so pressing and holding a row (not after a tap: tap, then hold still
-// copies the ticker) shows every mark's name and value in one read-out; each mark also carries
-// it as its accessibility label.
+// The phone has no hover, so pressing and holding a row opens its values sheet
+// (glyphs/ValuesSheet.tsx, owner 2026-12-06, "visual, not numeric"); each mark also carries its
+// value as its accessibility label. The Runners path's age is a time ring now, and the setup's
+// trigger price left the row for the sheet (the meter's right end says where it is).
 
-const TONE: Record<RossTone, string> = {
+const TONE: Record<RossTone, string> = themed(() => ({
   good: UI.good,
   critical: UI.critical,
   warning: UI.warning,
@@ -21,7 +22,7 @@ const TONE: Record<RossTone, string> = {
   text: UI.text,
   muted: UI.textDim,
   dim: UI.textFaint,
-};
+}));
 
 const PATH_ICON: Record<PathKind, "pathRunner" | "pathBurst" | "pathFast" | "pathRun" | "pathRunning"> = {
   runner: "pathRunner",
@@ -46,34 +47,9 @@ export function useWall(ms = 15_000, serverClock = false): number {
   return wall;
 }
 
-/**
- * A row's press handlers (useTickerPress) plus press-and-hold for its marks' read-out. A hold
- * that follows a tap within the double-tap window is the copy gesture and shows nothing else.
- */
-export function useReadoutPress<P extends { onPressIn: () => void; onPress: () => void }>(press: P, marks: RowMarks | null) {
-  const lastTap = useRef(0);
-  const downAt = useRef(0);
-  const readout = marks ? marksReadout(marks) : "";
-  return {
-    ...press,
-    onPressIn: () => {
-      downAt.current = Date.now();
-      press.onPressIn();
-    },
-    onPress: () => {
-      lastTap.current = Date.now();
-      press.onPress();
-    },
-    onLongPress: () => {
-      if (!readout || downAt.current - lastTap.current < 450) return;
-      showToast(readout, { ms: 6000, lines: 8 });
-    },
-    delayLongPress: 450,
-  };
-}
-
 /** "Look now": the flame before the ticker. */
 export function Flame({ flame }: { flame: FlameMark | null }) {
+  useThemeVersion();
   if (!flame?.lit) return null;
   return (
     <View accessible accessibilityRole="image" accessibilityLabel={flame.label} testID="row-flame">
@@ -87,6 +63,7 @@ export function Flame({ flame }: { flame: FlameMark | null }) {
  * price is in (Runners rows), then the setup.
  */
 export function MarksLine({ marks: m, extra }: { marks: RowMarks; extra?: ReactNode }) {
+  useThemeVersion();
   const { pillars, rvol, news, path, zone, stage } = m;
   if (!pillars && !rvol && !news && !path && !zone && !stage && !extra) return null;
   return (
@@ -116,7 +93,7 @@ export function MarksLine({ marks: m, extra }: { marks: RowMarks; extra?: ReactN
       {path && (
         <View accessible accessibilityRole="image" accessibilityLabel={path.label} style={styles.path} testID="mark-path">
           <Icon name={PATH_ICON[path.kind]} color={UI.textDim} size={13} />
-          <Text style={styles.age}>{path.age}</Text>
+          <Glyph g={pathRing(path)} testID="mark-path-age" />
         </View>
       )}
       {zone && (
@@ -132,6 +109,7 @@ export function MarksLine({ marks: m, extra }: { marks: RowMarks; extra?: ReactN
 }
 
 function Stage({ stage: s }: { stage: StageMark }) {
+  useThemeVersion();
   const c = TONE[s.tone];
   return (
     <View accessible accessibilityRole="image" accessibilityLabel={s.label} style={styles.stage} testID="mark-stage">
@@ -147,15 +125,15 @@ function Stage({ stage: s }: { stage: StageMark }) {
           <View style={styles.meterTrigger} />
         </View>
       )}
-      {s.trigger ? <Text style={styles.trigger}>{s.trigger}</Text> : null}
     </View>
   );
 }
 
-const TAIL: Record<TailMark["tone"], string> = { good: UI.good, critical: UI.critical, muted: UI.textDim };
+const TAIL: Record<TailMark["tone"], string> = themed(() => ({ good: UI.good, critical: UI.critical, muted: UI.textDim }));
 
 /** The row chart with the last minute as a thick tail and the trigger as a dotted level. */
 export function RowLine({ line, tail, trigger, width, height = 26, color }: { line: RossLineView | null; tail: TailMark | null; trigger?: number | null; width: number; height?: number; color: string }) {
+  useThemeVersion();
   if (!line) return <View style={{ width, height }} />;
   const p = rossLinePaths(line, width, height);
   const o = rowLineOverlay(line, width, height, trigger);
@@ -172,7 +150,7 @@ export function RowLine({ line, tail, trigger, width, height = 26, color }: { li
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   line: { flexDirection: "row", alignItems: "center", gap: 11, minHeight: 16 },
   path: { flexDirection: "row", alignItems: "center", gap: 4 },
   tested: { opacity: 0.6 },
@@ -182,4 +160,4 @@ const styles = StyleSheet.create({
   meterFill: { position: "absolute", left: 0, top: 0, bottom: 0, borderRadius: 3, opacity: 0.55 },
   meterTrigger: { position: "absolute", right: 0, top: -2, width: 2, height: 10, borderRadius: 1, backgroundColor: UI.text },
   trigger: { color: UI.textDim, fontSize: 11, fontVariant: ["tabular-nums"], fontFamily: fonts.regular },
-});
+}));

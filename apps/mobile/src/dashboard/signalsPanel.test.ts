@@ -39,19 +39,23 @@ test("the Active / Recent toggle only while both views have rows; it fades, neve
 
 test("the shared row model and honest stages", () => {
   expect(panel).toContain("detectionRowView(group, now, current, hhmm)");
-  // Only a crossing and a price at the trigger earn an edge; green never marks a stage. Its one
-  // use is the day's gain, as on the Ross row.
-  expect(src).toContain("const EDGE: Partial<Record<DetectionRowView[\"stage\"], string>> = { crossing: UI.accent, near: UI.warning };");
-  expect(src.match(/UI\.good/g)).toHaveLength(1);
-  expect(src).toContain("const GAIN: Record<DetectionRowView[\"gainTone\"], string> = { good: UI.good, critical: UI.critical, muted: UI.textDim };");
+  // Only a crossing and a price at the trigger earn an edge; green never marks a stage (the day's
+  // gain is the shared change glyph now, its tone the glyph's own).
+  expect(src).toContain("const EDGE: Partial<Record<DetectionRowView[\"stage\"], string>> = themed(() => ({ crossing: UI.accent, near: UI.warning }));");
+  expect(src).not.toMatch(/UI\.good/);
 });
 
-test("the day's gain follows the price on the row, only when the server sent one", () => {
-  expect(src).toContain("{r.gain ? <Text style={[styles.gain, { color: GAIN[r.gainTone] }]}>{r.gain}</Text> : null}");
+test("the row is glyphs from the shared signalRowGlyphs (visual, not numeric, 2026-12-06)", () => {
+  expect(src).toContain("signalRowGlyphs(group, r, nowNs)");
+  for (const id of ["signal-change", "signal-age", "signal-family", "signal-stage", "mark-news"]) expect(src).toContain(`testID="${id}"`);
+  // The stage's words and note moved to the accessible name and the values sheet.
+  expect(src).not.toMatch(/>\s*\{r\.label\}/);
+  // The dimmed price is the first thing a narrow row drops.
+  expect(src).toContain("width >= PRICE_MIN_ROW");
 });
 
-test("rows: tap opens, tap-then-hold copies; crossfade, not layout animation; no borders; scroll views hide bars", () => {
-  expect(src).toContain("useTickerPress(group.selected.symbol, onPick)");
+test("rows: tap opens, press-and-hold opens the values sheet; crossfade, not layout animation; no borders; scroll views hide bars", () => {
+  expect(src).toContain("useRowPress(group.selected.symbol, onPick, g.values");
   expect(src).not.toMatch(/LinearTransition|layout=\{/);
   expect(src).not.toMatch(/border(Width|Color|Top|Bottom|Left|Right)/);
   const fade = src.slice(src.indexOf("function useCrossfade"), src.indexOf("const SignalRow = memo"));
