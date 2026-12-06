@@ -43,8 +43,42 @@ import {
   parseView,
   type DashboardSlot,
   type DashboardState,
+  type PanelState,
   type ViewState,
 } from "./namespaces.ts";
+
+/**
+ * The two multi-chart panels (owner, 2026-12-05): the live dashboard's and the practice page's.
+ * Same document shape, same rules and the same actions (PanelActions), each in its own synced
+ * namespace with its own per-device selection, so nothing done on one ever moves the other.
+ */
+export type PanelKind = "dashboard" | "practice";
+
+/** Where each panel lives: its synced namespace and its slices in AppState. */
+export const PANEL_KEYS = {
+  dashboard: { ns: APP_NS.dashboard, panel: "dashboard", selected: "dashboardSelected", selection: "dashboardSelection" },
+  practice: { ns: APP_NS.practice, panel: "practice", selected: "practiceSelected", selection: "practiceSelection" },
+} as const satisfies Record<PanelKind, { ns: string; panel: keyof AppState; selected: keyof AppState; selection: keyof AppState }>;
+
+/** One panel's actions (`AppState.panels[kind]`): a stable object, the same for both panels. */
+export interface PanelActions {
+  /** How many charts (clamped to 1–4); the selection moves inside the new count. */
+  setCount(count: number): void;
+  /** Loads a ticker into one chart (and the search recents, and this device's picks). */
+  setSymbol(slot: number, symbol: string): void;
+  setTimeframe(slot: number, tf: Timeframe): void;
+  /** One chart's own indicators / levels (used while studies are not linked). */
+  setIndicators(slot: number, next: IndicatorSpec[]): void;
+  setLayers(slot: number, next: ChartLayers): void;
+  /** Loads a ticker into every chart while linked, else into every selected chart: one write. */
+  loadIntoSelected(symbol: string): void;
+  /** The paperclip toggle: link every chart to the next ticker picked. */
+  setLinked(linked: boolean): void;
+  /** A plain click: the selection becomes that chart alone. */
+  select(slot: number): void;
+  /** Shift+click: adds the chart to the selection or takes it out (never the last one). */
+  toggle(slot: number): void;
+}
 
 // Every client's one store (owner, 2026-10-18: "global state in all clients"; Zustand chosen over
 // Redux Toolkit). The web app, the desktop shell (the same web app) and the phone each create
@@ -110,6 +144,12 @@ export interface AppState {
   drawings: Drawing[];
   /** The dashboard's multi-chart panel: chart count and each slot's ticker and timeframe. */
   dashboard: DashboardState;
+  /**
+   * The practice page's multi-chart panel (APP_NS.practice; the dashboard's shape). Until the
+   * namespace exists its first chart is the single practice chart's old ticker and timeframe
+   * (`view`), so the upgrade keeps what was on screen.
+   */
+  practice: PanelState;
   /** Price alerts (alerts.ts), oldest first; their server-written states by id; the phone preferences. */
   alerts: AlertRule[];
   alertStates: Record<string, AlertStateWire>;
@@ -156,6 +196,11 @@ export interface AppState {
    * (owner, 2026-11-15). Per device and per session: like the selection itself, not synced.
    */
   dashboardSelection: readonly number[];
+  /** The practice panel's selected chart and multi-selection: the dashboard's rules, its own values. */
+  practiceSelected: number;
+  practiceSelection: readonly number[];
+  /** Each panel's actions (PanelActions), stable objects. */
+  panels: Readonly<Record<PanelKind, PanelActions>>;
   /** One bounded, local event inspection; never synced or persisted with the dashboard. */
   /** A notice's frozen chart context, on the dashboard (always the live market). */
   noticeSelection: { index: number; source: "live"; context: NoticeChartContext } | null;
@@ -300,6 +345,7 @@ function syncedFrom(sync: SettingsSync, shownSymbol: string) {
     favorites: parseFavorites(sync.get(APP_NS.favorites)),
     drawings: shownSymbol ? drawingsFromDoc(sync.get(drawingsNs(shownSymbol))) : [],
     dashboard: coloredDashboard(parseDashboard(sync.get(APP_NS.dashboard)), colors),
+    practice: coloredDashboard(readPanel(sync, "practice"), colors),
     alerts: parseAlertRules(sync.get(ALERTS_NS.rules)),
     alertStates: parseAlertStates(sync.get(ALERTS_NS.state)),
     alertPrefs: parseAlertPrefs(sync.get(ALERTS_NS.prefs)),
@@ -308,6 +354,20 @@ function syncedFrom(sync: SettingsSync, shownSymbol: string) {
     tradingAccount: parseTradingAccount(sync.get(TRADING_NS.account)),
     brokerStatus: parseBrokerStatus(sync.get(TRADING_NS.status)),
   };
+}
+
+/**
+ * A panel's document as the engine holds it. The practice page showed one chart on the shared
+ * `view` before it had a panel (until 2026-12-05): with no practice document yet its first chart
+ * starts on that ticker and timeframe, so the upgrade never changes what was on screen, and the
+ * first write of the panel stores it.
+ */
+function readPanel(sync: SettingsSync, kind: PanelKind): PanelState {
+  const raw = sync.get(PANEL_KEYS[kind].ns);
+  const panel = parseDashboard(raw);
+  if (kind !== "practice" || raw !== undefined) return panel;
+  const v = parseView(sync.get(APP_NS.view));
+  return v.symbol ? { ...panel, slots: panel.slots.map((s, i) => (i === 0 ? { ...s, symbol: v.symbol, timeframe: v.timeframe } : s)) } : panel;
 }
 
 /** The dashboard with the global colours applied to each slot's own indicator list. */
@@ -327,7 +387,7 @@ function coloredDashboard(d: DashboardState, colors: IndicatorColors | null): Da
  */
 function seedIndicatorColors(sync: SettingsSync, incoming: readonly IndicatorSpec[] = []): void {
   if (sync.get(SYNC_NS.indicatorColors) !== undefined) return;
-  const slots = parseDashboard(sync.get(APP_NS.dashboard)).slots.map((s) => s.indicators ?? []);
+  const slots = [...parseDashboard(sync.get(APP_NS.dashboard)).slots, ...parseDashboard(sync.get(APP_NS.practice)).slots].map((s) => s.indicators ?? []);
   const memory = Object.values(parseIndicatorMemory(sync.get(SYNC_NS.indicatorMemory)));
   // Oldest first, the main chart last: there are no per-spec timestamps, so the main list, the
   // one most likely edited most recently, wins a conflict (indicatorColors.ts).
@@ -387,24 +447,73 @@ export function createAppStore({ sync, device, legacy }: AppStoreOptions): AppSt
 
   const currentView = (): ViewState => parseView(sync.get(APP_NS.view));
   const writeView = (patch: Partial<ViewState>) => sync.set(APP_NS.view, { ...currentView(), ...patch });
-  const writeSlot = (slot: number, patch: Partial<DashboardSlot>) => {
+  const writeSlot = (kind: PanelKind, slot: number, patch: Partial<DashboardSlot>) => {
     if (!Number.isInteger(slot) || slot < 0 || slot >= MAX_DASHBOARD_CHARTS) return;
-    const d = parseDashboard(sync.get(APP_NS.dashboard));
-    sync.set(APP_NS.dashboard, { ...d, slots: d.slots.map((s, i) => (i === slot ? { ...s, ...patch } : s)) });
+    const d = readPanel(sync, kind);
+    sync.set(PANEL_KEYS[kind].ns, { ...d, slots: d.slots.map((s, i) => (i === slot ? { ...s, ...patch } : s)) });
   };
   // One ticker into one or more charts, as ONE write of the panel document (several charts linked or
   // multi-selected change together, never one by one), one recents entry and one explicit pick.
-  // Only `symbol` is patched: each chart keeps its own timeframe, indicators and layers.
-  const setSymbolIn = (targets: readonly number[], raw: string) => {
+  // Only `symbol` is patched: each chart keeps its own timeframe, indicators and layers. A notice's
+  // frozen context belongs to a dashboard chart (live only), so only a dashboard write clears it.
+  const setSymbolIn = (kind: PanelKind, targets: readonly number[], raw: string) => {
     const symbol = parseSymbol(raw);
     if (!symbol) return;
     const slots = new Set(targets.filter((i) => Number.isInteger(i) && i >= 0 && i < MAX_DASHBOARD_CHARTS));
     if (slots.size === 0) return;
     sync.set(APP_NS.searchRecents, pushRecentTicker(store.getState().searchRecents, symbol));
-    const d = parseDashboard(sync.get(APP_NS.dashboard));
-    sync.set(APP_NS.dashboard, { ...d, slots: d.slots.map((s, i) => (slots.has(i) ? { ...s, symbol } : s)) });
+    const d = readPanel(sync, kind);
+    sync.set(PANEL_KEYS[kind].ns, { ...d, slots: d.slots.map((s, i) => (slots.has(i) ? { ...s, symbol } : s)) });
     const st = store.getState();
-    store.setState({ picked: pushPicked(st.picked, symbol), ...(st.noticeSelection && slots.has(st.noticeSelection.index) ? { noticeSelection: null } : {}) });
+    const clearsNotice = kind === "dashboard" && st.noticeSelection && slots.has(st.noticeSelection.index);
+    store.setState({ picked: pushPicked(st.picked, symbol), ...(clearsNotice ? { noticeSelection: null } : {}) });
+  };
+  // The selection slices of one panel, read and written by kind.
+  const selectionOf = (kind: PanelKind) => {
+    const s = store.getState();
+    return kind === "dashboard"
+      ? { panel: s.dashboard, selected: s.dashboardSelected, selection: s.dashboardSelection }
+      : { panel: s.practice, selected: s.practiceSelected, selection: s.practiceSelection };
+  };
+  const setSelection = (kind: PanelKind, selected: number, selection: readonly number[]) =>
+    store.setState(kind === "dashboard" ? { dashboardSelected: selected, dashboardSelection: selection } : { practiceSelected: selected, practiceSelection: selection });
+  const panelActions = (kind: PanelKind): PanelActions => ({
+    setCount: (raw) => {
+      const count = Math.min(MAX_DASHBOARD_CHARTS, Math.max(1, Math.round(raw)));
+      sync.set(PANEL_KEYS[kind].ns, { ...readPanel(sync, kind), count });
+    },
+    setSymbol: (slot, raw) => setSymbolIn(kind, [slot], raw),
+    setTimeframe: (slot, timeframe) => writeSlot(kind, slot, { timeframe }),
+    setIndicators: (slot, next) => {
+      // An unlinked chart starts from the shared list (DashboardSlot.indicators null).
+      const own = readPanel(sync, kind).slots[slot]?.indicators;
+      seedIndicatorColors(sync, next);
+      writeSlot(kind, slot, { indicators: stripIndicatorColors(withMemory(stripIndicatorColors(own ?? parseIndicators(sync.get(SYNC_NS.indicators))), stripIndicatorColors(next))) });
+    },
+    setLayers: (slot, next) => writeSlot(kind, slot, { layers: parseLayers(next) }),
+    loadIntoSelected: (symbol) => {
+      const { panel, selection } = selectionOf(kind);
+      setSymbolIn(kind, panel.linked ? Array.from({ length: panel.count }, (_, i) => i) : selection, symbol);
+    },
+    setLinked: (linked) => sync.set(PANEL_KEYS[kind].ns, { ...readPanel(sync, kind), linked: linked === true }),
+    select: (slot) => {
+      if (Number.isInteger(slot) && slot >= 0 && slot < selectionOf(kind).panel.count) setSelection(kind, slot, [slot]);
+    },
+    toggle: (slot) => {
+      const { panel, selected, selection } = selectionOf(kind);
+      if (!Number.isInteger(slot) || slot < 0 || slot >= panel.count) return;
+      if (!selection.includes(slot)) return setSelection(kind, slot, [...selection, slot]);
+      if (selection.length === 1) return;
+      const rest = selection.filter((i) => i !== slot);
+      setSelection(kind, selected === slot ? rest[rest.length - 1]! : selected, rest);
+    },
+  });
+  const panels: Record<PanelKind, PanelActions> = { dashboard: panelActions("dashboard"), practice: panelActions("practice") };
+  // Another device (or this one) changed a panel's document: the selection keeps only charts still shown (never empty).
+  const clampedSelection = (count: number, selected: number, selection: readonly number[]) => {
+    const sel = Math.min(selected, count - 1);
+    const kept = selection.filter((i) => i < count);
+    return { selected: sel, selection: kept.includes(sel) ? kept : [...kept, sel] };
   };
 
   const store = createStore<AppState>()((set, get) => ({
@@ -418,6 +527,9 @@ export function createAppStore({ sync, device, legacy }: AppStoreOptions): AppSt
     daysOpen: false,
     dashboardSelected: 0,
     dashboardSelection: [0],
+    practiceSelected: 0,
+    practiceSelection: [0],
+    panels,
     noticeSelection: null,
     picked: [],
     alertActivity: [],
@@ -466,32 +578,19 @@ export function createAppStore({ sync, device, legacy }: AppStoreOptions): AppSt
       const p = diffDrawings(sync.get(ns), next);
       if (p) sync.patch(ns, p.set, p.remove);
     },
-    setDashboardCount: (raw) => {
-      const count = Math.min(MAX_DASHBOARD_CHARTS, Math.max(1, Math.round(raw)));
-      sync.set(APP_NS.dashboard, { ...parseDashboard(sync.get(APP_NS.dashboard)), count });
-    },
+    setDashboardCount: panels.dashboard.setCount,
     setLiveAccount: (account) => {
       sync.set(TRADING_NS.account, { live: account === "alpaca_paper" ? "alpaca_paper" : "simulator" });
     },
-    setDashboardSymbol: (slot, raw) => setSymbolIn([slot], raw),
+    setDashboardSymbol: panels.dashboard.setSymbol,
     // Read from the engine, not the slice, so two quick toggles both land.
     toggleFavorite: (symbol) => sync.set(APP_NS.favorites, toggledFavorites(parseFavorites(sync.get(APP_NS.favorites)), symbol)),
     moveFavorite: (symbol, delta) => sync.set(APP_NS.favorites, movedFavorite(parseFavorites(sync.get(APP_NS.favorites)), symbol, delta)),
-    setDashboardTimeframe: (slot, timeframe) => writeSlot(slot, { timeframe }),
-    setDashboardIndicators: (slot, next) => {
-      // An unlinked chart starts from the shared list (DashboardSlot.indicators null).
-      const own = parseDashboard(sync.get(APP_NS.dashboard)).slots[slot]?.indicators;
-      seedIndicatorColors(sync, next);
-      writeSlot(slot, { indicators: stripIndicatorColors(withMemory(stripIndicatorColors(own ?? parseIndicators(sync.get(SYNC_NS.indicators))), stripIndicatorColors(next))) });
-    },
-    setDashboardLayers: (slot, next) => writeSlot(slot, { layers: parseLayers(next) }),
-    loadIntoSelected: (symbol) => {
-      const s = get();
-      setSymbolIn(s.dashboard.linked ? Array.from({ length: s.dashboard.count }, (_, i) => i) : s.dashboardSelection, symbol);
-    },
-    setDashboardLinked: (linked) => {
-      sync.set(APP_NS.dashboard, { ...parseDashboard(sync.get(APP_NS.dashboard)), linked: linked === true });
-    },
+    setDashboardTimeframe: panels.dashboard.setTimeframe,
+    setDashboardIndicators: panels.dashboard.setIndicators,
+    setDashboardLayers: panels.dashboard.setLayers,
+    loadIntoSelected: panels.dashboard.loadIntoSelected,
+    setDashboardLinked: panels.dashboard.setLinked,
     selectNotice: (raw) => {
       const s = get();
       const context = parseNoticeChartContext(raw, s.dashboard.slots[s.dashboardSelected]?.symbol ?? undefined);
@@ -567,17 +666,8 @@ export function createAppStore({ sync, device, legacy }: AppStoreOptions): AppSt
     setSearchOpen: (searchOpen) => set({ searchOpen }),
     setTapeOpen: (tapeOpen) => set({ tapeOpen }),
     setDaysOpen: (daysOpen) => set({ daysOpen }),
-    selectDashboardChart: (slot) => {
-      if (Number.isInteger(slot) && slot >= 0 && slot < get().dashboard.count) set({ dashboardSelected: slot, dashboardSelection: [slot] });
-    },
-    toggleDashboardChart: (slot) => {
-      const s = get();
-      if (!Number.isInteger(slot) || slot < 0 || slot >= s.dashboard.count) return;
-      if (!s.dashboardSelection.includes(slot)) return set({ dashboardSelected: slot, dashboardSelection: [...s.dashboardSelection, slot] });
-      if (s.dashboardSelection.length === 1) return;
-      const rest = s.dashboardSelection.filter((i) => i !== slot);
-      set({ dashboardSelection: rest, dashboardSelected: s.dashboardSelected === slot ? rest[rest.length - 1]! : s.dashboardSelected });
-    },
+    selectDashboardChart: panels.dashboard.select,
+    toggleDashboardChart: panels.dashboard.toggle,
   }));
 
   function updateDevice<K extends keyof DevicePrefs>(key: K, value: DevicePrefs[K]) {
@@ -596,7 +686,7 @@ export function createAppStore({ sync, device, legacy }: AppStoreOptions): AppSt
     // A list (or the memory) arriving before any global map may carry per-spec colours to migrate.
     // After a microtask: a snapshot announces its namespaces one by one, and the seed must see all
     // of them (a write in between seeds synchronously itself, so it cannot run ahead of it).
-    if (s.indicatorColors === null && (ns === SYNC_NS.indicators || ns === SYNC_NS.tickerIndicators || ns === SYNC_NS.indicatorMemory || ns === APP_NS.dashboard)) queueMicrotask(() => seedIndicatorColors(sync));
+    if (s.indicatorColors === null && (ns === SYNC_NS.indicators || ns === SYNC_NS.tickerIndicators || ns === SYNC_NS.indicatorMemory || ns === APP_NS.dashboard || ns === APP_NS.practice)) queueMicrotask(() => seedIndicatorColors(sync));
     switch (ns) {
       case SYNC_NS.indicators:
         return store.setState({ indicators: applyIndicatorColors(parseIndicators(sync.get(ns)), colorsNow()) });
@@ -612,6 +702,7 @@ export function createAppStore({ sync, device, legacy }: AppStoreOptions): AppSt
           indicators: applyIndicatorColors(parseIndicators(sync.get(SYNC_NS.indicators)), colors),
           tickerIndicators: applyIndicatorColors(parseIndicators(sync.get(SYNC_NS.tickerIndicators)), colors),
           dashboard: coloredDashboard(parseDashboard(sync.get(APP_NS.dashboard)), colors),
+          practice: coloredDashboard(readPanel(sync, "practice"), colors),
         });
       }
       case SYNC_NS.layers:
@@ -647,17 +738,22 @@ export function createAppStore({ sync, device, legacy }: AppStoreOptions): AppSt
         const n = s.noticeSelection;
         const keepNotice = n && n.index < dashboard.count && dashboard.slots[n.index]?.symbol === n.context.symbol;
         // Fewer charts: the selection keeps only charts still shown (never empty).
-        const dashboardSelected = Math.min(s.dashboardSelected, dashboard.count - 1);
-        const kept = s.dashboardSelection.filter((i) => i < dashboard.count);
-        const dashboardSelection = kept.includes(dashboardSelected) ? kept : [...kept, dashboardSelected];
+        const { selected: dashboardSelected, selection: dashboardSelection } = clampedSelection(dashboard.count, s.dashboardSelected, s.dashboardSelection);
         return store.setState({ dashboard, dashboardSelected, dashboardSelection, ...(n && !keepNotice ? { noticeSelection: null } : {}) });
+      }
+      case APP_NS.practice: {
+        const practice = coloredDashboard(readPanel(sync, "practice"), colorsNow());
+        const { selected: practiceSelected, selection: practiceSelection } = clampedSelection(practice.count, s.practiceSelected, s.practiceSelection);
+        return store.setState({ practice, practiceSelected, practiceSelection });
       }
       case APP_NS.view: {
         const v = parseView(sync.get(ns));
+        // No practice document yet: its first chart still follows the old single chart's view (readPanel).
+        const practice = sync.get(APP_NS.practice) === undefined ? { practice: coloredDashboard(readPanel(sync, "practice"), colorsNow()) } : {};
         if (v.symbol === s.symbol && v.timeframe === s.timeframe && v.bin === s.bin) return;
         // Another ticker or timeframe (from any device): the inspected candle no longer exists.
         const moved = v.symbol !== s.symbol || v.timeframe !== s.timeframe;
-        return store.setState({ symbol: v.symbol, timeframe: v.timeframe, bin: v.bin, ...(moved ? { inspectT: null } : {}) });
+        return store.setState({ symbol: v.symbol, timeframe: v.timeframe, bin: v.bin, ...practice, ...(moved ? { inspectT: null } : {}) });
       }
       default:
         if (s.shownSymbol && ns === drawingsNs(s.shownSymbol)) store.setState({ drawings: drawingsFromDoc(sync.get(ns)) });
