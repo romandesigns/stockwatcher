@@ -1,3 +1,4 @@
+import { themed, useThemeVersion } from "./liveTheme.ts";
 import {
   CHART_TYPE_ICONS,
   CHART_TYPE_INFO,
@@ -49,6 +50,7 @@ const VISIBILITY: readonly { key: keyof ChartVisibility; name: string; descripti
 ];
 
 export function ChartSettingsPanel({ settings, onChange, indicators = [] }: { settings: ChartSettings; onChange: (s: ChartSettings) => void; /** The indicators on, for the per-indicator legend switches. */ indicators?: readonly IndicatorSpec[] }) {
+  useThemeVersion();
   const set = (patch: Partial<ChartSettings>) => onChange({ ...settings, ...patch });
   const overlays = indicators.filter((spec) => INDICATOR_PLACEMENT[spec.kind] === "overlay");
   return (
@@ -126,6 +128,7 @@ export function ChartSettingsPanel({ settings, onChange, indicators = [] }: { se
 
 /** Reset for the panel's heading, the Drawing tab's twin: dimmed (not removed) when already default, so the heading never shifts. */
 export function ChartSettingsReset({ settings, onChange }: { settings: ChartSettings; onChange: (s: ChartSettings) => void }) {
+  useThemeVersion();
   const isDefault = JSON.stringify(settings) === JSON.stringify(DEFAULT_CHART_SETTINGS);
   return (
     <Pressable accessibilityRole="button" accessibilityLabel="Reset chart settings to defaults" accessibilityState={{ disabled: isDefault }} disabled={isDefault} onPress={() => onChange({ ...DEFAULT_CHART_SETTINGS, legendHidden: [], visibility: { ...DEFAULT_CHART_SETTINGS.visibility } })} hitSlop={8} style={({ pressed }) => [s.reset, isDefault && { opacity: 0.4 }, pressed && { backgroundColor: UI.raised }]}>
@@ -141,6 +144,7 @@ export function chartSettingsSection(settings: ChartSettings, onChange: (s: Char
 }
 
 function Section({ label, children }: { label: string; children: ReactNode }) {
+  useThemeVersion();
   return (
     <View style={{ gap: 4 }}>
       <Text style={s.label} accessibilityRole="header">
@@ -152,6 +156,7 @@ function Section({ label, children }: { label: string; children: ReactNode }) {
 }
 
 function Row({ name, description, checked, onToggle }: { name: string; description?: string; checked: boolean; onToggle: () => void }) {
+  useThemeVersion();
   return (
     <Pressable
       accessibilityRole="switch"
@@ -179,7 +184,7 @@ function Row({ name, description, checked, onToggle }: { name: string; descripti
   );
 }
 
-const s = StyleSheet.create({
+const s = themed(() => StyleSheet.create({
   label: { color: UI.textFaint, fontSize: 11, paddingHorizontal: 4 },
   types: { flexDirection: "row", gap: 2, backgroundColor: UI.bg, borderRadius: 12, padding: 4 },
   // All seven on one row (owner, 2026-10-18; it was 4 + 3). Equal shares of a phone's
@@ -194,4 +199,4 @@ const s = StyleSheet.create({
   desc: { color: UI.textFaint, fontSize: 11 },
   reset: { backgroundColor: UI.row, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 5 },
   resetText: { color: UI.textDim, fontSize: 12 },
-});
+}));

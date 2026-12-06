@@ -1,3 +1,4 @@
+import { themed } from "@stockwatcher/chart-native";
 import * as Updates from "expo-updates";
 import { Component, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
@@ -40,10 +41,10 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { error: E
   }
 }
 
-const s = StyleSheet.create({
+const s = themed(() => StyleSheet.create({
   screen: { flex: 1, alignItems: "center", justifyContent: "center", gap: 12, padding: 24, backgroundColor: colors.bg },
   title: { color: colors.text, fontSize: 15, fontWeight: "600", textAlign: "center" },
   message: { color: colors.textDim, fontSize: 12, textAlign: "center" },
   button: { height: 40, paddingHorizontal: 18, borderRadius: 10, backgroundColor: colors.accent, alignItems: "center", justifyContent: "center" },
   buttonText: { color: colors.accentFg, fontSize: 14, fontWeight: "600" },
-});
+}));

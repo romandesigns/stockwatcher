@@ -32,8 +32,11 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   platforms: ["android", "ios"],
   orientation: "portrait",
   icon: "./assets/icon.png",
-  // Dark-first, like the web app; a light theme is not built yet.
-  userInterfaceStyle: "dark",
+  // Light mode (owner, 2026-12-06): "automatic" so the OS reports its dark/light setting to the
+  // app (Settings → Appearance → System follows it; src/themeStore.ts). With "dark" the OS always
+  // answers dark. A native setting: it reaches phones with the next binary, not an OTA update.
+  // The splash and window background stay the dark brand colour until the JS theme applies.
+  userInterfaceStyle: "automatic",
   backgroundColor: BACKGROUND,
 
   // Fingerprint: an OTA update only reaches binaries whose native layer

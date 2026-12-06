@@ -1,3 +1,4 @@
+import { liveTheme, themed, useThemeVersion } from "./liveTheme.ts";
 import {
   alertDots,
   alertJumpScope,
@@ -67,7 +68,15 @@ const SANS_SEMI = Platform.select({ ios: "Geist-SemiBold", default: "Geist_600Se
 const SESSION_NAME = { overnight: "overnight", pre: "pre-market", regular: "regular session", after: "after hours" } as const;
 /** Shared with the web's ReplayScrubber: a seek's target stays drawn until the rebuilt clock reaches it. */
 const HOLD_MS = 180_000;
-const SECONDARY_TEXT = "#c3c9d1";
+/**
+ * The replay bar's own surface steps (its design C shades, between the palette's), per theme
+ * (light mode, 2026-12-06): read during render, so they follow a theme change.
+ */
+const RB = themed(() =>
+  liveTheme().dark
+    ? { secondaryText: "#c3c9d1", base: "#11151a", bar: "#3a4350", bandRegular: "#182029", band: "#12161c", tick: "#8a929c", dot: "#6b7480", control: "#1e252e", tip: "#232b35" }
+    : { secondaryText: "#3a434d", base: "#eef1f4", bar: "#c3cad3", bandRegular: "#e1e6f6", band: "#eef1f4", tick: "#6b7480", dot: "#858e99", control: "#dfe4ea", tip: "#ffffff" },
+);
 /** The thin scrubber's drawn band; the touch area around it is taller (44 dp inline, 28 dp as the cover strip). */
 const MICRO_BAND = 16;
 
@@ -147,6 +156,7 @@ function Scrubber({
   micro?: boolean;
   height: number;
 }) {
+  useThemeVersion();
   const [width, setWidth] = useState(0);
   const [drag, setDrag] = useState<{ t: number; x: number } | null>(null);
   const [held, setHeld] = useState<{ t: number; from: number | null } | null>(null);
@@ -225,13 +235,13 @@ function Scrubber({
         <View style={StyleSheet.absoluteFill} {...track}>
           <View pointerEvents="none" style={[s.microBand, { top: bandTop }]}>
             {segments.map((seg) => (
-              <View key={seg.kind} style={{ height: "100%", width: `${(seg.to - seg.from) * 100}%`, backgroundColor: seg.kind === "regular" ? UI.row : "#11151a" }} />
+              <View key={seg.kind} style={{ height: "100%", width: `${(seg.to - seg.from) * 100}%`, backgroundColor: seg.kind === "regular" ? UI.row : RB.base }} />
             ))}
           </View>
           <View pointerEvents="none" style={[s.microBand, s.microBars, { top: bandTop }]}>
             {bars.map((b) => {
               const played = shown !== null && b.t < shown;
-              return <View key={b.t} style={[s.bar, { height: `${Math.round(b.h * 100)}%`, backgroundColor: played ? UI.accent : "#3a4350", opacity: played ? 0.7 : 0.8 }]} />;
+              return <View key={b.t} style={[s.bar, { height: `${Math.round(b.h * 100)}%`, backgroundColor: played ? UI.accent : RB.bar, opacity: played ? 0.7 : 0.8 }]} />;
             })}
           </View>
           {frac !== null && <Animated.View pointerEvents="none" style={[s.microTint, { top: bandTop }, tintStyle]} />}
@@ -255,8 +265,8 @@ function Scrubber({
       <View style={StyleSheet.absoluteFill} {...track}>
         <View pointerEvents="none" style={s.bands}>
           {segments.map((seg) => (
-            <View key={seg.kind} style={[s.band, { width: `${(seg.to - seg.from) * 100}%`, backgroundColor: seg.kind === "regular" ? "#182029" : "#12161c" }]}>
-              <Text numberOfLines={1} style={[s.bandLabel, short && s.bandLabelShort, { color: seg.kind === "regular" ? UI.textDim : "#8a929c" }]}>
+            <View key={seg.kind} style={[s.band, { width: `${(seg.to - seg.from) * 100}%`, backgroundColor: seg.kind === "regular" ? RB.bandRegular : RB.band }]}>
+              <Text numberOfLines={1} style={[s.bandLabel, short && s.bandLabelShort, { color: seg.kind === "regular" ? UI.textDim : RB.tick }]}>
                 {short ? seg.short : seg.label}
               </Text>
             </View>
@@ -264,7 +274,7 @@ function Scrubber({
         </View>
         <View pointerEvents="none" style={s.bars}>
           {bars.map((b) => (
-            <View key={b.t} style={[s.bar, { height: `${Math.round(b.h * 100)}%`, backgroundColor: shown !== null && b.t < shown ? UI.accent : "#3a4350", opacity: shown !== null && b.t < shown ? 0.8 : 1 }]} />
+            <View key={b.t} style={[s.bar, { height: `${Math.round(b.h * 100)}%`, backgroundColor: shown !== null && b.t < shown ? UI.accent : RB.bar, opacity: shown !== null && b.t < shown ? 0.8 : 1 }]} />
           ))}
         </View>
         {frac !== null && <Animated.View pointerEvents="none" style={[s.tint, tintStyle]} />}
@@ -302,6 +312,7 @@ function Scrubber({
 }
 
 function Chip({ label, a11y, dot, disabled, onPress, height, round }: { label: string; a11y: string; dot: string; disabled: boolean; onPress: () => void; height: number; round?: boolean }) {
+  useThemeVersion();
   return (
     <Pressable
       accessibilityRole="button"
@@ -320,6 +331,7 @@ function Chip({ label, a11y, dot, disabled, onPress, height, round }: { label: s
 
 /** A 44 dp square button of the compact row (Prev/Next alert, more). */
 function IconButton({ icon, a11y, disabled, onPress, badge, quiet, expanded }: { icon: "alertPrev" | "alertNext" | "more"; a11y: string; disabled?: boolean; onPress: () => void; badge?: string; quiet?: boolean; expanded?: boolean }) {
+  useThemeVersion();
   return (
     <Pressable
       accessibilityRole="button"
@@ -338,6 +350,7 @@ function IconButton({ icon, a11y, disabled, onPress, badge, quiet, expanded }: {
 
 /** The phone's replay bar. See the file comment; the web twin is chart-web ReplayBar. */
 export function ReplayBar(p: ReplayBarProps) {
+  useThemeVersion();
   const { clock, bands, candles, symbol, alerts = [], width, expanded, onExpandedChange } = p;
   const layout = nativeReplayLayout(width);
   const cover = layout === "cover";
@@ -370,7 +383,7 @@ export function ReplayBar(p: ReplayBarProps) {
   const nextJump = { a11y: next ? `Next alert: ${alertLabel(next, true)}` : "No later alert", target: next?.t ?? null, sym: scope.any ? next?.symbol : undefined };
   const chipH = cover ? 36 : 40;
   const jumps = [
-    { key: "start", label: "04:00", a11y: "Jump to 04:00, the pre-market open", dot: "#6b7480", target: span?.start ?? null, sym: undefined },
+    { key: "start", label: "04:00", a11y: "Jump to 04:00, the pre-market open", dot: RB.dot, target: span?.start ?? null, sym: undefined },
     { key: "open", label: "09:30 open", a11y: "Jump to 09:30, the regular open", dot: UI.textDim, target: open, sym: undefined },
     { key: "prev", label: `‹ Prev alert${any}`, dot: REPLAY_ALERT_COLOR.fast, ...prevJump },
     { key: "next", label: `Next alert${any} ›`, dot: REPLAY_ALERT_COLOR.fast, ...nextJump },
@@ -527,7 +540,7 @@ export function ReplayBar(p: ReplayBarProps) {
   );
 }
 
-const s = StyleSheet.create({
+const s = themed(() => StyleSheet.create({
   card: { backgroundColor: UI.panel },
   // The cover strip sits flush over the row (28 + 44 + 8 dp); the inline row is 44 dp with 10 above and below.
   cardCover: { paddingHorizontal: 8, paddingBottom: 8, borderRadius: 16 },
@@ -544,24 +557,24 @@ const s = StyleSheet.create({
   disabled: { opacity: 0.4 },
   quiet: { backgroundColor: "transparent" },
   play: { width: 44, height: 44, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: UI.accent },
-  iconButton: { width: 44, height: 44, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: "#1e252e" },
+  iconButton: { width: 44, height: 44, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: RB.control },
   badge: { position: "absolute", bottom: 3, color: UI.textDim, fontFamily: SANS, fontSize: 8 },
-  speedChip: { minWidth: 44, height: 44, paddingHorizontal: 8, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: "#1e252e" },
+  speedChip: { minWidth: 44, height: 44, paddingHorizontal: 8, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: RB.control },
   speedChipText: { color: UI.text, fontFamily: SANS_SEMI, fontSize: 13, fontVariant: ["tabular-nums"] },
   clock: { gap: 4, minWidth: 0, flexShrink: 1 },
   time: { color: UI.text, fontFamily: MONO, fontVariant: ["tabular-nums"] },
   progress: { color: UI.textDim, fontFamily: SANS, fontSize: 12 },
   progressSmall: { fontSize: 10 },
-  control: { height: 44, paddingHorizontal: 12, borderRadius: 12, backgroundColor: "#1e252e", flexDirection: "row", alignItems: "center", gap: 8, minWidth: 0 },
+  control: { height: 44, paddingHorizontal: 12, borderRadius: 12, backgroundColor: RB.control, flexDirection: "row", alignItems: "center", gap: 8, minWidth: 0 },
   controlText: { color: UI.text, fontFamily: SANS, fontSize: 13, flexShrink: 1 },
-  chip: { paddingHorizontal: 12, backgroundColor: "#1e252e", flexDirection: "row", alignItems: "center", gap: 6 },
+  chip: { paddingHorizontal: 12, backgroundColor: RB.control, flexDirection: "row", alignItems: "center", gap: 6 },
   chipDot: { width: 6, height: 6, borderRadius: 3 },
-  chipText: { color: SECONDARY_TEXT, fontFamily: SANS, fontSize: 12 },
-  speeds: { flexDirection: "row", padding: 3, gap: 2, backgroundColor: "#1e252e", borderRadius: 12, alignSelf: "stretch" },
+  chipText: { color: RB.secondaryText, fontFamily: SANS, fontSize: 12 },
+  speeds: { flexDirection: "row", padding: 3, gap: 2, backgroundColor: RB.control, borderRadius: 12, alignSelf: "stretch" },
   speed: { flex: 1, height: 38, alignItems: "center", justifyContent: "center", borderRadius: 9 },
   speedText: { fontFamily: SANS_SEMI, fontSize: 13, fontVariant: ["tabular-nums"] },
   scrubber: { position: "relative" },
-  empty: { borderRadius: 8, backgroundColor: "#12161c", alignItems: "center", justifyContent: "center" },
+  empty: { borderRadius: 8, backgroundColor: RB.band, alignItems: "center", justifyContent: "center" },
   microEmpty: { flex: 1, alignItems: "center", justifyContent: "center" },
   microBand: { position: "absolute", left: 0, right: 0, height: MICRO_BAND, flexDirection: "row", borderRadius: 5, overflow: "hidden" },
   microBars: { alignItems: "flex-end", gap: 1, paddingHorizontal: 1 },
@@ -578,12 +591,12 @@ const s = StyleSheet.create({
   bar: { flex: 1, borderTopLeftRadius: 2, borderTopRightRadius: 2 },
   tint: { position: "absolute", left: 0, top: 0, bottom: 18, backgroundColor: UI.accent, opacity: 0.07, borderTopLeftRadius: 8, borderBottomLeftRadius: 8 },
   ticks: { position: "absolute", left: 0, right: 0, bottom: 0, height: 14 },
-  tick: { position: "absolute", top: 0, width: 34, color: "#8a929c", fontFamily: MONO, fontSize: 10 },
+  tick: { position: "absolute", top: 0, width: 34, color: RB.tick, fontFamily: MONO, fontSize: 10 },
   dotHit: { position: "absolute", top: 16, width: 20, height: 20, alignItems: "center", justifyContent: "center" },
   dot: { width: 8, height: 8, borderRadius: 4 },
   head: { position: "absolute", top: 0, bottom: 14, width: 0 },
   headLine: { position: "absolute", top: -4, bottom: 0, left: -1, width: 2, borderRadius: 1, backgroundColor: UI.text },
   handle: { position: "absolute", top: -10, left: -10, width: 20, height: 20, borderRadius: 10, backgroundColor: UI.text, shadowColor: "#000", shadowOpacity: 0.4, shadowRadius: 8, shadowOffset: { width: 0, height: 2 }, elevation: 4 },
-  tip: { position: "absolute", flexDirection: "row", gap: 8, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 8, backgroundColor: "#232b35", elevation: 6 },
+  tip: { position: "absolute", flexDirection: "row", gap: 8, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 8, backgroundColor: RB.tip, elevation: 6 },
   tipText: { color: UI.text, fontFamily: SANS, fontSize: 11 },
-});
+}));

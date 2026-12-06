@@ -1,6 +1,7 @@
 import {
   alertDisplay,
   etDayKey,
+  expiryText,
   isActiveAlert,
   metaText,
   newAlert,
@@ -9,14 +10,15 @@ import {
   type AlertDisplayKind,
   type AlertRule,
 } from "@stockwatcher/app-state";
-import { etParts, etToUtc, formatEtDate, formatEtTime } from "@stockwatcher/chart-core";
-import { Icon, Segmented, Sheet, UI } from "@stockwatcher/chart-native";
-import type { AlertEventWire } from "@stockwatcher/shared";
+import { etParts, etToUtc, formatEtDate, formatEtTime, withAlpha } from "@stockwatcher/chart-core";
+import { themed, Icon, Segmented, Sheet, UI, useThemeVersion } from "@stockwatcher/chart-native";
+import { activityDeliveredGlyph, alertRowGlyphs, type AlertEventWire } from "@stockwatcher/shared";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { deleteAlert, openAlertSheet } from "../alerts/actions";
+import { Glyph } from "../glyphs/Glyph";
 import { useReducedMotion } from "../motion/useReducedMotion";
 import { openTickerChart } from "../navigation/ref";
 import { enablePush, pushToken, subscribePushToken } from "../notifications/push";
@@ -27,22 +29,29 @@ import { colors, fonts } from "../theme";
 const DAY_MS = 86_400_000;
 
 /** State chips: tinted surfaces, never a border; accent only for "Armed", the good tone for "Fired". */
-const CHIP: Readonly<Record<AlertDisplayKind, { bg: string; fg: string }>> = {
-  armed: { bg: "rgba(139,156,255,0.16)", fg: "#b3beff" },
+const CHIP: Readonly<Record<AlertDisplayKind, { bg: string; fg: string }>> = themed(() => ({
+  armed: { bg: withAlpha(UI.accent, 0.16), fg: UI.accentText },
   cooling: { bg: colors.bgRow, fg: colors.textDim },
   snoozed: { bg: colors.bgRow, fg: colors.textFaint },
   fired: { bg: colors.goodBg, fg: colors.good },
   expired: { bg: colors.bgRow, fg: colors.textFaint },
   // The drawing is gone: the warning status (the alert silently watches nothing), worded.
   orphaned: { bg: colors.warningBg, fg: colors.warning },
-};
+}));
 
 /**
  * The Alerts tab (approved design, "Alerts on the phone"): every alert with its state, a New
  * alert button, the phone budget, and Activity (fires and hold-backs, with the reason). It reads
  * the app store only: the dashboard's always-mounted connection brings the frames.
+ *
+ * "Visual, not numeric" (owner, 2026-12-06; shared alertRowGlyphs, the web's twin): a price
+ * rule's direction is a glyph with its level kept as typed text; repeat, the session pills and an
+ * expiry ring replace the meta words, and only what no glyph holds ("snoozed until 10:45",
+ * "modelled band") stays as a faint note. No live price per alert here (yet), so no proximity
+ * glyph. Activity keeps its exact times (a log, decision 9) and gains the delivery glyph.
  */
 export function AlertsScreen() {
+  useThemeVersion();
   const [ready, setReady] = useState(false);
   useEffect(() => {
     void loadAppStore().then(() => setReady(true));
@@ -52,6 +61,7 @@ export function AlertsScreen() {
 }
 
 function Alerts() {
+  useThemeVersion();
   const insets = useSafeAreaInsets();
   const reducedMotion = useReducedMotion();
   const rules = useApp((s) => s.alerts);
@@ -112,11 +122,16 @@ function Alerts() {
           ) : (
             ordered.map((r) => {
               const d = alertDisplay(r, states[r.id], now);
+              const meta = metaText(r, now);
+              // The meta's words no glyph holds: after the fire mode and sessions, minus the expiry (its ring).
+              const note = meta.split(" · ").slice(2).filter((p) => !p.startsWith("expires ")).join(" · ");
+              const snoozed = r.snoozeUntil !== null && r.snoozeUntil > now;
+              const g = alertRowGlyphs(r, now, r.expiresAt !== null && !snoozed ? `expires ${expiryText(r.expiresAt, now)}` : null);
               return (
                 <Pressable
                   key={r.id}
                   accessibilityRole="button"
-                  accessibilityLabel={`${r.symbol}: ${shortConditionText(r.rule)}, ${d.label}`}
+                  accessibilityLabel={`${r.symbol}: ${shortConditionText(r.rule)}, ${meta}, ${d.label}`}
                   accessibilityHint="Opens the alert; long-press for more"
                   onPress={() => openAlertSheet(r, { editId: r.id })}
                   onLongPress={() => setMenu(r)}
@@ -126,13 +141,28 @@ function Alerts() {
                   <Pressable accessibilityRole="button" accessibilityLabel={`${r.symbol}, open chart`} onPress={() => openTickerChart(r.symbol)} hitSlop={8} style={({ pressed }) => pressed && { opacity: 0.6 }}>
                     <Text style={styles.ticker}>{r.symbol}</Text>
                   </Pressable>
-                  <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                    <Text style={styles.rule} numberOfLines={1}>
-                      {shortConditionText(r.rule)}
-                    </Text>
-                    <Text style={styles.small} numberOfLines={1}>
-                      {metaText(r, now)}
-                    </Text>
+                  <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+                    {g.cross && g.level ? (
+                      <View style={styles.glyphLine} testID="alert-rule">
+                        <Glyph g={g.cross} testID="alert-cross" />
+                        <Text style={styles.level}>{g.level}</Text>
+                        <Glyph g={g.proximity} />
+                      </View>
+                    ) : (
+                      <Text style={styles.rule} numberOfLines={1}>
+                        {shortConditionText(r.rule)}
+                      </Text>
+                    )}
+                    <View style={styles.glyphLine}>
+                      <Glyph g={g.repeat} testID="alert-repeat" />
+                      <Glyph g={g.sessions} testID="alert-sessions" />
+                      <Glyph g={g.expiry} testID="alert-expiry" />
+                      {note ? (
+                        <Text style={[styles.small, styles.shrink]} numberOfLines={1}>
+                          {note}
+                        </Text>
+                      ) : null}
+                    </View>
                   </View>
                   <Text style={[styles.chip, { backgroundColor: CHIP[d.kind].bg, color: CHIP[d.kind].fg }]}>{d.kind === "cooling" ? "Cooling" : d.label}</Text>
                 </Pressable>
@@ -185,6 +215,7 @@ function tomorrowMorning(now: number): number {
 }
 
 function RowActions({ r, now, close }: { r: AlertRule; now: number; close: () => void }) {
+  useThemeVersion();
   const app = appActions();
   const states = useApp((s) => s.alertStates);
   const d = alertDisplay(r, states[r.id], now);
@@ -217,6 +248,7 @@ function RowActions({ r, now, close }: { r: AlertRule; now: number; close: () =>
 }
 
 function ActivityList({ events, now }: { events: readonly AlertEventWire[]; now: number }) {
+  useThemeVersion();
   if (events.length === 0) return <Text style={styles.empty}>Fired alerts and every hold-back, with the reason, show here for 30 days.</Text>;
   const today = etDayKey(now);
   return (
@@ -225,6 +257,7 @@ function ActivityList({ events, now }: { events: readonly AlertEventWire[]; now:
         const key = etDayKey(e.t);
         const head = i === 0 || etDayKey(events[i - 1]!.t) !== key ? (key === today ? "Today" : formatEtDate(e.t)) : null;
         const held = e.kind === "held" || e.phone === "held" || e.phone === "failed";
+        const delivered = activityDeliveredGlyph(e);
         return (
           <View key={e.id}>
             {head && <Text style={styles.dayHead}>{head}</Text>}
@@ -238,10 +271,13 @@ function ActivityList({ events, now }: { events: readonly AlertEventWire[]; now:
             >
               <Text style={styles.time}>{formatEtTime(e.t)}</Text>
               <View style={{ flex: 1, gap: 2 }}>
-                <Text style={styles.rule}>
-                  <Text style={styles.ticker}>{`${e.symbol}  `}</Text>
-                  {e.text}
-                </Text>
+                <View style={styles.glyphLine}>
+                  <Text style={[styles.rule, styles.shrink]}>
+                    <Text style={styles.ticker}>{`${e.symbol}  `}</Text>
+                    {e.text}
+                  </Text>
+                  <Glyph g={delivered} testID="activity-delivery" />
+                </View>
                 <Text style={[styles.small, held && { color: colors.warning }]}>{e.note}</Text>
               </View>
             </Pressable>
@@ -252,7 +288,7 @@ function ActivityList({ events, now }: { events: readonly AlertEventWire[]; now:
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg, paddingHorizontal: 6, gap: 10 },
   header: { flexDirection: "row", alignItems: "center", gap: 10 },
   title: { color: colors.text, fontFamily: fonts.semibold, fontSize: 20, flexShrink: 0 },
@@ -263,6 +299,9 @@ const styles = StyleSheet.create({
   row: { minHeight: 56, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 12, backgroundColor: colors.bgPanel },
   ticker: { color: colors.text, fontFamily: fonts.semibold, fontSize: 13, fontVariant: ["tabular-nums"], minWidth: 52 },
   rule: { color: colors.text, fontSize: 13 },
+  level: { color: colors.text, fontSize: 13, fontFamily: fonts.semibold, fontVariant: ["tabular-nums"] },
+  glyphLine: { flexDirection: "row", alignItems: "center", gap: 8, minWidth: 0 },
+  shrink: { flexShrink: 1 },
   small: { color: colors.textFaint, fontSize: 11.5 },
   chip: { fontSize: 11, fontFamily: fonts.semibold, paddingHorizontal: 9, paddingVertical: 3, borderRadius: 11, overflow: "hidden" },
   empty: { color: colors.textFaint, fontSize: 13, paddingVertical: 8 },
@@ -272,9 +311,10 @@ const styles = StyleSheet.create({
   time: { color: colors.textDim, fontSize: 12, fontVariant: ["tabular-nums"], width: 44 },
   action: { minHeight: 48, flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 14, borderRadius: 12, backgroundColor: UI.row },
   actionText: { color: UI.text, fontSize: 14, fontWeight: "500" },
-});
+}));
 
 /** chart-native Segmented, filled, each option named by its label for screen readers. */
 function Seg<T extends string>({ value, onChange, options }: { value: T; onChange: (v: T) => void; options: readonly { value: T; label: string }[] }) {
+  useThemeVersion();
   return <Segmented fill value={value} onChange={onChange} options={options.map((o) => ({ ...o, a11y: o.label }))} />;
 }

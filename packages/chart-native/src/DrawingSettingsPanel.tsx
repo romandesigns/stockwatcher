@@ -1,3 +1,4 @@
+import { themed, useThemeVersion } from "./liveTheme.ts";
 import {
   DEFAULT_DRAWING_SETTINGS,
   DEFAULT_TOOLBOX_PHONE,
@@ -37,6 +38,7 @@ const noop = () => {};
 const PREVIEW_BORDER = 1;
 
 export function DrawingSettingsPanel({ settings, onChange, reducedMotion }: { settings: DrawingSettings; onChange: (s: DrawingSettings) => void; reducedMotion?: boolean }) {
+  useThemeVersion();
   const [previewWidth, setPreviewWidth] = useState(0);
   return (
     <ScrollView showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 14, paddingBottom: 8 }}>
@@ -96,6 +98,7 @@ export function DrawingSettingsPanel({ settings, onChange, reducedMotion }: { se
 }
 
 function ItemRow({ item, on, onToggle, reducedMotion }: { item: ToolboxItemInfo; on: boolean; onToggle: () => void; reducedMotion?: boolean }) {
+  useThemeVersion();
   const locked = !!item.locked;
   return (
     <Pressable
@@ -134,12 +137,16 @@ const THUMB = 16;
  * raised track with a dim one; the accent stays on the active tab.
  */
 function Toggle({ on, disabled, reducedMotion }: { on: boolean; disabled?: boolean; reducedMotion?: boolean }) {
+  useThemeVersion();
   const v = useSharedValue(on ? 1 : 0);
   useEffect(() => {
     v.value = withTiming(on ? 1 : 0, { duration: reducedMotion ? 0 : 150 });
   }, [on, reducedMotion, v]);
-  const track = useAnimatedStyle(() => ({ backgroundColor: interpolateColor(v.value, [0, 1], [UI.raised, UI.text]) }));
-  const thumb = useAnimatedStyle(() => ({ transform: [{ translateX: v.value * (TRACK_W - THUMB - 4) }], backgroundColor: interpolateColor(v.value, [0, 1], [UI.textDim, UI.bg]) }));
+  // Plain strings into the worklets: UI is a live proxy (liveTheme.ts), which cannot cross to the
+  // UI thread; read per render, so a theme change rebuilds them.
+  const [raised, text, dim, bg] = [UI.raised, UI.text, UI.textDim, UI.bg];
+  const track = useAnimatedStyle(() => ({ backgroundColor: interpolateColor(v.value, [0, 1], [raised, text]) }));
+  const thumb = useAnimatedStyle(() => ({ transform: [{ translateX: v.value * (TRACK_W - THUMB - 4) }], backgroundColor: interpolateColor(v.value, [0, 1], [dim, bg]) }));
   return (
     <Animated.View style={[s.track, track, disabled && { opacity: 0.5 }]} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
       <Animated.View style={[s.thumb, thumb]} />
@@ -149,6 +156,7 @@ function Toggle({ on, disabled, reducedMotion }: { on: boolean; disabled?: boole
 
 /** Reset for the panel's heading; dimmed (not removed) when already default, so the heading never shifts. */
 export function DrawingSettingsReset({ settings, onChange }: { settings: DrawingSettings; onChange: (s: DrawingSettings) => void }) {
+  useThemeVersion();
   const isDefault = isDefaultDrawingSettings(settings);
   return (
     <Pressable accessibilityRole="button" accessibilityLabel="Reset drawing settings to defaults" accessibilityState={{ disabled: isDefault }} disabled={isDefault} onPress={() => onChange({ ...DEFAULT_DRAWING_SETTINGS, hidden: [] })} hitSlop={8} style={({ pressed }) => [s.reset, isDefault && { opacity: 0.4 }, pressed && { backgroundColor: UI.raised }]}>
@@ -163,7 +171,7 @@ export function drawingSettingsSection(settings: DrawingSettings, onChange: (s: 
   return { ...info, scrolls: true, action: <DrawingSettingsReset settings={settings} onChange={onChange} />, render: () => <DrawingSettingsPanel settings={settings} onChange={onChange} reducedMotion={reducedMotion} /> };
 }
 
-const s = StyleSheet.create({
+const s = themed(() => StyleSheet.create({
   label: { color: UI.textFaint, fontSize: 11, paddingHorizontal: 4 },
   preview: { minHeight: 56, alignItems: "center", justifyContent: "center" },
   groupHead: { flexDirection: "row", alignItems: "center", gap: 6, paddingBottom: 2 },
@@ -178,4 +186,4 @@ const s = StyleSheet.create({
   track: { width: TRACK_W, height: TRACK_H, borderRadius: TRACK_H / 2, padding: 2, justifyContent: "center" },
   thumb: { width: THUMB, height: THUMB, borderRadius: THUMB / 2 },
   reset: { backgroundColor: UI.row, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 5 },
-});
+}));

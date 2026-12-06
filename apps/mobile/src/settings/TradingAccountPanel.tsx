@@ -1,6 +1,6 @@
 import { alpacaUnavailable, type BrokerStatus, type LiveAccount } from "@stockwatcher/app-state";
 import type { IconName } from "@stockwatcher/chart-core";
-import { Icon, playHaptic, UI } from "@stockwatcher/chart-native";
+import { themed, Icon, playHaptic, UI, useThemeVersion } from "@stockwatcher/chart-native";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 const OPTIONS: readonly { value: LiveAccount; icon: IconName; name: string; description: string }[] = [
@@ -30,6 +30,7 @@ function statusLine(st: BrokerStatus): { text: string; color: string } | null {
  * go to. Replay always uses the simulator. The chosen row spends the accent on its icon and check.
  */
 export function TradingAccountPanel({ account, status, onChange }: { account: LiveAccount; status: BrokerStatus; onChange: (a: LiveAccount) => void }) {
+  useThemeVersion();
   return (
     <View accessibilityRole="radiogroup" style={s.list}>
       {OPTIONS.map((o) => {
@@ -64,11 +65,11 @@ export function TradingAccountPanel({ account, status, onChange }: { account: Li
   );
 }
 
-const s = StyleSheet.create({
+const s = themed(() => StyleSheet.create({
   list: { gap: 4 },
   row: { minHeight: 56, flexDirection: "row", alignItems: "flex-start", gap: 12, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 10 },
   text: { flex: 1, gap: 2 },
   name: { color: UI.text, fontSize: 15, fontWeight: "500" },
   description: { color: UI.textFaint, fontSize: 12, lineHeight: 16 },
   foot: { paddingHorizontal: 12, paddingTop: 4 },
-});
+}));

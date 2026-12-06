@@ -1,41 +1,5 @@
-import {
-  formatEtTime,
-  formatSize,
-  LAYER_IDS,
-  LAYER_INFO,
-  LAYER_SWATCHES,
-  type LayerId,
-  type ChartLayers,
-  type FillMark,
-  type PaperState,
-  brokerLabel,
-  brokerOf,
-  canAddIndicator,
-  DEFAULT_CHART_THEME,
-  INDICATOR_GLYPHS,
-  indicatorInfo,
-  indicatorLabel,
-  indicatorMenuColor,
-  replaceIndicator,
-  type ChartTheme,
-  MAX_OVERLAYS,
-  MAX_PANES,
-  formatPrice,
-  INDICATOR_PLACEMENT,
-  INDICATOR_PRESETS,
-  orderTypeAt,
-  priceDecimals,
-  snapPrice,
-  toggleIndicator,
-  TRADE_SIZES,
-  type IndicatorColorActions,
-  type IndicatorSpec,
-  type OrderPlace,
-  type OrderSide,
-  type OrderType,
-  type PriceScaleType,
-  type ProfileWire,
-} from "@stockwatcher/chart-core";
+import { themed, useChartTheme, useThemeVersion } from "./liveTheme.ts";
+import { brokerLabel, brokerOf, canAddIndicator, type ChartLayers, type ChartTheme, type FillMark, formatEtTime, formatPrice, formatSize, INDICATOR_GLYPHS, INDICATOR_PLACEMENT, INDICATOR_PRESETS, type IndicatorColorActions, indicatorInfo, indicatorLabel, indicatorMenuColor, type IndicatorSpec, LAYER_IDS, LAYER_INFO, LAYER_SWATCHES, type LayerId, MAX_OVERLAYS, MAX_PANES, type OrderPlace, type OrderSide, type OrderType, orderTypeAt, type PaperState, priceDecimals, type PriceScaleType, type ProfileWire, replaceIndicator, snapPrice, toggleIndicator, TRADE_SIZES, withAlpha } from "@stockwatcher/chart-core";
 import { useEffect, useState, type ReactNode } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -55,6 +19,7 @@ import { IndicatorSettings } from "./IndicatorSettings.tsx";
  * sheet pops a section first. The backdrop tap still calls onClose.
  */
 export function Sheet({ open, onClose, onBack, title, badge, children, reducedMotion, tall }: { open: boolean; onClose: () => void; onBack?: () => void; title: string; badge?: ReactNode; children: ReactNode; reducedMotion?: boolean; tall?: boolean }) {
+  useThemeVersion();
   // The modal draws under Android's translucent navigation bar: pad by its real height, so the last row
   // is never under the gesture handle.
   const insets = useSafeAreaInsets();
@@ -81,6 +46,7 @@ export function Sheet({ open, onClose, onBack, title, badge, children, reducedMo
  * faded while it is off, as an off indicator's glyph is.
  */
 function LayerSwatch({ id, on }: { id: LayerId; on: boolean }) {
+  useThemeVersion();
   return (
     <View style={{ opacity: on ? 1 : 0.5 }}>
       <Icon def={LAYER_SWATCHES[id]} color={on ? UI.accent : UI.text} />
@@ -90,6 +56,7 @@ function LayerSwatch({ id, on }: { id: LayerId; on: boolean }) {
 
 /** An indicator's glyph (shared with chart-web through chart-core), both tones tinted with its line colour. */
 function Glyph({ kind, color }: { kind: IndicatorSpec["kind"]; color: string }) {
+  useThemeVersion();
   return <Icon def={{ w: 16, h: 16, strokeWidth: 1.5, paths: INDICATOR_GLYPHS[kind] }} color={color} size={18} />;
 }
 
@@ -118,7 +85,7 @@ export function IndicatorSheet({
   indicators,
   onChange,
   colorActions,
-  theme = DEFAULT_CHART_THEME,
+  theme: themeProp,
   macdStyles = false,
   reducedMotion,
 }: {
@@ -134,6 +101,10 @@ export function IndicatorSheet({
   macdStyles?: boolean;
   reducedMotion?: boolean;
 }) {
+  useThemeVersion();
+  // The live theme (light mode, 2026-12-06) unless the caller passes its own.
+  const liveChart = useChartTheme();
+  const theme = themeProp ?? liveChart;
   const seriesColors = [theme.series1, theme.series2, theme.series3];
   const on = new Set(indicators.map((x) => x.id));
   // The indicator whose settings show in the sheet (by id), else the list; back returns to the list.
@@ -274,6 +245,7 @@ export function AxisSheet({
   onAlertAt?: () => void;
   reducedMotion?: boolean;
 }) {
+  useThemeVersion();
   const close = (f: () => void) => () => {
     f();
     onClose();
@@ -367,6 +339,7 @@ export function OrderTicketSheet({
   /** The account's state: its badge and (Alpaca paper) buying power. */
   account?: PaperState | null;
 }) {
+  useThemeVersion();
   const alpaca = brokerOf(account) === "alpaca_paper";
   const [side, setSide] = useState<OrderSide>("buy");
   const [type, setType] = useState<Exclude<OrderType, "stop_limit">>("market");
@@ -423,8 +396,8 @@ export function OrderTicketSheet({
           value={side}
           onChange={changeSide}
           options={[
-            { value: "buy", label: "Buy", a11y: "Buy", tint: UI.good, activeBg: "rgba(63,185,122,0.16)" },
-            { value: "sell", label: "Sell", a11y: "Sell", tint: UI.critical, activeBg: "rgba(240,100,92,0.16)" },
+            { value: "buy", label: "Buy", a11y: "Buy", tint: UI.good, activeBg: withAlpha(UI.good, 0.16) },
+            { value: "sell", label: "Sell", a11y: "Sell", tint: UI.critical, activeBg: withAlpha(UI.critical, 0.16) },
           ]}
         />
         <Segmented
@@ -484,8 +457,8 @@ export function OrderTicketSheet({
   );
 }
 
-const s = StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.45)" },
+const s = themed(() => StyleSheet.create({
+  backdrop: { flex: 1, backgroundColor: UI.scrim },
   sheet: { backgroundColor: UI.panel, borderTopLeftRadius: 16, borderTopRightRadius: 16, paddingHorizontal: 16, paddingTop: 8, paddingBottom: 28, maxHeight: "75%" },
   tall: { height: "92%", maxHeight: "92%" },
   grabber: { alignSelf: "center", width: 36, height: 4, borderRadius: 2, backgroundColor: UI.raised, marginBottom: 10 },
@@ -493,7 +466,7 @@ const s = StyleSheet.create({
   priceChip: { color: UI.text, fontSize: 12, fontVariant: ["tabular-nums"], backgroundColor: UI.bg, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3, overflow: "hidden" },
   actionRow: { minHeight: 48, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 12, backgroundColor: UI.row },
   actionText: { color: UI.text, fontSize: 14, fontWeight: "500", flex: 1 },
-  onChip: { color: UI.accent, fontSize: 12, fontWeight: "600", backgroundColor: "rgba(139,156,255,0.14)", borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3, overflow: "hidden" },
+  onChip: { color: UI.accent, fontSize: 12, fontWeight: "600", backgroundColor: withAlpha(UI.accent, 0.14), borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3, overflow: "hidden" },
   halfAction: { flex: 1, height: 44, borderRadius: 12, backgroundColor: UI.row, alignItems: "center", justifyContent: "center" },
   halfText: { fontSize: 14, fontWeight: "600" },
   turnOn: { borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6, backgroundColor: UI.raised },
@@ -516,7 +489,7 @@ const s = StyleSheet.create({
   tile: { width: 36, height: 36, borderRadius: 9, alignItems: "center", justifyContent: "center" },
   indName: { color: UI.text, fontSize: 14, fontWeight: "500" },
   // A translucent chip reads on a row at rest (panel) and while it is pressed (raised colour).
-  chip: { color: UI.textDim, fontSize: 10, backgroundColor: "rgba(228,232,237,0.08)", borderRadius: 4, paddingHorizontal: 4, paddingVertical: 1, overflow: "hidden", fontVariant: ["tabular-nums"] },
+  chip: { color: UI.textDim, fontSize: 10, backgroundColor: withAlpha(UI.text, 0.08), borderRadius: 4, paddingHorizontal: 4, paddingVertical: 1, overflow: "hidden", fontVariant: ["tabular-nums"] },
   indDesc: { color: UI.textFaint, fontSize: 11 },
   gear: { width: 44, height: 44, borderRadius: 10, alignItems: "center", justifyContent: "center" },
   profile: { gap: 6, paddingBottom: 6 },
@@ -533,7 +506,7 @@ const s = StyleSheet.create({
   big: { flex: 1, height: 52, borderRadius: 12 },
   bigText: { fontSize: 15, fontWeight: "600" },
   mid: { flex: 1, height: 40, backgroundColor: UI.row, borderRadius: 10 },
-});
+}));
 
 /** The context layers as switches (halts, LULD, key levels, fills), the phone's twin of chart-web's LayersMenu. */
 /**
@@ -565,6 +538,7 @@ export function LayersSheet({
   profileBin?: number;
   onProfileBinChange?: (bin: number) => void;
 }) {
+  useThemeVersion();
   const va = profile?.valueArea ?? null;
   const onCount = layerIds.filter((id) => layers[id]).length;
   return (
@@ -631,6 +605,7 @@ const ROLE: Record<string, string> = { take_profit: "TP", stop_loss: "SL", entry
 
 /** This symbol's simulated fills, newest first, with realized P&L: the bottom of the order ticket. */
 export function TradeHistory({ fills, realized }: { fills: readonly FillMark[]; realized: number }) {
+  useThemeVersion();
   const list = [...fills].reverse().slice(0, 30);
   return (
     <View style={s.history} accessibilityLabel="Trade history">
@@ -693,6 +668,7 @@ export function QuickTradeSheet({
   reducedMotion?: boolean;
   account?: PaperState | null;
 }) {
+  useThemeVersion();
   const buyType = last === null ? "limit" : orderTypeAt("buy", price, last);
   const sellType = last === null ? "limit" : orderTypeAt("sell", price, last);
   const p = formatPrice(price);
@@ -724,10 +700,10 @@ export function QuickTradeSheet({
         </View>
         <View style={{ gap: 8 }}>
           <View style={{ flexDirection: "row", gap: 8 }}>
-            <ToolButton label={`Buy ${buyType} ${qty} at ${p}`} onPress={act(() => onOrder("buy", buyType))} style={[s.big, { backgroundColor: "rgba(63,185,122,0.16)" }]}>
+            <ToolButton label={`Buy ${buyType} ${qty} at ${p}`} onPress={act(() => onOrder("buy", buyType))} style={[s.big, { backgroundColor: withAlpha(UI.good, 0.16) }]}>
               <Text style={[s.bigText, { color: UI.good }]}>{`Buy ${buyType}`}</Text>
             </ToolButton>
-            <ToolButton label={`Sell ${sellType} ${qty} at ${p}`} onPress={act(() => onOrder("sell", sellType))} style={[s.big, { backgroundColor: "rgba(240,100,92,0.16)" }]}>
+            <ToolButton label={`Sell ${sellType} ${qty} at ${p}`} onPress={act(() => onOrder("sell", sellType))} style={[s.big, { backgroundColor: withAlpha(UI.critical, 0.16) }]}>
               <Text style={[s.bigText, { color: UI.critical }]}>{`Sell ${sellType}`}</Text>
             </ToolButton>
           </View>

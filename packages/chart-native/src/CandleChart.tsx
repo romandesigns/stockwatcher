@@ -1,3 +1,4 @@
+import { themed, useChartTheme, useThemeVersion } from "./liveTheme.ts";
 import { Canvas, Picture } from "@shopify/react-native-skia";
 import {
   applyGesture,
@@ -38,7 +39,6 @@ import {
   serverIndicatorResults,
   classicMacd,
   needsIndicatorHistory,
-  DEFAULT_CHART_THEME,
   defaultViewport,
   describeSlot,
   DRAWING_HIT_PX,
@@ -327,7 +327,7 @@ export function CandleChart({
   settingsFromRemote = false,
   drawingSettings = DEFAULT_DRAWING_SETTINGS,
   options,
-  theme = DEFAULT_CHART_THEME,
+  theme: themeProp,
   barSpacing = 9,
   symbol = "",
   toolbar = false,
@@ -370,6 +370,10 @@ export function CandleChart({
   initialFocus,
   volumeShelves,
 }: CandleChartProps) {
+  useThemeVersion();
+  // The live theme (light mode, 2026-12-06) unless the caller passes its own.
+  const liveChart = useChartTheme();
+  const theme = themeProp ?? liveChart;
   // Price alerts: a line being dragged by its handle (drawn at its new price until the lift), and
   // the quick sheet's draft (keyed per opening).
   const [alertDrag, setAlertDrag] = useState<{ id: string; price: number; deleting: boolean } | null>(null);
@@ -1235,7 +1239,7 @@ export function CandleChart({
   );
 }
 
-const s = StyleSheet.create({
+const s = themed(() => StyleSheet.create({
   root: { minHeight: 0, gap: 6 },
   indicatorNote: { position: "absolute", fontSize: 11, color: UI.textDim, backgroundColor: UI.bg, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4, overflow: "hidden" },
   toolbar: { flexDirection: "row", alignItems: "center", gap: 4, flexWrap: "wrap" },
@@ -1258,4 +1262,4 @@ const s = StyleSheet.create({
   autoText: { color: UI.textDim, fontSize: 11, fontWeight: "700", fontVariant: ["tabular-nums"] },
   latestButton: { width: 40, height: 40, borderRadius: 20, backgroundColor: UI.panel, alignItems: "center", justifyContent: "center", shadowColor: "#000", shadowOpacity: 0.35, shadowRadius: 8, shadowOffset: { width: 0, height: 2 }, elevation: 6 },
   plan: { position: "absolute", left: 0, right: 0, bottom: 0 },
-});
+}));

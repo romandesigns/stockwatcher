@@ -1,13 +1,14 @@
 import { formatEtTime, formatPrice } from "@stockwatcher/chart-core";
-import { UI } from "@stockwatcher/chart-native";
-import { bandEtaShort, bandLineShort, buildupCue, buildupCueShort, buildupWithEta, haltLine, haltSentence, pressureFreshnessLine, riskPhrase, type PressureCard, type PressureChannel } from "@stockwatcher/shared";
-import { memo, useState } from "react";
+import { themed, UI, useThemeVersion } from "@stockwatcher/chart-native";
+import { buildupWithEta, haltRowGlyphs, haltSentence, pressureFreshnessLine, riskPhrase, type PressureCard, type PressureChannel } from "@stockwatcher/shared";
+import { memo, useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { usePressureBoard, usePressureStatus } from "../feed/hooks";
 import { Collapse } from "../motion/Collapse";
 import { fonts } from "../theme";
-import { useTickerPress } from "../ui/useTickerPress";
+import { Glyph } from "../glyphs/Glyph";
+import { useRowPress } from "../glyphs/ValuesSheet";
 import { PressureGauge } from "./PressureGauge";
 
 const hhmm = (ms: number) => formatEtTime(ms);
@@ -29,10 +30,16 @@ function changeText(pct: number): string {
  * the short cue "+45 · 1.2%↑" when it is not moving toward the band); on a wide cell (the unfolded
  * Fold) the price, the change, the full cue ("+45 in 30s · 1.2% to LULD up") and "↑ $3.63 · ~2 min".
  * The band and the countdown are there to place an order ahead of the halt (owner, 2026-11-03).
- * Tap a cell
- * to open its ticker's chart (the chart modal); tap, then hold copies it.
+ *
+ * "Visual, not numeric" (owner, 2026-12-06; shared rowGlyphs.ts haltRowGlyphs, the web's twin):
+ * the risk number is off the ring (an end dot marks the reading), the cue and band text became
+ * the pressure-rise chevrons (pointing the side's way) and the LULD band wall with the price dot
+ * closing in; a halt shows the pause glyph and a ring draining over the 5-minute LULD pause. The
+ * exact risk, band price, time to it and flow are in the cell's accessible name and its values
+ * sheet (press and hold). Tap a cell to open its ticker's chart (the chart modal).
  */
 export function HaltWatcher({ channel, onPick, reducedMotion, gap = 0 }: { channel: PressureChannel; onPick: (symbol: string) => void; reducedMotion: boolean; gap?: number }) {
+  useThemeVersion();
   const board = usePressureBoard(channel);
   const status = usePressureStatus(channel);
   const freshness = pressureFreshnessLine(status, hhmm);
@@ -45,7 +52,7 @@ export function HaltWatcher({ channel, onPick, reducedMotion, gap = 0 }: { chann
     <Collapse open={board.length > 0} reducedMotion={reducedMotion} gap={gap}>
       <View onLayout={(e) => setWidth(e.nativeEvent.layout.width)} accessibilityLabel={`Halt watcher, ${freshness || "pressure building toward a LULD band"}`}>
         {!!freshness && <Text accessibilityLiveRegion="polite" style={styles.freshness}>{freshness}</Text>}
-        <View style={styles.row}>{cellWidth > 0 && board.slice(0, SLOTS).map((c) => <MiniCard key={c.symbol} card={c} width={cellWidth} onPick={onPick} reducedMotion={reducedMotion} stale={!status.connected} freshness={freshness} />)}</View>
+        <View style={styles.row}>{cellWidth > 0 && board.slice(0, SLOTS).map((c) => <MiniCard key={c.symbol} card={c} width={cellWidth} onPick={onPick} reducedMotion={reducedMotion} stale={!status.connected} freshness={freshness} nowMs={status.asOf} />)}</View>
       </View>
     </Collapse>
   );
@@ -53,61 +60,51 @@ export function HaltWatcher({ channel, onPick, reducedMotion, gap = 0 }: { chann
 
 const SLOTS = 6;
 
-const MiniCard = memo(function MiniCard({ card, width, onPick, reducedMotion, stale, freshness }: { card: PressureCard; width: number; onPick: (symbol: string) => void; reducedMotion: boolean; stale: boolean; freshness: string }) {
-  const press = useTickerPress(card.symbol, () => onPick(card.symbol));
+const MiniCard = memo(function MiniCard({ card, width, onPick, reducedMotion, stale, freshness, nowMs }: { card: PressureCard; width: number; onPick: (symbol: string) => void; reducedMotion: boolean; stale: boolean; freshness: string; nowMs: number | null }) {
+  useThemeVersion();
+  // A stale card's countdown would count from an old pace: the band only.
+  const band = useMemo(() => (stale ? { ...card, toBandSecs: undefined } : card), [card, stale]);
+  const g = useMemo(() => haltRowGlyphs(band, stale ? null : nowMs, hhmm, dollars), [band, stale, nowMs]);
+  const press = useRowPress(card.symbol, () => onPick(card.symbol), g.values, "Halt watcher");
   const halted = card.halt !== undefined;
   const phrase = riskPhrase(card);
   const status = card.halt ? haltSentence(card.halt, hhmm) : `${changeText(card.changePct)} today`;
-  const tone = stale ? UI.textFaint : halted ? UI.warning : card.side === "bear" ? UI.critical : UI.good;
-  // Wide cells (the unfolded Fold) have room for the price, the change and the full cue.
+  // Wide cells (the unfolded Fold) have room for the price and the Δ bar.
   const roomy = width >= 110;
-  // A stale card's countdown would count from an old pace: the band only.
-  const band = stale ? { ...card, toBandSecs: undefined } : card;
-  const eta = bandEtaShort(band);
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={`${stale ? `${freshness}. Last known: ` : ""}${card.symbol} ${formatPrice(card.price)}, ${status}, ${phrase}, ${buildupWithEta(band, formatPrice)}`}
-      accessibilityHint="Opens its chart. Tap, then press and hold to copy"
+      accessibilityHint="Opens its chart. Press and hold for its values"
       {...press}
-      style={({ pressed }) => [styles.cell, { width }, pressed && { backgroundColor: UI.row }]}
+      style={({ pressed }) => [styles.cell, { width }, stale && { opacity: 0.6 }, pressed && { backgroundColor: UI.row }]}
     >
       {/* A freshness transition resets any interrupted sweep to the authoritative reading. */}
-      <PressureGauge key={stale ? "stale" : "live"} value={card.risk} side={card.side} halted={halted} stale={stale} label={`${stale ? `${freshness}. Last known: ` : halted ? "Halted. " : ""}${phrase}`} width={Math.min(width - 8, 120)} reducedMotion={reducedMotion} compact={!roomy} />
+      <PressureGauge key={stale ? "stale" : "live"} value={card.risk} side={card.side} halted={halted} stale={stale} label={`${stale ? `${freshness}. Last known: ` : halted ? "Halted. " : ""}${phrase}`} width={Math.min(width - 8, 120)} reducedMotion={reducedMotion} compact />
       <Text style={styles.symbol} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
         {card.symbol}
       </Text>
-      {roomy && <Text style={styles.price}>{formatPrice(card.price)}</Text>}
       {roomy && (
-        <Text style={[styles.change, { color: stale ? UI.textFaint : halted ? UI.warning : card.changePct < 0 ? UI.critical : UI.good }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
-          {card.halt ? haltLine(card.halt, hhmm) : changeText(card.changePct)}
-        </Text>
+        <View style={styles.glyphs}>
+          <Text style={styles.price}>{formatPrice(card.price)}</Text>
+          <Glyph g={g.change} />
+        </View>
       )}
-      {roomy && (
-        <Text style={[styles.cue, { color: stale ? UI.textFaint : UI.textDim }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
-          {stale ? "Last known" : buildupCue(card)}
-        </Text>
-      )}
-      {/* What to act on: the band price and how soon the price gets there. */}
-      <Text style={[styles.band, stale && { color: UI.textFaint }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
-        {roomy ? bandLineShort(band, dollars) : bandLineShort({ side: card.side, band: card.band }, dollars)}
-      </Text>
-      {!roomy && (
-        <Text style={[styles.cue, { color: stale ? UI.textFaint : tone }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
-          {stale ? "Last known" : card.halt ? "Halted" : eta || buildupCueShort(card)}
-        </Text>
-      )}
+      <View style={styles.glyphs}>
+        <Glyph g={g.halted} />
+        <Glyph g={g.pause} testID="halt-pause" />
+        <Glyph g={g.rise} testID="halt-rise" />
+        <Glyph g={g.band} testID="halt-band" />
+      </View>
     </Pressable>
   );
 });
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   freshness: { color: UI.textFaint, fontSize: 11, fontFamily: fonts.regular, marginBottom: 4 },
   row: { flexDirection: "row", gap: GAP },
   cell: { alignItems: "center", gap: 1, backgroundColor: UI.panel, borderRadius: 10, paddingTop: 6, paddingBottom: 5, paddingHorizontal: 2 },
   symbol: { color: UI.text, fontSize: 11.5, fontFamily: fonts.semibold, maxWidth: "100%" },
-  price: { color: UI.text, fontSize: 13, fontVariant: ["tabular-nums"], fontFamily: fonts.regular },
-  change: { fontSize: 10, fontVariant: ["tabular-nums"], maxWidth: "100%" },
-  cue: { fontSize: 10, fontVariant: ["tabular-nums"], maxWidth: "100%" },
-  band: { color: UI.text, fontSize: 10.5, fontFamily: fonts.semibold, fontVariant: ["tabular-nums"], maxWidth: "100%" },
-});
+  price: { color: UI.textDim, fontSize: 12, fontVariant: ["tabular-nums"], fontFamily: fonts.regular },
+  glyphs: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5, minHeight: 16, maxWidth: "100%" },
+}));

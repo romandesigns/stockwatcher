@@ -1,4 +1,4 @@
-import { Icon } from "@stockwatcher/chart-native";
+import { themed, Icon, useThemeVersion } from "@stockwatcher/chart-native";
 import { lastSessionLabel } from "@stockwatcher/shared";
 import { useCallback, useEffect, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -37,6 +37,7 @@ import { SignInScreen } from "./SignInScreen";
  * never counts against the server's 4.
  */
 export function DashboardScreen() {
+  useThemeVersion();
   // Its connection also carries the Runners notices this phone rings without a push token.
   const { ready, status, signIn } = useConnection("mobile-dashboard", DASHBOARD_SOURCE, phoneNotices);
   if (!ready) return <View style={styles.screen} />;
@@ -48,6 +49,7 @@ export function DashboardScreen() {
 const DASHBOARD_SOURCE = "live" as const;
 
 function DashboardView({ feed, token }: { feed: MobileFeed; token: string | null }) {
+  useThemeVersion();
   const source = DASHBOARD_SOURCE;
   const insets = useSafeAreaInsets();
   const reducedMotion = useReducedMotion();
@@ -138,10 +140,10 @@ function DashboardView({ feed, token }: { feed: MobileFeed; token: string | null
  */
 const GAP = 8;
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg, paddingHorizontal: 6, paddingBottom: 4, gap: GAP },
   header: { flexDirection: "row", alignItems: "center", gap: 8 },
   title: { color: colors.text, fontFamily: fonts.semibold, fontSize: 18 },
   sub: { color: colors.textFaint, fontFamily: fonts.regular, fontSize: 12 },
   round: { width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: colors.bgPanel },
-});
+}));

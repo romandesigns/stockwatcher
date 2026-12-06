@@ -1,3 +1,4 @@
+import { themed, useThemeVersion } from "./liveTheme.ts";
 import { SETTINGS_NAV_ROOT, settingsBack, settingsNavReduce, type IconName } from "@stockwatcher/chart-core";
 import { useEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { AccessibilityInfo, Pressable, ScrollView, StyleSheet, Text, View, type HostInstance, type LayoutChangeEvent } from "react-native";
@@ -68,6 +69,7 @@ const ROOT_DRIFT = 0.25;
  *   platforms; with reduced motion the slide is instant.
  */
 export function SettingsSheet({ open, onClose, sections, reducedMotion }: { open: boolean; onClose: () => void; sections: readonly SettingsSheetSection[]; reducedMotion?: boolean }) {
+  useThemeVersion();
   const [nav, dispatch] = useReducer(settingsNavReduce, SETTINGS_NAV_ROOT);
   // Reset on every open, during render (React's "adjust state when a prop changes" pattern), and mark
   // it so the effect below snaps the slide instead of animating it.
@@ -187,7 +189,7 @@ export function SettingsSheet({ open, onClose, sections, reducedMotion }: { open
   );
 }
 
-const s = StyleSheet.create({
+const s = themed(() => StyleSheet.create({
   // Clipped, so the section waiting off to the right never shows past the sheet's edge.
   body: { flex: 1, overflow: "hidden" },
   screen: { ...StyleSheet.absoluteFill, gap: 6 },
@@ -202,4 +204,4 @@ const s = StyleSheet.create({
   title: { flex: 1, color: UI.text, fontSize: 15, fontWeight: "600" },
   desc: { color: UI.textFaint, fontSize: 11 },
   sectionDesc: { marginBottom: 10 },
-});
+}));

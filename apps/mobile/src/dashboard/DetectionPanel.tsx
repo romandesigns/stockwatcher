@@ -1,5 +1,5 @@
-import { formatEtMillis, formatEtTime } from "@stockwatcher/chart-core";
-import { Icon, Segmented, Sheet, UI } from "@stockwatcher/chart-native";
+import { formatEtMillis, formatEtTime, withAlpha } from "@stockwatcher/chart-core";
+import { themed, Icon, Segmented, Sheet, UI, useThemeVersion } from "@stockwatcher/chart-native";
 import {
   DETECTION_FILTERS,
   detectionAttention,
@@ -12,6 +12,7 @@ import {
   detectionView,
   detectionViewCounts,
   groupDetections,
+  signalRowGlyphs,
   type DetectionChannel,
   type DetectionEpisode,
   type DetectionFilter,
@@ -20,7 +21,7 @@ import {
   type DetectionSnapshot,
   type DetectionTone,
 } from "@stockwatcher/shared";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Animated, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import Reanimated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated";
 import Svg, { Circle, Rect } from "react-native-svg";
@@ -28,10 +29,13 @@ import Svg, { Circle, Rect } from "react-native-svg";
 import { useDetection } from "../feed/hooks";
 import { Collapse } from "../motion/Collapse";
 import { fonts } from "../theme";
-import { useTickerPress } from "../ui/useTickerPress";
+import { Glyph } from "../glyphs/Glyph";
+import { useRowPress } from "../glyphs/ValuesSheet";
 
 // Bound native view work without limiting discovery: the count and paging retain every group.
 const PAGE = 12;
+/** Below this row width the dimmed price drops first (the Fold cover screen keeps glyphs). */
+const PRICE_MIN_ROW = 230;
 const at = (ns: number) => Number.isFinite(ns) && ns > 0 ? formatEtMillis(Math.floor(ns / 1_000_000)) : "unavailable";
 const hhmm = (ns: number) => formatEtTime(Math.round(ns / 1_000_000));
 const words = (value: string) => value.replace(/_/g, " ");
@@ -41,18 +45,16 @@ const band = (micros: number) => {
   return `$${Number.isInteger(p) ? p : p.toFixed(2)}`;
 };
 
-const TONE: Record<DetectionTone, string> = {
+const TONE: Record<DetectionTone, string> = themed(() => ({
   critical: UI.critical,
   warning: UI.warning,
   accent: UI.accent,
   text: UI.text,
   muted: UI.textDim,
   dim: UI.textFaint,
-};
-/** The day's gain, coloured like the Ross row's (good), red only when down; never a stage colour. */
-const GAIN: Record<DetectionRowView["gainTone"], string> = { good: UI.good, critical: UI.critical, muted: UI.textDim };
+}));
 /** Only a crossing in progress (accent) and a price at the trigger (amber) earn an edge: a broke-trigger is a past stage, never a green "go". */
-const EDGE: Partial<Record<DetectionRowView["stage"], string>> = { crossing: UI.accent, near: UI.warning };
+const EDGE: Partial<Record<DetectionRowView["stage"], string>> = themed(() => ({ crossing: UI.accent, near: UI.warning }));
 
 function stateColor(state: string): string {
   if (/invalidated|rejected|retracted/.test(state)) return UI.critical;
@@ -68,8 +70,9 @@ function stateColor(state: string): string {
  * screen and unfolded alike: rows take the card's width, notes truncate). One row per
  * instrument from the shared `detectionRowView`, so the stage labels are the Ross cue's: an
  * edge only at the trigger (amber) or crossing it (accent, pulsing). Tapping a row opens its
- * chart with the episode drawn (the chart modal holds its evidence and timeline); tap, then
- * hold copies the ticker. Filters live in a sheet behind the header's filter button. A stage
+ * chart with the episode drawn (the chart modal holds its evidence and timeline); press and
+ * hold opens the shared values sheet (every exact value, Copy ticker, Open chart). Since
+ * 2026-12-06 ("visual, not numeric") the row draws glyphs from shared signalRowGlyphs. Filters live in a sheet behind the header's filter button. A stage
  * change crossfades the edge and wash (opacity, native driver); with reduced motion it simply
  * changes. No layout animation on the rows: a moving Pressable takes stale taps on Android.
  *
@@ -80,6 +83,7 @@ function stateColor(state: string): string {
  * stays mounted, collapsed (Collapse), so it opens by itself the moment rows arrive.
  */
 export function DetectionPanel({ channel, onPick, reducedMotion, gap = 0 }: { channel: DetectionChannel; onPick: (symbol: string, episodeId?: string, runEpoch?: string) => void; reducedMotion: boolean; gap?: number }) {
+  useThemeVersion();
   const state = useDetection(channel);
   const [filter, setFilter] = useState<DetectionFilter>("all");
   const [pickedRecent, setHistory] = useState(false);
@@ -172,7 +176,7 @@ export function DetectionPanel({ channel, onPick, reducedMotion, gap = 0 }: { ch
           {/* A reset remounts the recognizer and cancels its delayed tap/hold. Price updates
               keep this key so ordinary ticks never abandon a deliberate press. */}
           {shown.map((group) => (
-            <SignalRow key={`${epoch}/${group.selected.instrument_id}/${group.selected.episode_id}`} group={group} row={detectionRowView(group, now, current, hhmm)} reducedMotion={reducedMotion} onPick={() => onPick(group.selected.symbol, group.selected.episode_id, epoch)} />
+            <SignalRow key={`${epoch}/${group.selected.instrument_id}/${group.selected.episode_id}`} group={group} row={detectionRowView(group, now, current, hhmm)} nowNs={now} reducedMotion={reducedMotion} onPick={() => onPick(group.selected.symbol, group.selected.episode_id, epoch)} />
           ))}
         </View>
       )}
@@ -203,6 +207,7 @@ export function DetectionPanel({ channel, onPick, reducedMotion, gap = 0 }: { ch
 }
 
 function FilterStrip({ label, options, value, onChange }: { label: string; options: readonly { id: string; label: string }[]; value: string; onChange: (id: string) => void }) {
+  useThemeVersion();
   return <ScrollView horizontal showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} accessibilityLabel={label} contentContainerStyle={styles.filters}>
     {options.map((item) => <Pressable key={item.id} accessibilityRole="button" accessibilityState={{ selected: value === item.id }} accessibilityLabel={`${label}: ${item.label}`} onPress={() => onChange(item.id)} style={[styles.filter, value === item.id && styles.selectedFilter]}><Text style={[styles.filterText, value === item.id && { color: UI.text }]}>{item.label}</Text></Pressable>)}
   </ScrollView>;
@@ -226,45 +231,53 @@ function useCrossfade(key: string, reducedMotion: boolean): Animated.Value {
   return o;
 }
 
-const SignalRow = memo(function SignalRow({ group, row: r, reducedMotion, onPick }: { group: DetectionGroup; row: DetectionRowView; reducedMotion: boolean; onPick: () => void }) {
-  const press = useTickerPress(group.selected.symbol, onPick);
+const SignalRow = memo(function SignalRow({ group, row: r, nowNs, reducedMotion, onPick }: { group: DetectionGroup; row: DetectionRowView; nowNs: number; reducedMotion: boolean; onPick: () => void }) {
+  useThemeVersion();
+  // "Visual, not numeric" (owner, 2026-12-06; shared signalRowGlyphs, the web's twin): the family
+  // is its price-shape pictogram, the stage its icon (its word and note, e.g. "1.42 · 0.7% away",
+  // in the accessible name and the values sheet: the meter says the same), the age a time ring,
+  // NEWS the news icon. Press and hold for every exact value.
+  const g = useMemo(() => signalRowGlyphs(group, r, nowNs), [group, r, nowNs]);
+  const press = useRowPress(group.selected.symbol, onPick, g.values, `${r.family} · ${r.label}`);
   const fade = useCrossfade(r.stage, reducedMotion);
   const edge = EDGE[r.stage];
+  const [width, setWidth] = useState(0);
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={r.aria} accessibilityHint="Opens the chart with this signal. Tap, then press and hold to copy" {...press} style={({ pressed }) => [styles.row, r.dimmed && { opacity: 0.6 }, pressed && { backgroundColor: UI.raised }]}>
+    <Pressable accessibilityRole="button" accessibilityLabel={r.aria} accessibilityHint="Opens the chart with this signal. Press and hold for its values" {...press} onLayout={(e) => setWidth(e.nativeEvent.layout.width)} style={({ pressed }) => [styles.row, r.dimmed && { opacity: 0.6 }, pressed && { backgroundColor: UI.raised }]}>
       {/* The stage's wash and inset edge: filled views, never borders, crossfading in on a change. */}
       {r.stage === "crossing" && <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.wash, { opacity: fade }]} />}
       {edge && <Animated.View pointerEvents="none" style={[styles.edge, { backgroundColor: edge, opacity: fade }]} />}
       <View style={styles.line}>
         <Text style={styles.symbol}>{r.symbol}</Text>
-        <Text style={styles.price}>{r.price}</Text>
-        {r.gain ? <Text style={[styles.gain, { color: GAIN[r.gainTone] }]}>{r.gain}</Text> : null}
-        {r.ross && <View style={styles.rossDot} />}
-        {r.news && (
-          <View style={styles.badge}>
-            <Text style={styles.badgeText}>NEWS</Text>
+        {/* The price is dimmed and the first thing a narrow row drops. */}
+        {width >= PRICE_MIN_ROW && <Text style={styles.price}>{r.price}</Text>}
+        <Glyph g={g.change} testID="signal-change" />
+        <Glyph g={g.ross} />
+        {g.news && (
+          <View accessible accessibilityRole="image" accessibilityLabel="News today: qualifying evidence" testID="mark-news">
+            <Icon name="news" color={UI.textDim} size={14} />
           </View>
         )}
-        <Text style={styles.ago}>{r.ago}</Text>
+        <View style={styles.ago}>
+          <Glyph g={g.age} testID="signal-age" />
+        </View>
       </View>
       <Animated.View style={[styles.line, { opacity: fade }]}>
-        <Text style={styles.family} numberOfLines={1}>
-          {r.family}
-        </Text>
-        <Text style={styles.faint}>·</Text>
-        {r.pulse && <Pulse color={TONE[r.tone]} size={6} reducedMotion={reducedMotion} />}
-        <Text numberOfLines={1} style={[styles.stage, { color: TONE[r.tone], fontFamily: r.attention ? fonts.semibold : fonts.regular }]}>
-          {r.label}
-          {r.note ? <Text style={styles.note}>{` ${r.note}`}</Text> : null}
-        </Text>
+        <Glyph g={g.family} testID="signal-family" />
+        <Glyph g={g.stage} testID="signal-stage" />
+        {r.meter !== null ? (
+          <View style={styles.meterBox}>
+            <Meter value={r.meter} color={TONE[r.tone]} />
+          </View>
+        ) : null}
       </Animated.View>
-      {r.meter !== null && <Meter value={r.meter} color={TONE[r.tone]} />}
     </Pressable>
   );
 });
 
 /** Pullback low (left, red: the failure level) to trigger (right, neutral: a level, not a "go"), the price as a dot: the Ross row's meter. */
 function Meter({ value, color }: { value: number; color: string }) {
+  useThemeVersion();
   const v = Math.max(0, Math.min(1, value));
   return (
     <Svg width="100%" height={8} viewBox="0 0 160 8" preserveAspectRatio="none" accessibilityLabel={`price ${Math.round(v * 100)}% of the way from the pullback low to the trigger`}>
@@ -279,6 +292,7 @@ function Meter({ value, color }: { value: number; color: string }) {
 
 /** A dot that breathes while a crossing is in progress; still with reduced motion or stale data. */
 function Pulse({ color, size, reducedMotion }: { color: string; size: number; reducedMotion: boolean }) {
+  useThemeVersion();
   const [o] = useState(() => new Animated.Value(1));
   useEffect(() => {
     if (reducedMotion) {
@@ -293,6 +307,7 @@ function Pulse({ color, size, reducedMotion }: { color: string; size: number; re
 }
 
 function Geometry({ episode: e, currentAvailable = true }: { episode: DetectionEpisode; currentAvailable?: boolean }) {
+  useThemeVersion();
   const trigger = detectionDistance(e.price_stale || !currentAvailable ? null : e.price, e.level?.trigger ?? null, "trigger");
   const invalidation = detectionDistance(e.price_stale || !currentAvailable ? null : e.price, e.level?.invalidation ?? null, "invalidation");
   return <View style={{ gap: 3 }}>
@@ -304,6 +319,7 @@ function Geometry({ episode: e, currentAvailable = true }: { episode: DetectionE
 /** Also rendered beside the selected chart. Identity and version references survive timeframe
  * changes; neither a chart candle nor a user drawing supplies these levels. */
 export function DetectionEpisodeDetails({ episode: e, snapshot, currentAvailable = true }: { episode: DetectionEpisode; snapshot: DetectionSnapshot; currentAvailable?: boolean }) {
+  useThemeVersion();
   return <View style={styles.details}>
     <Text style={[styles.state, { color: stateColor(e.state) }]}>{detectionFamilyLabel(e.family)} · {detectionStateLabel(e.state)}</Text>
     <Text style={styles.meta}>Experimental · {e.source} · {words(e.fidelity)} · {words(e.coverage)}{e.restored ? " · restored history" : ""}</Text>
@@ -356,6 +372,7 @@ const percent = (value: unknown, unitsPerPercent: number): string => numeric(val
 
 /** Formatting the recorded anchor units, not selecting or revising any anchor. */
 function AnchorDetails({ episode: e }: { episode: DetectionEpisode }) {
+  useThemeVersion();
   const anchors = e.raw.anchors;
   if (!anchors) return null;
   return <View style={styles.details}>
@@ -368,6 +385,7 @@ function AnchorDetails({ episode: e }: { episode: DetectionEpisode }) {
 }
 
 function ExpansionDetails({ episode: e }: { episode: DetectionEpisode }) {
+  useThemeVersion();
   const features = e.raw.recognition;
   if (!features) return null;
   const range = object(features.range);
@@ -382,15 +400,16 @@ function ExpansionDetails({ episode: e }: { episode: DetectionEpisode }) {
 }
 
 function Action({ label, onPress, disabled = false }: { label: string; onPress: () => void; disabled?: boolean }) {
+  useThemeVersion();
   return <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.action, disabled && { opacity: 0.35 }, pressed && { backgroundColor: UI.raised }]}><Text style={styles.actionText}>{label}</Text></Pressable>;
 }
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   card: { borderRadius: 14, backgroundColor: UI.panel, paddingVertical: 10, paddingHorizontal: 8, gap: 6 },
   head: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 4 },
   title: { color: UI.text, fontSize: 14, fontFamily: fonts.semibold },
-  count: { flexDirection: "row", alignItems: "center", gap: 5, height: 22, paddingHorizontal: 8, borderRadius: 11, backgroundColor: "rgba(139,156,255,0.16)" },
-  countText: { color: "#c3cbff", fontSize: 11, fontVariant: ["tabular-nums"] },
+  count: { flexDirection: "row", alignItems: "center", gap: 5, height: 22, paddingHorizontal: 8, borderRadius: 11, backgroundColor: withAlpha(UI.accent, 0.16) },
+  countText: { color: UI.accentText, fontSize: 11, fontVariant: ["tabular-nums"] },
   // Active / Recent at the right, then the filter button: fits the Fold's ~360 dp cover screen.
   show: { marginLeft: "auto" },
   round: { width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: UI.row },
@@ -407,20 +426,13 @@ const styles = StyleSheet.create({
   rows: { gap: 6 },
   dimmed: { opacity: 0.6 },
   row: { gap: 4, paddingVertical: 8, paddingHorizontal: 10, borderRadius: 10, backgroundColor: UI.row, overflow: "hidden" },
-  wash: { backgroundColor: "rgba(139,156,255,0.10)" },
+  wash: { backgroundColor: withAlpha(UI.accent, 0.1) },
   edge: { position: "absolute", left: 0, top: 0, bottom: 0, width: 3 },
   line: { flexDirection: "row", alignItems: "center", gap: 6 },
   symbol: { color: UI.text, fontSize: 14, fontFamily: fonts.semibold },
-  price: { color: UI.text, fontSize: 13, fontVariant: ["tabular-nums"] },
-  gain: { fontSize: 12, fontVariant: ["tabular-nums"] },
-  rossDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: "#c3cbff" },
-  badge: { borderRadius: 4, paddingHorizontal: 5, paddingVertical: 1, backgroundColor: UI.raised },
-  badgeText: { color: UI.textDim, fontSize: 9, fontFamily: fonts.semibold },
-  ago: { marginLeft: "auto", color: UI.textFaint, fontSize: 11, fontVariant: ["tabular-nums"] },
-  family: { flexShrink: 0, maxWidth: "45%", color: UI.textDim, fontSize: 12, fontFamily: fonts.regular },
-  faint: { color: UI.textFaint, fontSize: 12 },
-  stage: { flexShrink: 1, fontSize: 12 },
-  note: { color: UI.textDim, fontFamily: fonts.regular, fontVariant: ["tabular-nums"] },
+  price: { color: UI.textDim, fontSize: 12.5, fontVariant: ["tabular-nums"] },
+  meterBox: { flex: 1, minWidth: 0 },
+  ago: { marginLeft: "auto" },
   meta: { color: UI.textFaint, fontFamily: fonts.regular, fontSize: 11, lineHeight: 16 },
   body: { color: UI.textDim, fontFamily: fonts.regular, fontSize: 12, lineHeight: 17 },
   warning: { color: UI.warning, fontFamily: fonts.regular, fontSize: 11, lineHeight: 16, paddingHorizontal: 4 },
@@ -437,4 +449,4 @@ const styles = StyleSheet.create({
   section: { color: UI.text, fontFamily: fonts.semibold, fontSize: 12, marginTop: 4 },
   measurement: { gap: 3, padding: 8, backgroundColor: UI.row, borderRadius: 8 },
   identifier: { color: UI.textFaint, fontSize: 10, fontFamily: fonts.regular, lineHeight: 14 },
-});
+}));

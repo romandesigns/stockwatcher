@@ -1,8 +1,9 @@
+import { themed, useThemeVersion } from "./liveTheme.ts";
 import { describeSlot, type Slot, type Timeframe } from "@stockwatcher/chart-core";
 import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { UI } from "./ui.tsx";
 
-const CHANGE = { up: UI.good, down: UI.critical, flat: UI.textDim } as const;
+const CHANGE = themed(() => ({ up: UI.good, down: UI.critical, flat: UI.textDim } as const));
 
 /**
  * The inspected candle on one line, the phone's twin of chart-web's
@@ -12,6 +13,7 @@ const CHANGE = { up: UI.good, down: UI.critical, flat: UI.textDim } as const;
  */
 /** `formingLabel`: the forming candle's tag, "Live" by default; the practice page says "Forming" (a replay, not the live market). */
 export function CandleInspector({ slot, timeframe, style, formingLabel = "Live" }: { slot: Slot | null | undefined; timeframe: Timeframe; style?: StyleProp<ViewStyle>; formingLabel?: string }) {
+  useThemeVersion();
   if (!slot) return <Text style={[s.faint, s.line]}>Waiting for data…</Text>;
   const info = describeSlot(slot, timeframe);
   return (
@@ -40,7 +42,7 @@ export function CandleInspector({ slot, timeframe, style, formingLabel = "Live" 
   );
 }
 
-const s = StyleSheet.create({
+const s = themed(() => StyleSheet.create({
   row: { flexDirection: "row", alignItems: "baseline", gap: 7, flexWrap: "wrap" },
   line: { fontSize: 10 },
   mono: { color: UI.text, fontSize: 10, fontVariant: ["tabular-nums"] },
@@ -49,4 +51,4 @@ const s = StyleSheet.create({
   live: { flexDirection: "row", alignItems: "center", gap: 4, alignSelf: "center" },
   dot: { width: 5, height: 5, borderRadius: 2.5, backgroundColor: UI.warning },
   liveText: { color: UI.warning, fontSize: 9, fontWeight: "500" },
-});
+}));

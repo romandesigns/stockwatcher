@@ -1,3 +1,4 @@
+import { themed, useThemeVersion } from "./liveTheme.ts";
 import {
   defaultRoleColor,
   familyColor,
@@ -52,6 +53,7 @@ export function IndicatorSettings({
   onResetColors?: (spec: IndicatorSpec) => void;
   reducedMotion?: boolean;
 }) {
+  useThemeVersion();
   const [open, setOpen] = useState<ColorRole | null>(null);
   const style = macdStyleOf(spec);
   const swatches = indicatorSwatches(theme);
@@ -157,6 +159,7 @@ function withoutStyle(spec: IndicatorSpec): IndicatorSpec {
 
 /** The phone's colour picker: the preset swatches (44 px, wrapping to fill the row evenly), the hue strip and a hex field. */
 function Picker({ value, swatches, family, onPick, name }: { value: string; swatches: readonly string[]; family: ToneFamily | null; onPick: (c: string | null) => void; name: string }) {
+  useThemeVersion();
   const [hex, setHex] = useState(value);
   useEffect(() => setHex(value), [value]);
   return (
@@ -205,6 +208,7 @@ function Picker({ value, swatches, family, onPick, name }: { value: string; swat
  * Screen readers get an adjustable control: swipe up/down moves 15 degrees.
  */
 function HueStrip({ name, value, family, onPick }: { name: string; value: string; family: ToneFamily; onPick: (c: string) => void }) {
+  useThemeVersion();
   const [hue, setHue] = useState(() => Math.round(hueOf(value) ?? 0) % 360);
   const [width, setWidth] = useState(0);
   const widthRef = useRef(0);
@@ -286,6 +290,7 @@ function HueStrip({ name, value, family, onPick }: { name: string; value: string
 }
 
 function PeriodField({ label, value, onValue }: { label: string; value: number; onValue: (v: number) => void }) {
+  useThemeVersion();
   const [draft, setDraft] = useState(String(value));
   useEffect(() => setDraft(String(value)), [value]);
   return (
@@ -309,7 +314,7 @@ function PeriodField({ label, value, onValue }: { label: string; value: number; 
   );
 }
 
-const s = StyleSheet.create({
+const s = themed(() => StyleSheet.create({
   label: { color: UI.textFaint, fontSize: 11, marginTop: 8, marginBottom: 2, paddingHorizontal: 8 },
   row: { minHeight: 48, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 8, borderRadius: 10 },
   name: { color: UI.text, fontSize: 14, fontWeight: "500" },
@@ -336,4 +341,4 @@ const s = StyleSheet.create({
   strip: { height: 48, justifyContent: "center", marginHorizontal: 15 },
   thumbRing: { position: "absolute", top: 6, width: 36, height: 36, borderRadius: 18, backgroundColor: UI.text, alignItems: "center", justifyContent: "center" },
   thumbFill: { width: 30, height: 30, borderRadius: 15 },
-});
+}));

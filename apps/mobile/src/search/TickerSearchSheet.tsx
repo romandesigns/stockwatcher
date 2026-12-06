@@ -1,5 +1,5 @@
-import { formatPrice, formatVolume } from "@stockwatcher/chart-core";
-import { Icon, playHaptic } from "@stockwatcher/chart-native";
+import { formatPrice, formatVolume, withAlpha } from "@stockwatcher/chart-core";
+import { themed, Icon, playHaptic, useThemeVersion } from "@stockwatcher/chart-native";
 import {
   activeTickerFilters,
   directoryStale,
@@ -31,6 +31,7 @@ import { StarToggle } from "../ui/StarToggle";
 
 /** Text with the matched letters in the accent, as on the web. */
 function Highlight({ text, indices, style }: { text: string; indices: readonly number[]; style: object }) {
+  useThemeVersion();
   if (!indices.length) return <Text style={style} numberOfLines={1}>{text}</Text>;
   const hit = new Set(indices);
   return (
@@ -54,6 +55,7 @@ interface RowProps {
  * identity, so a quote update re-renders only the rows whose values moved.
  */
 const Row = memo(function Row({ row: r, current, onChoose, onMore }: RowProps) {
+  useThemeVersion();
   const t = r.item;
   const up = (t.changePct ?? 0) >= 0;
   const sub = [t.exchange, t.volume === undefined ? "" : `${formatVolume(t.volume)} vol`].filter(Boolean).join(" · ");
@@ -129,6 +131,7 @@ export interface TickerSearchSheetProps {
  * The FlatList virtualizes, so thousands of rows cost only what is on screen.
  */
 export function TickerSearchSheet({ open, onClose, symbols, quotes, search, mock, current, recents, onSelect, reducedMotion }: TickerSearchSheetProps) {
+  useThemeVersion();
   const insets = useSafeAreaInsets();
   // A server that ranks searches (quotes.search.v1) sends the top rows and the query's matches;
   // only an older one still needs the whole board, filtered and sorted here (as on the web).
@@ -290,7 +293,7 @@ export function TickerSearchSheet({ open, onClose, symbols, quotes, search, mock
   );
 }
 
-const s = StyleSheet.create({
+const s = themed(() => StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg, paddingHorizontal: 12 },
   inputRow: { height: 42, flexDirection: "row", alignItems: "center", gap: 10 },
   field: { flex: 1, height: 42, flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: colors.bgPanel, borderRadius: 12, paddingHorizontal: 12 },
@@ -301,9 +304,9 @@ const s = StyleSheet.create({
   cancelText: { color: colors.accent, fontSize: 15 },
   chipsScroll: { flexGrow: 0, height: 32, marginTop: 10, marginHorizontal: -12 },
   chips: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 12 },
-  groupBar: { width: 1, height: 18, borderRadius: 1, backgroundColor: "#272e38", marginHorizontal: 2 },
+  groupBar: { width: 1, height: 18, borderRadius: 1, backgroundColor: colors.bgRaised, marginHorizontal: 2 },
   chip: { height: 32, paddingHorizontal: 12, borderRadius: 16, backgroundColor: colors.bgPanel, justifyContent: "center" },
-  chipOn: { backgroundColor: "#272e38" },
+  chipOn: { backgroundColor: colors.bgRaised },
   chipText: { color: colors.textDim, fontSize: 13 },
   // Fixed height: "Clear filters" appearing must not nudge the list (no layout jumps).
   countRow: { height: 34, flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 4 },
@@ -319,10 +322,10 @@ const s = StyleSheet.create({
   exchange: { color: colors.textFaint, fontSize: 10, fontVariant: ["tabular-nums"] },
   right: { flexDirection: "row", alignItems: "center", gap: 6 },
   quote: { minWidth: 58, alignItems: "flex-end", gap: 1 },
-  openBadge: { color: colors.accent, fontSize: 10, fontWeight: "600", backgroundColor: "rgba(139,156,255,0.15)", borderRadius: 4, paddingHorizontal: 6, paddingVertical: 2, overflow: "hidden" },
+  openBadge: { color: colors.accent, fontSize: 10, fontWeight: "600", backgroundColor: withAlpha(colors.accent, 0.15), borderRadius: 4, paddingHorizontal: 6, paddingVertical: 2, overflow: "hidden" },
   price: { color: colors.text, fontSize: 12, fontVariant: ["tabular-nums"] },
   change: { fontSize: 11, fontVariant: ["tabular-nums"] },
   mock: { color: colors.warning, fontSize: 9, fontWeight: "600", backgroundColor: colors.warningBg, borderRadius: 3, paddingHorizontal: 4, paddingVertical: 1, overflow: "hidden" },
   hit: { color: colors.accent, fontWeight: "700" },
   empty: { color: colors.textFaint, fontSize: 12, textAlign: "center", paddingVertical: 32 },
-});
+}));

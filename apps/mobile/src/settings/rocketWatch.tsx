@@ -1,5 +1,5 @@
 import type { SettingsSheetSection } from "@stockwatcher/chart-native";
-import { Icon, playHaptic, UI } from "@stockwatcher/chart-native";
+import { themed, Icon, playHaptic, UI, useThemeVersion } from "@stockwatcher/chart-native";
 import { ALERT_SWITCH_SECTIONS, DETECTOR_SWITCHES, GROUP_REPEATS_SWITCH, HIDE_REPEATS_SWITCH, ROSS_REQUIRE_NEWS, WARN_SPIKES_SWITCH, type AlertSwitch } from "@stockwatcher/shared";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { AccessibilityInfo, Animated, Easing, Pressable, StyleSheet, Text, View } from "react-native";
@@ -33,6 +33,7 @@ export function rocketSection(): SettingsSheetSection {
 }
 
 function RunnersPushPanel() {
+  useThemeVersion();
   const prefs = useRunnersPush();
   const token = useSyncExternalStore(subscribePushToken, pushToken);
   const [busy, setBusy] = useState(false);
@@ -150,6 +151,7 @@ function RunnersPushPanel() {
 }
 
 function Switch({ item, on, busy, onPress }: { item: Pick<AlertSwitch, "icon" | "name" | "description">; on: boolean; busy: boolean; onPress: () => void }) {
+  useThemeVersion();
   // The knob slides (smooth motion), or jumps with reduced motion on.
   const [x] = useState(() => new Animated.Value(on ? 1 : 0));
   useEffect(() => {
@@ -186,7 +188,7 @@ function Switch({ item, on, busy, onPress }: { item: Pick<AlertSwitch, "icon" | 
   );
 }
 
-const s = StyleSheet.create({
+const s = themed(() => StyleSheet.create({
   list: { gap: 10 },
   section: { gap: 2 },
   heading: { color: UI.textFaint, fontSize: 11, fontFamily: fonts.semibold, letterSpacing: 0.6, textTransform: "uppercase", paddingHorizontal: 12, paddingBottom: 2 },
@@ -197,4 +199,4 @@ const s = StyleSheet.create({
   status: { color: UI.textFaint, fontSize: 12, fontFamily: fonts.regular, paddingHorizontal: 12, paddingTop: 4 },
   track: { width: 34, height: 20, borderRadius: 10, backgroundColor: UI.raised, padding: 3 },
   knob: { width: 14, height: 14, borderRadius: 7, backgroundColor: UI.text },
-});
+}));

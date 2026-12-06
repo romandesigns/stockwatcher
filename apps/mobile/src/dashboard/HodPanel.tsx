@@ -1,4 +1,4 @@
-import { Icon, UI } from "@stockwatcher/chart-native";
+import { themed, Icon, UI, useThemeVersion } from "@stockwatcher/chart-native";
 import {
   filterHodRows,
   fmtHodMultiple,
@@ -37,16 +37,16 @@ function mix(a: string, b: string, t: number): string {
 }
 
 /** Row tints by category family (the web's HodPanel TINT_ROW): a few percent of a token over the row. */
-const TINT_ROW: Record<HodTint, string> = {
+const TINT_ROW: Record<HodTint, string> = themed(() => ({
   lowFloat: mix(UI.row, colors.warning, 0.07),
   medFloat: mix(UI.row, colors.textDim, 0.06),
   squeeze: mix(UI.row, colors.flame, 0.07),
-};
-const TINT_DOT: Record<HodTint, string> = {
+}));
+const TINT_DOT: Record<HodTint, string> = themed(() => ({
   lowFloat: mix(UI.panel, colors.warning, 0.7),
   medFloat: UI.textFaint,
   squeeze: mix(UI.panel, colors.flame, 0.7),
-};
+}));
 
 function useHod(channel: HodChannel) {
   const subscribe = useCallback((cb: () => void) => channel.subscribe(cb), [channel]);
@@ -68,6 +68,7 @@ const tone = (x: number | null | undefined) => (x === null || x === undefined ||
  * unfolded. Every target is at least 44 pt. Tapping a row opens its chart; tap, then hold copies.
  */
 export function HodPanel({ channel, onPick, reducedMotion, gap = 0 }: { channel: HodChannel; onPick: (symbol: string) => void; reducedMotion: boolean; gap?: number }) {
+  useThemeVersion();
   const state = useHod(channel);
   const raw = useApp((s) => s.hodFilter);
   const setFilter = useApp((s) => s.setHodFilter);
@@ -158,6 +159,7 @@ export function HodPanel({ channel, onPick, reducedMotion, gap = 0 }: { channel:
 }
 
 function Fig({ label, value, color }: { label: string; value: string; color?: string }) {
+  useThemeVersion();
   return (
     <Text style={styles.fig}>
       <Text style={styles.figLabel}>{label} </Text>
@@ -167,6 +169,7 @@ function Fig({ label, value, color }: { label: string; value: string; color?: st
 }
 
 const HodRow = memo(function HodRow({ row: r, cats, wide, onPick }: { row: HodRowWire; cats: string[]; wide: boolean; onPick: (s: string) => void }) {
+  useThemeVersion();
   const press = useTickerPress(r.sym, () => onPick(r.sym));
   const tint = TINT_ROW[hodTint(cats[0] ?? "")];
   const figs = (
@@ -208,7 +211,7 @@ const HodRow = memo(function HodRow({ row: r, cats, wide, onPick }: { row: HodRo
   );
 });
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   card: { borderRadius: 14, backgroundColor: UI.panel, paddingVertical: 10, paddingHorizontal: 8, gap: 6 },
   head: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 4, minHeight: 44 },
   title: { color: UI.text, fontSize: 14, fontFamily: fonts.semibold },
@@ -239,4 +242,4 @@ const styles = StyleSheet.create({
   dot: { width: 6, height: 6, borderRadius: 3 },
   more: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, minHeight: 44, borderRadius: 10 },
   moreText: { color: UI.textDim, fontSize: 12, fontFamily: fonts.regular },
-});
+}));

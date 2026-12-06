@@ -21,3 +21,4 @@ export { ReplayDaySheet } from "./ReplayDaySheet.tsx";
 export { SettingsSheet, type SettingsSheetSection } from "./SettingsSheet.tsx";
 export { DrawingSettingsPanel, DrawingSettingsReset, drawingSettingsSection } from "./DrawingSettingsPanel.tsx";
 export { AccountBadge, BrokerNotice, BuyingPower } from "./AccountBadge.tsx";
+export { DARK_UI, LIGHT_UI, liveTheme, setLiveTheme, themed, useChartTheme, useIsLight, useThemeVersion, type LiveTheme, type UiPalette } from "./liveTheme.ts";

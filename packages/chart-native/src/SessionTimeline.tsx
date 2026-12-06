@@ -1,5 +1,6 @@
+import { useChartTheme, useThemeVersion } from "./liveTheme.ts";
 import { Canvas, Picture } from "@shopify/react-native-skia";
-import { DEFAULT_CHART_THEME, formatEtTime, layoutTimeline, sessionOf, timelineTimeAt, type ChartTheme, type SessionBand, type Size, type VolumeBucket } from "@stockwatcher/chart-core";
+import { formatEtTime, layoutTimeline, sessionOf, timelineTimeAt, type ChartTheme, type SessionBand, type Size, type VolumeBucket } from "@stockwatcher/chart-core";
 import { useMemo, useState } from "react";
 import { Pressable, StyleSheet, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from "react-native";
 import { recordPicture } from "./drawSkia.ts";
@@ -20,7 +21,7 @@ export function SessionTimeline({
   bucketMs,
   now,
   variant = "compact",
-  theme = DEFAULT_CHART_THEME,
+  theme: themeProp,
   onSeek,
   style,
 }: {
@@ -33,6 +34,10 @@ export function SessionTimeline({
   onSeek?: (t: number) => void;
   style?: StyleProp<ViewStyle>;
 }) {
+  useThemeVersion();
+  // The live theme (light mode, 2026-12-06) unless the caller passes its own.
+  const liveChart = useChartTheme();
+  const theme = themeProp ?? liveChart;
   const [size, setSize] = useState<Size>({ width: 0, height: 0 });
   const onLayout = (e: LayoutChangeEvent) => {
     const { width, height } = e.nativeEvent.layout;

@@ -1,4 +1,4 @@
-import { Icon, Segmented, Sheet, UI } from "@stockwatcher/chart-native";
+import { themed, Icon, Segmented, Sheet, UI, useThemeVersion } from "@stockwatcher/chart-native";
 import { dayLabel, filterNotices, logSummary, noticeDayOptions, NOTICE_GROUPS, tickerSymbol, type NoticeGroup, type NoticeStatus, type TickerState } from "@stockwatcher/shared";
 import { useFocusEffect } from "@react-navigation/native";
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -26,6 +26,7 @@ type Tab = "notifications" | "scorecard";
  * past days, and older servers, are read over HTTP.
  */
 export function InsightsScreen() {
+  useThemeVersion();
   const insets = useSafeAreaInsets();
   const [tab, setTab] = useState<Tab>("notifications");
   return (
@@ -64,6 +65,7 @@ const STATUS: readonly { value: "all" | NoticeStatus; label: string; icon: "menu
 ];
 
 function NotificationLog() {
+  useThemeVersion();
   const reducedMotion = useReducedMotion();
   const [day, setDay] = useState<string | null>(null);
   // The server's today, kept from the default load for when another day is open.
@@ -251,7 +253,7 @@ function NotificationLog() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg, paddingHorizontal: 6, gap: 10 },
   header: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: 44 },
   title: { color: colors.text, fontFamily: fonts.semibold, fontSize: 20 },
@@ -289,4 +291,4 @@ const styles = StyleSheet.create({
   // The view's one accent-filled action.
   tickerCardAction: { marginLeft: "auto", flexDirection: "row", alignItems: "center", gap: 6, minHeight: 44, paddingHorizontal: 14, borderRadius: 10, backgroundColor: colors.accent },
   tickerCardActionText: { color: colors.accentFg, fontFamily: fonts.semibold, fontSize: 13 },
-});
+}));

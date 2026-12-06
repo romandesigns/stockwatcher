@@ -1,3 +1,4 @@
+import { themed, useThemeVersion } from "./liveTheme.ts";
 import { describeCounted, formatEtTime, formatPrice, formatSize, type CountedTone, type TapeTrade } from "@stockwatcher/chart-core";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { Sheet } from "./sheets.tsx";
@@ -5,8 +6,8 @@ import { UI } from "./ui.tsx";
 
 // Row text: counted prints read normally, volume-only ones dimmed,
 // excluded or cancelled ones faint; the note carries the status colour (as chart-web's Tape).
-const ROW: Record<CountedTone, string> = { counted: UI.text, partial: UI.textDim, excluded: UI.textFaint, ignored: UI.textFaint };
-const NOTE: Record<CountedTone, string> = { counted: UI.textDim, partial: UI.warning, excluded: UI.critical, ignored: UI.critical };
+const ROW: Record<CountedTone, string> = themed(() => ({ counted: UI.text, partial: UI.textDim, excluded: UI.textFaint, ignored: UI.textFaint }));
+const NOTE: Record<CountedTone, string> = themed(() => ({ counted: UI.textDim, partial: UI.warning, excluded: UI.critical, ignored: UI.critical }));
 
 /**
  * Time and sales with how the engine counted each print, newest first: the phone's twin of chart-web's Tape.
@@ -14,6 +15,7 @@ const NOTE: Record<CountedTone, string> = { counted: UI.textDim, partial: UI.war
  * labelling every one of them buried the few that matter.
  */
 export function Tape({ trades, max = 60 }: { trades: readonly TapeTrade[]; max?: number }) {
+  useThemeVersion();
   const rows = trades.slice(0, max);
   if (!rows.length) return <Text style={s.empty}>No trades yet.</Text>;
   return (
@@ -43,6 +45,7 @@ export function Tape({ trades, max = 60 }: { trades: readonly TapeTrade[]; max?:
 
 /** The tape in a bottom sheet, so the chart keeps its room on a phone. */
 export function TapeSheet({ open, onClose, trades, note, reducedMotion }: { open: boolean; onClose: () => void; trades: readonly TapeTrade[]; note?: string; reducedMotion?: boolean }) {
+  useThemeVersion();
   return (
     <Sheet open={open} onClose={onClose} title="Time & sales" badge={note ? <Text style={s.symbolChip}>{note}</Text> : undefined} reducedMotion={reducedMotion}>
       <Text style={s.caption}>A blank note means the print counted toward price and volume.</Text>
@@ -53,7 +56,7 @@ export function TapeSheet({ open, onClose, trades, note, reducedMotion }: { open
   );
 }
 
-const s = StyleSheet.create({
+const s = themed(() => StyleSheet.create({
   head: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 4, paddingBottom: 6 },
   headCell: { color: UI.textFaint, fontSize: 10, fontWeight: "500" },
   row: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 30, paddingHorizontal: 4 },
@@ -64,4 +67,4 @@ const s = StyleSheet.create({
   symbolChip: { color: UI.text, fontSize: 12, fontWeight: "600", backgroundColor: UI.bg, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3, overflow: "hidden" },
   struck: { textDecorationLine: "line-through" },
   empty: { color: UI.textFaint, fontSize: 12, paddingVertical: 8 },
-});
+}));

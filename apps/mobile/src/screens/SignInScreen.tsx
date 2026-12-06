@@ -1,3 +1,4 @@
+import { themed, useThemeVersion } from "@stockwatcher/chart-native";
 import { useState } from "react";
 import { KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -10,6 +11,7 @@ import { colors, fonts } from "../theme";
  * AsyncStorage, and is never shown back.
  */
 export function SignInScreen({ rejected, onSubmit }: { rejected: boolean; onSubmit: (token: string) => void }) {
+  useThemeVersion();
   const insets = useSafeAreaInsets();
   const [value, setValue] = useState("");
   const ok = value.trim().length > 0;
@@ -43,7 +45,7 @@ export function SignInScreen({ rejected, onSubmit }: { rejected: boolean; onSubm
   );
 }
 
-const s = StyleSheet.create({
+const s = themed(() => StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg, justifyContent: "center", paddingHorizontal: 8 },
   card: { backgroundColor: colors.bgPanel, borderRadius: 16, padding: 20, gap: 12 },
   title: { color: colors.text, fontFamily: fonts.semibold, fontSize: 18 },
@@ -52,4 +54,4 @@ const s = StyleSheet.create({
   error: { color: colors.critical, fontSize: 12 },
   button: { height: 48, borderRadius: 12, backgroundColor: colors.accent, alignItems: "center", justifyContent: "center" },
   buttonText: { color: colors.accentFg, fontSize: 15, fontWeight: "600" },
-});
+}));

@@ -1,3 +1,4 @@
+import { themed, useThemeVersion } from "./liveTheme.ts";
 import { flipPosition, formatPrice, formatSize, positionPlan, type Drawing, type PaperState } from "@stockwatcher/chart-core";
 import { AccountBadge } from "./AccountBadge.tsx";
 import { useEffect, useState } from "react";
@@ -13,6 +14,7 @@ import { Segmented, ToolButton, UI } from "./ui.tsx";
  * PositionPlanCard.
  */
 export function PositionPlanPanel({ drawing, onChange, onPlace, account, style }: { drawing: Drawing; onChange: (d: Drawing) => void; onPlace?: () => void; account?: PaperState | null; style?: StyleProp<ViewStyle> }) {
+  useThemeVersion();
   const plan = positionPlan(drawing);
   const [risk, setRisk] = useState(String(plan.riskBudget));
   useEffect(() => setRisk(String(plan.riskBudget)), [plan.riskBudget]);
@@ -67,6 +69,7 @@ export function PositionPlanPanel({ drawing, onChange, onPlace, account, style }
 }
 
 function Stat({ label, value, color }: { label: string; value: string; color: string }) {
+  useThemeVersion();
   return (
     <View style={s.stat}>
       <Text style={s.statLabel}>{label}</Text>
@@ -75,7 +78,7 @@ function Stat({ label, value, color }: { label: string; value: string; color: st
   );
 }
 
-const s = StyleSheet.create({
+const s = themed(() => StyleSheet.create({
   panel: { backgroundColor: UI.panel, borderRadius: 12, padding: 10, gap: 8 },
   head: { flexDirection: "row", alignItems: "baseline", justifyContent: "space-between" },
   title: { color: UI.text, fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
@@ -90,4 +93,4 @@ const s = StyleSheet.create({
   statValue: { fontSize: 14, fontWeight: "500", fontVariant: ["tabular-nums"] },
   place: { height: 44, borderRadius: 10 },
   note: { color: UI.textFaint, fontSize: 11 },
-});
+}));

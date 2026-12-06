@@ -20,9 +20,10 @@ test("the Runners card sits under the Ross card and opens the chart modal on tap
   expect(screen.slice(rocket, screen.indexOf("/>", rocket))).toContain("onPick={open}");
 });
 
-test("rows: tap opens, tap-then-hold copies; no layout animation on a Pressable (Android stale taps)", () => {
+test("rows: tap opens, press-and-hold opens the values sheet; no layout animation on a Pressable (Android stale taps)", () => {
   const src = read("RocketPanel.tsx");
-  expect(src).toContain("useTickerPress(r.symbol");
+  expect(src).toContain("useRowPress(r.symbol, () => onPick(r.symbol), g?.values ?? []");
+  expect(src).not.toContain("useTickerPress");
   expect(src).not.toMatch(/LinearTransition|layout=\{/);
   // No borders (house rule): rows are separated by space.
   expect(src).not.toMatch(/border(Width|Color|Top|Bottom|Left|Right)/);
@@ -58,7 +59,8 @@ test("buying bursts (2026-10-22): their own section above the flags; accent only
   const panel = src.slice(src.indexOf("export function RocketPanel"), src.indexOf("function useCrossfade"));
   expect(panel.indexOf("bursts.rows.map(")).toBeGreaterThan(0);
   expect(panel.indexOf("bursts.rows.map(")).toBeLessThan(panel.indexOf("rows.map((r) => (\n                <Row"));
-  expect(src).toContain("b.live ? UI.accent : UI.text");
+  // The momentum glyph takes the accent only while the burst is live.
+  expect(src).toContain("<Glyph g={g.momentum} color={b?.live ? UI.accent : undefined}");
   expect(src).toContain("loss: UI.critical");
   // No new scroller (the card sits in the dashboard's own scroll view).
   expect(src).not.toContain("ScrollView");
@@ -71,7 +73,9 @@ test("volume shelves: a plain note on rows and both chart screens, bands on both
   expect(note).not.toMatch(/border(Width|Color|Top|Bottom|Left|Right)/);
   expect(note).toContain("<Collapse");
   expect(note).toContain("numberOfLines={1}");
-  expect(read("RocketPanel.tsx")).toContain("<ZoneNote note={r.zone ?? null}");
+  // On the row the shelf is a glyph since 2026-12-06 ("visual, not numeric"); its range and base
+  // rate are in the glyph's label and the values sheet.
+  expect(read("RocketPanel.tsx")).toContain('<Glyph g={g?.shelf} testID="rocket-shelf" />');
   // The practice screen draws each chart in practice/PracticeChart.tsx (its panel, 2026-12-05):
   // the screen keeps the selected chart's caption, every chart its own bands.
   for (const [screen, chart] of [["../screens/ChartScreen.tsx", "../practice/PracticeChart.tsx"], ["../screens/TickerChartScreen.tsx", "../screens/TickerChartScreen.tsx"]] as const) {
@@ -96,4 +100,14 @@ test("each row ends its marks line with the fire-time spread chip, in status col
   // It opens by animating its width on the motion module's timing, and snaps with reduced motion.
   expect(chip).toContain("withTiming(open ? 1 : 0, collapseTiming)");
   expect(chip).toContain("reducedMotion ? (open ? 1 : 0)");
+});
+
+test("rows draw the shared glyphs (visual, not numeric, 2026-12-06): change, fresh, progress, momentum, race", () => {
+  const src = read("RocketPanel.tsx");
+  expect(src).toContain("rocketRowGlyphs(");
+  for (const id of ["rocket-fresh", "rocket-progress", "rocket-shelf", "rocket-state", "rocket-outcome"]) expect(src).toContain(`testID="${id}"`);
+  // The record is a glyph whose words are a tap away (no hover on a phone).
+  expect(src).toContain("rocketRecordGlyph(");
+  // The price is dimmed and dropped first on a narrow row (the Fold cover screen).
+  expect(src).toMatch(/width >= PRICE_MIN_ROW/);
 });

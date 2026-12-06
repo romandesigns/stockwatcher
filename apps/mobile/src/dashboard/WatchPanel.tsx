@@ -1,4 +1,4 @@
-import { Icon, UI } from "@stockwatcher/chart-native";
+import { themed, Icon, UI, useThemeVersion } from "@stockwatcher/chart-native";
 import { WATCH_BASE_RATE, WATCH_NO_FLOAT, watchCardView, type PrewatchChannel, type WatchCardWire } from "@stockwatcher/shared";
 import { memo, useCallback, useState, useSyncExternalStore } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
@@ -24,6 +24,7 @@ function usePrewatchState(channel: PrewatchChannel) {
  * cover screen, two unfolded; tapping a card opens its chart.
  */
 export function WatchPanel({ channel, onPick, reducedMotion, gap = 0 }: { channel: PrewatchChannel; onPick: (symbol: string) => void; reducedMotion: boolean; gap?: number }) {
+  useThemeVersion();
   const state = usePrewatchState(channel);
   const cards = state.enabled ? state.cards : [];
   const [width, setWidth] = useState(0);
@@ -65,6 +66,7 @@ export function WatchPanel({ channel, onPick, reducedMotion, gap = 0 }: { channe
 }
 
 const WatchCard = memo(function WatchCard({ card, onPick }: { card: WatchCardWire; onPick: (s: string) => void }) {
+  useThemeVersion();
   const v = watchCardView(card);
   const press = useTickerPress(card.symbol, () => onPick(card.symbol));
   return (
@@ -96,7 +98,7 @@ const WatchCard = memo(function WatchCard({ card, onPick }: { card: WatchCardWir
   );
 });
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   card: { borderRadius: 14, backgroundColor: UI.panel, paddingVertical: 10, paddingHorizontal: 8, gap: 6 },
   head: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 4, minHeight: 32 },
   title: { color: UI.text, fontSize: 14, fontFamily: fonts.semibold },
@@ -116,4 +118,4 @@ const styles = StyleSheet.create({
   value: { flex: 1, color: UI.textDim, fontSize: 11, fontVariant: ["tabular-nums"] },
   faded: { color: UI.textDim, fontSize: 11, fontFamily: fonts.regular },
   foot: { color: UI.textFaint, fontSize: 11, lineHeight: 15, fontFamily: fonts.regular, paddingHorizontal: 4 },
-});
+}));

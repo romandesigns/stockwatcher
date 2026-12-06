@@ -1,3 +1,4 @@
+import { themed, useThemeVersion } from "./liveTheme.ts";
 import { formatPrice, stepTick } from "@stockwatcher/chart-core";
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
@@ -37,6 +38,7 @@ export function QuickAlertSheet({
   haptics?: boolean;
   reducedMotion?: boolean;
 }) {
+  useThemeVersion();
   const [price, setPrice] = useState(draft.price);
   const dir: "above" | "below" = last === null ? draft.dir : price >= last ? "above" : "below";
   const pct = last ? ((price - last) / last) * 100 : null;
@@ -89,7 +91,7 @@ export function QuickAlertSheet({
   );
 }
 
-const st = StyleSheet.create({
+const st = themed(() => StyleSheet.create({
   stepper: { flexDirection: "row", alignItems: "center", gap: 10 },
   // 48 pt targets: the design's −/+ for a thumb.
   step: { width: 48, height: 48, borderRadius: 12, backgroundColor: UI.row, alignItems: "center", justifyContent: "center" },
@@ -102,4 +104,4 @@ const st = StyleSheet.create({
   ctaText: { color: UI.accentFg, fontSize: 15, fontWeight: "600" },
   more: { height: 44, borderRadius: 12, backgroundColor: UI.row, alignItems: "center", justifyContent: "center" },
   moreText: { color: UI.text, fontSize: 14, fontWeight: "500" },
-});
+}));
