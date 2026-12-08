@@ -3,15 +3,10 @@ import { themed, Icon, Segmented, UI, useThemeVersion } from "@stockwatcher/char
 import {
   DEFAULT_MOVER_SORT,
   GAINERS_PICK_LABEL,
-  GAINERS_PICK_SHORT,
-  GAINERS_PICKS,
-  gainersRange,
   gainersView,
-  liveSession,
   parseGainersPick,
   pickSession,
   type GainersPick,
-  type MoversState,
   MOVER_SORT_KEYS,
   MOVER_SORT_ICON,
   MOVER_SORT_LABEL,
@@ -42,6 +37,7 @@ import { Collapse } from "../motion/Collapse";
 import { getPreference, setPreference } from "../storage/preferences";
 import { fonts } from "../theme";
 import { StarToggle } from "../ui/StarToggle";
+import { SessionPicker } from "./SessionPicker";
 import { Glyph } from "../glyphs/Glyph";
 import { useRowPress } from "../glyphs/ValuesSheet";
 import { Flame, MarksLine, RowLine, useWall } from "./RowMarks";
@@ -126,38 +122,6 @@ function useGainersPick(channel: MoversChannel, on: boolean): [GainersPick, (p: 
   return [pick, choose];
 }
 
-/**
- * The session switch under the Top Gainers title (owner, 2026-12-02; the design's phone board):
- * Day / Night / Pre / Reg / After, the picked one raised one surface step (never accent), a small
- * good-green dot on the session open now; 44 dp tall. The range goes on the caption line under it.
- */
-function SessionSwitch({ pick, state, onPick }: { pick: GainersPick; state: MoversState; onPick: (p: GainersPick) => void }) {
-  useThemeVersion();
-  const live = liveSession(state);
-  return (
-    <View style={styles.switchTrack} accessibilityRole="radiogroup" accessibilityLabel="Trading session">
-      {GAINERS_PICKS.map((p) => {
-        const on = p === pick;
-        const isLive = p !== "day" && p === live;
-        const what = p === "day" ? "change against the previous close" : `${gainersRange(state, p)} ET`;
-        return (
-          <Pressable
-            key={p}
-            accessibilityRole="radio"
-            accessibilityState={{ selected: on }}
-            accessibilityLabel={`${GAINERS_PICK_LABEL[p]}, ${what}${isLive ? ", live now" : ""}`}
-            onPress={() => onPick(p)}
-            style={[styles.switchSegment, on && styles.switchOn]}
-          >
-            {isLive && <View style={styles.liveDot} />}
-            <Text style={[styles.switchText, { color: on ? UI.text : UI.textDim }]}>{GAINERS_PICK_SHORT[p]}</Text>
-          </Pressable>
-        );
-      })}
-    </View>
-  );
-}
-
 const DIR_WORDS: Record<MoverSortKey, [string, string]> = {
   dv: ["most traded first", "least traded first"],
   chg: ["biggest move first", "smallest move first"],
@@ -220,8 +184,8 @@ function SortControl({ kind, sort, onPress, fill }: { kind: MoversKind; sort: Mo
  * Tapping a row opens its chart; press and hold opens its values sheet (Copy ticker inside). Rows are memoized on their wire object, which the channel keeps for a row an update did
  * not touch, so a frame re-renders only the rows it changed.
  *
- * Top Gainers by trading session (owner, 2026-12-02; the web panel's twin): a switch under the
- * title picks Day (the list as it always was) or one session of the trading day, whose list the
+ * Top Gainers by trading session (owner, 2026-12-02; the web panel's twin): the session picker
+ * on the sort row (SessionPicker, a popover since 2026-12-08) picks Day (the list as it always was) or one session of the trading day, whose list the
  * server ranks from the session's first trade with its own volume and line. The overnight session
  * (20:00-04:00 ET) belongs to the day it ends on. A picked session that is empty keeps the card up
  * with one line saying when it opens (shared gainersView, moversCount).
@@ -254,17 +218,26 @@ export function MoversPanel({ kind, channel, runners, onPick, reducedMotion, gap
           </Text>
           {gainers && <Text style={styles.count}>{gainers.rows.length}</Text>}
           {inlineSort && (
-            <View style={styles.sortInline}>
+            <View style={[styles.sortInline, styles.sortRow]}>
               <SortControl kind={kind} sort={sort} onPress={pressSort} fill={false} />
+              {gainers && <SessionPicker pick={pick} state={state} onPick={choosePick} reducedMotion={reducedMotion} />}
             </View>
           )}
         </View>
-        {!inlineSort && width > 0 && <SortControl kind={kind} sort={sort} onPress={pressSort} fill />}
-        {gainers && <SessionSwitch pick={pick} state={state} onPick={choosePick} />}
-        {gainers && pick !== "day" && (
-          <Text style={styles.sessionCaption} numberOfLines={1}>
-            {gainers.shortCaption}
-          </Text>
+        {!inlineSort && width > 0 && (
+          <View style={styles.sortRow}>
+            <View style={styles.sortFill}>
+              <SortControl kind={kind} sort={sort} onPress={pressSort} fill />
+            </View>
+            {gainers && <SessionPicker pick={pick} state={state} onPick={choosePick} reducedMotion={reducedMotion} />}
+          </View>
+        )}
+        {gainers && (
+          <Collapse open={pick !== "day"} reducedMotion={reducedMotion} gap={CARD_GAP}>
+            <Text style={styles.sessionCaption} numberOfLines={1}>
+              {gainers.shortCaption}
+            </Text>
+          </Collapse>
         )}
         {reconnecting && (
           <Text accessibilityRole="alert" style={styles.stale}>
@@ -419,11 +392,8 @@ const styles = themed(() => StyleSheet.create({
   dollars: { fontSize: 12, fontVariant: ["tabular-nums"], fontFamily: fonts.regular },
   bodyLine: { flexDirection: "row", alignItems: "center", gap: 8 },
   marks: { flex: 1, minWidth: 0 },
-  switchTrack: { flexDirection: "row", backgroundColor: UI.bg, borderRadius: 10, padding: 3, gap: 2 },
-  switchSegment: { flex: 1, minHeight: 44, borderRadius: 8, alignItems: "center", justifyContent: "center", flexDirection: "row", gap: 5 },
-  switchOn: { backgroundColor: UI.raised },
-  switchText: { fontSize: 12.5, fontFamily: fonts.regular },
-  liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: UI.good },
+  sortRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+  sortFill: { flex: 1, minWidth: 0 },
   sessionCaption: { color: UI.textFaint, fontSize: 11, fontFamily: fonts.regular, paddingHorizontal: 4 },
   note: { color: UI.textDim, fontSize: 13, lineHeight: 19, paddingHorizontal: 4, paddingVertical: 4, fontFamily: fonts.regular },
   more: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, minHeight: 44, borderRadius: 10 },

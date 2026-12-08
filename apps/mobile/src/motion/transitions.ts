@@ -42,6 +42,13 @@ export const collapseTiming = { duration: 300, easing: Easing.out(Easing.cubic) 
  */
 export const chartSwapTiming = { duration: 160, easing: Easing.out(Easing.cubic) };
 
+/**
+ * A popover opening from (and closing back into) the control it is anchored to: a short fade and a
+ * slight scale from its anchored corner. The web's shadcn popover does the same in 100-150 ms.
+ * Reduced motion: it appears and goes at once.
+ */
+export const popoverTiming = { duration: 140, easing: Easing.out(Easing.cubic) };
+
 const fadeTiming: TransitionSpec = {
   open: { duration: 180 },
   close: { duration: 150 },

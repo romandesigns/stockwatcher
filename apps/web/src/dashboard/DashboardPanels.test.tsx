@@ -3,6 +3,7 @@ import { detectionSnapshotView, EMPTY_DETECTION, EMPTY_MOVERS, EMPTY_PRESSURE_ST
 import { renderToStaticMarkup } from "react-dom/server";
 import { PRACTICE_SIDE } from "../practice/layout.ts";
 import { DASHBOARD_SIDE, DashboardPanels, type SideColumn } from "./DashboardPanels.tsx";
+import { SessionList } from "./MoversPanel.tsx";
 
 // The dashboard layout (owner, 2026-10-30) and its hide-when-empty rule (owner, 2026-10-22).
 // Static renders: effects (the settle timer, the presence timers) do not run, which is the first
@@ -214,20 +215,34 @@ describe("dashboard layout: right column and bottom row (owner, 2026-10-30)", ()
       session: { kind: pick, date: "2026-12-02", state, range: pick === "pre" ? "04:00–09:30" : "16:00–20:00", gainers: rows.map((r) => r.symbol), rows: new Map(rows.map((r) => [r.symbol, r])), t: 1 },
     });
 
-    test("Day: the switch under the title, five segments, Day picked, the live session dotted; the list as before", () => {
+    test("Day: the session picker on the sort row (Day shown), no switch under the title; the list as before", () => {
       const g = gainersOf(render({ ...everything(), q: moversChannel({ ...movers.get(), sessions: SESSIONS }) }));
-      expect(g).toContain('aria-label="Trading session"');
-      for (const s of ["day", "overnight", "pre", "regular", "after"]) expect(g).toContain(`data-session="${s}"`);
-      expect(g).toMatch(/aria-pressed="true"[^>]*data-session="day"|data-session="day"[^>]*aria-pressed="true"/);
-      expect(g).toContain('aria-label="Pre, 04:00–09:30 ET, live now"');
-      expect(g).toContain("bg-good");
-      // Both label forms are there; container queries pick one (short on a narrow panel).
-      expect(g).toContain("Overnight");
-      expect(g).toContain("Night");
+      expect(g).toContain('data-session-picker="day"');
+      expect(g).toContain('aria-label="Trading session: Day, change against the previous close"');
+      // The five-segment switch is gone: the list lives in the (closed) popover.
+      expect(g).not.toContain("data-session=");
       expect(g).toContain("% today");
       expect(g).toContain("GAIN");
-      // No accent on the picked segment: the raised surface only (toggle.tsx segmented).
-      expect(g).not.toMatch(/data-session="day"[^>]*bg-primary/);
+      // The picked session is not the live one, so no dot on the cell; no accent on it either.
+      expect(g).not.toMatch(/data-session-picker[^>]*bg-primary/);
+    });
+
+    test("the picker shows a picked live session with its green dot", () => {
+      const g = gainersOf(render({ ...everything(), q: moversChannel(withSession("pre", "live", [PRE])) }));
+      expect(g).toContain('aria-label="Trading session: Pre, 04:00–09:30 ET, live now"');
+      expect(g).toMatch(/data-session-picker="pre"[^]*?bg-good/);
+    });
+
+    test("the popover's list: five picks in order, the picked one checked, the live one dotted", () => {
+      const html = renderToStaticMarkup(<SessionList pick="day" state={{ ...movers.get(), sessions: SESSIONS }} onPick={() => {}} />);
+      expect(html).toContain('aria-label="Trading session"');
+      expect([...html.matchAll(/data-session="(\w+)"/g)].map((m) => m[1])).toEqual(["day", "overnight", "pre", "regular", "after"]);
+      expect(html).toMatch(/aria-checked="true"[^>]*data-session="day"/);
+      expect(html).toContain('aria-label="Pre, 04:00–09:30 ET, live now"');
+      expect(html).toContain("bg-good");
+      expect(html).toContain("Overnight");
+      // The picked row is raised, not accent-filled; the check is the one accent.
+      expect(html).not.toMatch(/data-session="day"[^>]*bg-primary/);
     });
 
     test("a session: its own rows and caption, the day list's names gone", () => {

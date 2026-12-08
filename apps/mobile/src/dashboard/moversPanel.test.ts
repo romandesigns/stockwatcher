@@ -55,15 +55,21 @@ test("a snapshot's Bear list sorts by % with the most negative first, and every 
 });
 
 // Top Gainers by trading session (owner, 2026-12-02; crates/server/src/movers.rs).
-test("Top Gainers has the session switch: shared picks and view, the pick kept on this phone and told to the channel", () => {
-  for (const fn of ["gainersView(", "liveSession(", "parseGainersPick(", "pickSession(", "GAINERS_PICK_SHORT[p]"]) expect(panel).toContain(fn);
+test("Top Gainers has the session picker on the sort row: shared picks and view, the pick kept on this phone and told to the channel", () => {
+  for (const fn of ["gainersView(", "parseGainersPick(", "pickSession(", "<SessionPicker "]) expect(panel).toContain(fn);
   expect(panel).toMatch(/getPreference<unknown>\(PICK_PREF\)/);
   expect(panel).toContain("channel.setSession?.(pickSession(pick))");
-  // A switch segment is 44 dp tall, the picked one raised (no accent), the live dot good-green.
-  expect(panel).toMatch(/switchSegment: \{[^}]*minHeight: 44/);
-  expect(panel).toMatch(/switchOn: \{ backgroundColor: UI\.raised \}/);
-  expect(panel).toMatch(/liveDot: \{[^}]*backgroundColor: UI\.good/);
-  expect(panel).not.toMatch(/switch(On|Segment)[^\n]*UI\.accent/);
+  // The full-width switch is gone (owner, 2026-12-08).
+  expect(panel).not.toContain("SessionSwitch");
+  const picker = read("SessionPicker.tsx");
+  for (const fn of ["liveSession(", "GAINERS_PICK_SHORT[pick]", "GAINERS_PICKS.map", "onRequestClose={close}", "popoverTiming"]) expect(picker).toContain(fn);
+  // The cell is the sort track's look, 32 dp drawn + 3 dp track padding + 4 dp hit slop (46 dp);
+  // each popover row 44 dp; picked = raised (no accent fill), the live dot good-green.
+  expect(picker).toMatch(/hitSlop=\{4\}/);
+  expect(picker).toMatch(/item: \{[^}]*minHeight: 44/);
+  expect(picker).toMatch(/itemOn: \{ backgroundColor: UI\.raised \}/);
+  expect(picker).toMatch(/liveDot: \{[^}]*backgroundColor: UI\.good/);
+  expect(picker).not.toMatch(/(itemOn|cellOn|cell|item): \{[^}]*UI\.accent/);
 });
 
 test("a picked session's frames fold into the state the card reads", () => {

@@ -58,7 +58,18 @@ const BULL = [mover("HOTL", 10.2, 8.4, 9_000_000), GAINERS[0]!, GAINERS[1]!];
 const BEAR = [mover("DUMP", 2.02, -20.4, 5_000_000), mover("SINK", 0.9, -6.2, 1_200_000)];
 const moversState = (): MoversState => {
   const all = [...GAINERS, ...BULL, ...BEAR];
-  return { ...EMPTY_MOVERS, gainers: GAINERS.map((r) => r.symbol), bull: BULL.map((r) => r.symbol), bear: BEAR.map((r) => r.symbol), rows: new Map(all.map((r) => [r.symbol, r])), t: T, connected: true };
+  return { ...EMPTY_MOVERS, gainers: GAINERS.map((r) => r.symbol), bull: BULL.map((r) => r.symbol), bear: BEAR.map((r) => r.symbol), rows: new Map(all.map((r) => [r.symbol, r])), t: T, connected: true, sessions: SESSIONS };
+};
+/** The day's sessions with pre-market live, so the Top Gainers session picker shows its green dot. */
+const SESSIONS: MoversState["sessions"] = {
+  date: "2026-12-08",
+  live: "pre",
+  list: [
+    { session: "overnight", range: "20:00–04:00", state: "closed" },
+    { session: "pre", range: "04:00–09:30", state: "live" },
+    { session: "regular", range: "09:30–16:00", state: "upcoming" },
+    { session: "after", range: "16:00–20:00", state: "upcoming" },
+  ],
 };
 
 // ---------------------------------------------------------------- Runners

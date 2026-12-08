@@ -150,7 +150,8 @@ export type IconName =
   | "quoteOff"
   | "spike"
   | "phone"
-  | "help";
+  | "help"
+  | "session";
 
 export const ICONS: Readonly<Record<IconName, IconDef>> = {
   // Drawing tools: the drawn object is primary, its handles and fills secondary.
@@ -320,6 +321,10 @@ export const ICONS: Readonly<Record<IconName, IconDef>> = {
   sortPercent: icon([S(circlePath(4.5, 4.5, 1.9), { paint: "fill" }), S(circlePath(11.5, 11.5, 1.9), { paint: "fill" }), P("M12.5 3.5 3.5 12.5")]),
   sortPrice: icon([S("M2.5 2.5h5.3l5.7 5.7-5.3 5.3-5.7-5.7z", { paint: "fill" }), P("M2.5 2.5h5.3l5.7 5.7-5.3 5.3-5.7-5.7z"), P(circlePath(5.4, 5.4, 1), { paint: "fill" })]),
   sortAlpha: icon([P("M2 7.5 4 2l2 5.5M2.7 5.6h2.6M9.5 8.5h4l-4 5h4"), S("M4 9.5v4.5M2.5 12.5 4 14l1.5-1.5")]),
+  // The Top Gainers session picker (owner, 2026-12-08: an icon on the sort row that opens a
+  // popover, in place of the full-width Day / Night / Pre / Reg / After switch): a clock, its face
+  // soft, rim and hands crisp.
+  session: icon([S(circlePath(8, 8, 6.5), { paint: "fill" }), P(circlePath(8, 8, 6.5)), P("M8 4.6V8l2.3 1.5")]),
 };
 
 export const ICON_NAMES = Object.keys(ICONS) as IconName[];

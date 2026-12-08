@@ -708,6 +708,24 @@ const CHART: HelpItem[] = [
       ["sortAlpha", "Sort by ticker", "A to Z."],
     ] as const
   ).map(([name, title, m]): HelpItem => ({ id: `chart-${name}`, section: "chart", name: title, meaning: m, visual: icon(name, "dim"), where: "Top Gainers and Hot stocks headings.", action: "Tap to sort; tap again to reverse." })),
+  {
+    id: "chart-session",
+    section: "chart",
+    name: "Trading session (Top Gainers)",
+    meaning: "Which part of the trading day Top Gainers ranks. The clock shows the session picked now; a green dot beside it means that session is open right now.",
+    visual: icon("session", "dim"),
+    states: [
+      { name: "Day", meaning: "The whole day, % against the previous close (the default).", tone: "neutral", visual: { t: "text", text: "Day" } },
+      { name: "Overnight (Night)", meaning: "20:00–04:00 ET, counted with the day it ends on. % from the session's first trade.", tone: "neutral", visual: { t: "text", text: "Night" } },
+      { name: "Pre-market (Pre)", meaning: "04:00–09:30 ET. % from the session's first trade.", tone: "neutral", visual: { t: "text", text: "Pre" } },
+      { name: "Regular (Reg)", meaning: "09:30–16:00 ET. % from the session's first trade.", tone: "neutral", visual: { t: "text", text: "Reg" } },
+      { name: "After-hours (After)", meaning: "16:00–20:00 ET. % from the session's first trade.", tone: "neutral", visual: { t: "text", text: "After" } },
+      { name: "Green dot", meaning: "This session is open right now.", tone: "good" },
+      { name: "Check", meaning: "In the list, the session being shown.", tone: "accent", visual: icon("check", "accent") },
+    ],
+    where: "The Top Gainers heading, beside the sort icons.",
+    action: "Tap to open the session list, then tap a session to show it. Tap outside (or Back on the phone) to close.",
+  },
 ];
 
 // ---------------------------------------------------------------------------------------- status

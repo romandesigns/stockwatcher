@@ -2,8 +2,12 @@ import { formatEtTime, formatPrice } from "@stockwatcher/chart-core";
 import { Icon } from "@stockwatcher/chart-web";
 import {
   cn,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
   ScrollArea,
   Tip,
+  TOUCH_HIT_Y,
   ToggleGroup,
   ToggleGroupItem,
 } from "@stockwatcher/chart-web/ui";
@@ -143,14 +147,65 @@ function useGainersPick(
 }
 
 /**
- * The session switch under the Top Gainers title (owner, 2026-12-02; design "Top Gainers by
- * session"): Day, then the four sessions of the trading day in order. A segmented control, the
- * picked segment on the raised surface (no accent); a small good-green dot marks the session open
- * now. A panel from 23rem wide (the 400 px right column) shows the full label with its ET range under it; a narrower one
- * (a phone) the short label, and the session's caption moves to its own line under the switch,
- * as in the design's phone board. 44 px tall on touch screens.
+ * The Top Gainers session picker (owner, 2026-12-08: "a separate icon on the row with the filters
+ * above, so when tapped it shows a popover where I can select the session I want displayed"; it
+ * replaced the full-width Day / Night / Pre / Reg / After switch under the title). One cell beside
+ * the sort control in its segmented look: the clock icon, the picked session's short label and the
+ * good-green dot when that session is the one open now; raised while open, never accent. 44 px on
+ * touch screens. The popover (shadcn on Base UI, anchored under the cell) lists the five picks.
  */
-function SessionSwitch({
+function SessionPicker({
+  pick,
+  state,
+  onPick,
+}: {
+  pick: GainersPick;
+  state: MoversState;
+  onPick: (p: GainersPick) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const live = liveSession(state);
+  const isLive = pick !== "day" && pick === live;
+  const what =
+    pick === "day"
+      ? "Day, change against the previous close"
+      : `${GAINERS_PICK_LABEL[pick]}, ${gainersRange(state, pick)} ET`;
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <span className="inline-flex shrink-0 rounded-[min(var(--radius-md),10px)] bg-card p-0.5">
+        <PopoverTrigger
+          data-session-picker={pick}
+          aria-label={`Trading session: ${what}${isLive ? ", live now" : ""}`}
+          className={cn(
+            "relative inline-flex h-6 items-center justify-center gap-1 rounded-[min(var(--radius-md),12px)] px-1.5 text-xs font-medium text-foreground outline-none transition-colors hover:[&_svg]:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 data-popup-open:bg-bg-raised pointer-coarse:h-10 pointer-coarse:min-w-11 [&_svg]:size-3.5 [&_svg]:text-muted-foreground data-popup-open:[&_svg]:text-foreground",
+            TOUCH_HIT_Y,
+          )}
+        >
+          <Icon name="session" />
+          <span>{GAINERS_PICK_SHORT[pick]}</span>
+          {isLive && <span className="size-1.5 shrink-0 rounded-full bg-good" aria-hidden />}
+        </PopoverTrigger>
+      </span>
+      <PopoverContent side="bottom" align="end" sideOffset={6} collisionPadding={8} className="w-56">
+        <SessionList
+          pick={pick}
+          state={state}
+          onPick={(p) => {
+            onPick(p);
+            setOpen(false);
+          }}
+        />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/**
+ * The picker's list: Day, then the four sessions of the trading day in order, each with its ET
+ * range; the live one dotted good-green, the picked one on the raised surface with an accent check
+ * (the one accent). Exported for the static-render tests (a closed popover renders nothing).
+ */
+export function SessionList({
   pick,
   state,
   onPick,
@@ -161,41 +216,38 @@ function SessionSwitch({
 }) {
   const live = liveSession(state);
   return (
-    <ToggleGroup
-      aria-label="Trading session"
-      size="sm"
-      spacing={0.5}
-      variant="segmented"
-      value={[pick]}
-      onValueChange={(v) => onPick(parseGainersPick(v[0] ?? pick))}
-      className="grid w-full grid-cols-5 bg-background"
-    >
+    <div role="radiogroup" aria-label="Trading session" className="-m-2 flex flex-col gap-0.5">
       {GAINERS_PICKS.map((p) => {
-        const range = gainersRange(state, p);
+        const on = p === pick;
         const isLive = p !== "day" && p === live;
+        const range = gainersRange(state, p);
         const what = p === "day" ? "change against the previous close" : `${range} ET`;
         return (
-          <ToggleGroupItem
+          <button
             key={p}
-            value={p}
+            type="button"
+            role="radio"
+            aria-checked={on}
             data-session={p}
             aria-label={`${GAINERS_PICK_LABEL[p]}, ${what}${isLive ? ", live now" : ""}`}
-            className="h-auto min-h-8 min-w-0 flex-col gap-0 px-1 py-1 pointer-coarse:h-auto pointer-coarse:min-h-11 pointer-coarse:min-w-0"
+            onClick={() => onPick(p)}
+            className={cn(
+              "flex min-h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-xs font-medium outline-none hover:bg-bg-row focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11",
+              on ? "bg-bg-raised text-foreground hover:bg-bg-raised" : "text-muted-foreground",
+            )}
           >
-            <span className="flex items-center gap-1 text-xs font-medium">
-              {isLive && (
-                <span className="size-1.5 shrink-0 rounded-full bg-good" aria-hidden />
-              )}
-              <span className="@[23rem]/movers:hidden">{GAINERS_PICK_SHORT[p]}</span>
-              <span className="hidden @[23rem]/movers:inline">{GAINERS_PICK_LABEL[p]}</span>
+            <span className="flex w-1.5 shrink-0 justify-center" aria-hidden>
+              {isLive && <span className="size-1.5 rounded-full bg-good" />}
             </span>
-            <span className="hidden font-mono text-[10px] leading-tight tracking-tighter text-text-faint tabular-nums @[23rem]/movers:block">
-              {range}
+            <span>{GAINERS_PICK_LABEL[p]}</span>
+            <span className="ml-auto font-mono text-[10px] text-text-faint tabular-nums">{range}</span>
+            <span className="flex w-3.5 shrink-0 justify-end [&_svg]:size-3.5" aria-hidden>
+              {on && <Icon name="check" className="text-primary" />}
             </span>
-          </ToggleGroupItem>
+          </button>
         );
       })}
-    </ToggleGroup>
+    </div>
   );
 }
 
@@ -281,7 +333,8 @@ function SortControl({
  * loads it into the selected chart (tap, then hold copies it). It takes its state, so tests need
  * no socket.
  *
- * Top Gainers by trading session (owner, 2026-12-02): a switch under the title picks Day (the
+ * Top Gainers by trading session (owner, 2026-12-02): the session picker on the sort row (a
+ * popover since 2026-12-08, SessionPicker) picks Day (the
  * list as it always was, % against the previous close) or one session of the trading day
  * (overnight 20:00–04:00 ET, which belongs to the day it ends on; pre; regular; after), whose
  * list the server ranks from the session's first trade with its own volume and line
@@ -340,15 +393,20 @@ export function MoversPanelView({
             </span>
           )}
         </div>
-        <SortControl kind={kind} sort={sort} onPress={pressSort} />
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <SortControl kind={kind} sort={sort} onPress={pressSort} />
+          {gainers && (
+            <SessionPicker pick={pick} state={state} onPick={choosePick} />
+          )}
+        </div>
       </div>
       {gainers && (
-        <SessionSwitch pick={pick} state={state} onPick={choosePick} />
-      )}
-      {gainers && pick !== "day" && (
-        <p className="m-0 truncate px-1 font-mono text-[11px] text-text-faint @[23rem]/movers:hidden">
-          {gainers.shortCaption}
-        </p>
+        // Closed (Day) it gives back the panel's gap; a wide panel has the caption in the header.
+        <Reveal show={pick !== "day"} className={cn("@[23rem]/movers:hidden", pick === "day" && "-mt-2")}>
+          <p className="m-0 truncate px-1 font-mono text-[11px] text-text-faint">
+            {gainers.shortCaption}
+          </p>
+        </Reveal>
       )}
       {reconnecting && (
         <p
