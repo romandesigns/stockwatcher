@@ -66,3 +66,8 @@ export function whenNavigationReady(go: () => void): void {
 export function flushNavigation(): void {
   ready.flush();
 }
+
+/** The Help page (Settings → Help), pushed over the tabs (`screenPush`). */
+export function openHelp(): void {
+  whenNavigationReady(() => navigationRef.navigate("Help"));
+}

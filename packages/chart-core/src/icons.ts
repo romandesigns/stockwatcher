@@ -149,7 +149,8 @@ export type IconName =
   | "insights"
   | "quoteOff"
   | "spike"
-  | "phone";
+  | "phone"
+  | "help";
 
 export const ICONS: Readonly<Record<IconName, IconDef>> = {
   // Drawing tools: the drawn object is primary, its handles and fills secondary.
@@ -289,6 +290,8 @@ export const ICONS: Readonly<Record<IconName, IconDef>> = {
   spike: icon([S("M4.5 12.5 7.5 2.5l3 10z", { paint: "fill" }), P("M1.5 12.5h3l3-10 3 10h4")]),
   // A phone, for "sent to the phone" in the notification log: its glass soft, frame and speaker crisp.
   phone: icon([S("M5 2h6v12H5z", { paint: "fill" }), P("M5.5 1.5h5a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1zM7 12.5h2")]),
+  // Help (2026-12-07): a question mark in a soft disc, the Help page in the menu.
+  help: icon([S(circlePath(8, 8, 6.5), { paint: "fill" }), P("M6.1 6.3a2 2 0 1 1 2.9 1.8c-.6.3-1 .8-1 1.4v.4"), P("M8 11.7v.05", { width: 2 })]),
   // "New": the cross crisp on a soft disc (the alerts header's add button).
   plus: icon([S(circlePath(8, 8, 6.5), { paint: "fill" }), P("M8 4.5v7M4.5 8h7")], 1.6),
   // Row menus (an alert's options): three dots, the middle one primary.

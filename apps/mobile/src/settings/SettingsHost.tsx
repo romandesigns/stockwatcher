@@ -7,6 +7,8 @@ import { appearanceSection } from "./appearance";
 import { appActions, useApp } from "../state/store";
 import { rocketSection } from "./rocketWatch";
 import { tradingAccountSection } from "./tradingAccount";
+import { helpSection } from "../help/helpSection";
+import { openHelp } from "../navigation/ref";
 
 /**
  * The app's one Settings sheet, opened by the Settings tab (owner, 2026-10-19: the tab bar was
@@ -31,7 +33,10 @@ export function SettingsHost() {
     <SettingsSheet
       open={open}
       onClose={() => app.setSettingsOpen(false)}
-      sections={[tradingAccountSection(liveAccount, brokerStatus, app.setLiveAccount), chartSettingsSection(chartSettings, app.setChartSettings, indicators), drawingSettingsSection(drawingSettings, app.setDrawingSettings, reducedMotion), rocketSection(), appearanceSection()]}
+      sections={[tradingAccountSection(liveAccount, brokerStatus, app.setLiveAccount), chartSettingsSection(chartSettings, app.setChartSettings, indicators), drawingSettingsSection(drawingSettings, app.setDrawingSettings, reducedMotion), rocketSection(), appearanceSection(), helpSection(() => {
+        app.setSettingsOpen(false);
+        openHelp();
+      })]}
       reducedMotion={reducedMotion}
     />
   );

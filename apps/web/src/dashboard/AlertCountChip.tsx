@@ -14,13 +14,18 @@ export function AlertCountChip({ symbol, className }: { symbol: string; classNam
   const card = useNoticeCard(symbol);
   const label = noticeCardLabel(card);
   const aria = card && label ? `${label}. Latest: ${card.title} · ${card.body}` : "";
+  return <AlertCountChipView chip={card && label ? { count: card.count, label, aria } : null} className={className} />;
+}
+
+/** The chip itself, from its words (the Help page draws it with a sample). */
+export function AlertCountChipView({ chip, className }: { chip: { count: number; label: string; aria: string } | null; className?: string }) {
   return (
-    <Reveal show={label !== null} axis="x" as="span" className={cn("shrink-0", className)}>
-      {card && label && (
-        <Tip label={aria}>
-          <span role="img" aria-label={aria} data-testid="alert-count-chip" className="inline-flex items-center rounded bg-bg-raised px-1.5 py-px font-mono text-[10px] whitespace-nowrap text-muted-foreground tabular-nums">
-            <span className="@[18rem]/row:hidden">{card.count}×</span>
-            <span className="hidden @[18rem]/row:inline">{label}</span>
+    <Reveal show={chip !== null} axis="x" as="span" className={cn("shrink-0", className)}>
+      {chip && (
+        <Tip label={chip.aria}>
+          <span role="img" aria-label={chip.aria} data-testid="alert-count-chip" className="inline-flex items-center rounded bg-bg-raised px-1.5 py-px font-mono text-[10px] whitespace-nowrap text-muted-foreground tabular-nums">
+            <span className="@[18rem]/row:hidden">{chip.count}×</span>
+            <span className="hidden @[18rem]/row:inline">{chip.label}</span>
           </span>
         </Tip>
       )}

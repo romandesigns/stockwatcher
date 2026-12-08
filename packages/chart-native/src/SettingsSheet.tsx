@@ -23,6 +23,11 @@ export interface SettingsSheetSection {
    * don't think I can scroll on the mobile setting screen").
    */
   scrolls?: boolean;
+  /**
+   * A row that leads out of the sheet (Settings → Help, 2026-12-07): the press runs this instead of
+   * pushing a section, so `render` is never shown.
+   */
+  onOpen?: () => void;
 }
 
 /** The push / pop slide: long enough to read as movement, short enough not to wait on. */
@@ -136,7 +141,7 @@ export function SettingsSheet({ open, onClose, sections, reducedMotion }: { open
               accessibilityRole="button"
               accessibilityLabel={sec.label}
               accessibilityHint={sec.description}
-              onPress={() => dispatch({ type: "push", id: sec.id })}
+              onPress={() => (sec.onOpen ? sec.onOpen() : dispatch({ type: "push", id: sec.id }))}
               style={({ pressed }) => [s.row, pressed && { backgroundColor: UI.raised }]}
             >
               <View style={s.tile}>

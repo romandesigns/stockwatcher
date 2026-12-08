@@ -5,6 +5,7 @@ import { getAppStore, useApp } from "../state/store.ts";
 import { runnersNotifySection } from "../notify/runnersSection.tsx";
 import { tradingAccountSection } from "./tradingAccount.tsx";
 import { appearanceSection } from "../theme/appearanceSection.tsx";
+import { helpSection } from "../help/helpSection.tsx";
 
 /**
  * The app's one Settings dialog (Trading, Runners, Chart, Drawing and Appearance tabs; the Data tab that let
@@ -21,7 +22,7 @@ export function AppSettingsDialog() {
   const liveAccount = useApp((s) => s.tradingAccount.live);
   const brokerStatus = useApp((s) => s.brokerStatus);
   const themePref = useApp((s) => s.themePref);
-  return <SettingsDialog open={open} onOpenChange={app.setSettingsOpen} persistKey="sw-settings" sections={[tradingAccountSection(liveAccount, brokerStatus, app.setLiveAccount), runnersNotifySection(), chartSettingsSection(chartSettings, app.setChartSettings, indicators), drawingSettingsSection(drawingSettings, app.setDrawingSettings), appearanceSection(themePref, app.setThemePref)]} />;
+  return <SettingsDialog open={open} onOpenChange={app.setSettingsOpen} persistKey="sw-settings" sections={[tradingAccountSection(liveAccount, brokerStatus, app.setLiveAccount), runnersNotifySection(), chartSettingsSection(chartSettings, app.setChartSettings, indicators), drawingSettingsSection(drawingSettings, app.setDrawingSettings), appearanceSection(themePref, app.setThemePref), helpSection(() => app.setSettingsOpen(false))]} />;
 }
 
 /**

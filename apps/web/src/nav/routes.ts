@@ -6,7 +6,7 @@ import { useSyncExternalStore } from "react";
 // loads the same index.html) all reopen it; the server's SPA fallback is not needed for hashes.
 // Which page is open is this device's own state: it is not synced across devices.
 
-export type PageId = "dashboard" | "chart" | "alerts" | "insights";
+export type PageId = "dashboard" | "chart" | "alerts" | "insights" | "help";
 
 export interface NavItem {
   id: PageId;
@@ -25,6 +25,9 @@ export const NAV_ITEMS: readonly NavItem[] = [
   // Insights (owner, 2026-10-26): the notification log, every notice sent or held and why, and the
   // daily scorecard.
   { id: "insights", label: "Insights", icon: "insights", href: "#/insights" },
+  // Help (owner, 2026-12-07): every icon and mark in the app explained, from the one registry
+  // (packages/shared help.ts). It needs no connection, so it opens even before sign-in.
+  { id: "help", label: "Help", icon: "help", href: "#/help" },
 ];
 
 /** The page a hash names; anything unknown is the dashboard. */

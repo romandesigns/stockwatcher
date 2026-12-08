@@ -15,6 +15,7 @@ import { usePage } from "./nav/routes.ts";
 import { AppSettingsDialog } from "./nav/settings.tsx";
 import { DashboardPage } from "./pages/DashboardPage.tsx";
 import { InsightsPage } from "./insights/InsightsPage.tsx";
+import { HelpPage } from "./help/HelpPage.tsx";
 import { getAppStore, useApp } from "./state/store.ts";
 import { useAppliedTheme } from "./theme/useAppliedTheme.ts";
 
@@ -66,7 +67,7 @@ export function Shell() {
   // The page headers' NavToggle reads these (far left of each header); stable while unchanged.
   const rail = useMemo(() => ({ collapsed, toggle }), [collapsed]);
 
-  const content = page === "chart" ? <App /> : page === "alerts" ? <AlertsPage /> : page === "insights" ? <InsightsPage /> : <DashboardPage />;
+  const content = page === "chart" ? <App /> : page === "alerts" ? <AlertsPage /> : page === "insights" ? <InsightsPage /> : page === "help" ? <HelpPage /> : <DashboardPage />;
   useFiredToasts();
 
   if (phone) {

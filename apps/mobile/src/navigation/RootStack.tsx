@@ -4,6 +4,7 @@ import type { NavigatorScreenParams } from "@react-navigation/native";
 
 import { motion } from "../motion/transitions";
 import { useReducedMotion } from "../motion/useReducedMotion";
+import { HelpScreen } from "../help/HelpScreen";
 import { InsightsTickerScreen } from "../screens/InsightsTickerScreen";
 import { TickerChartScreen } from "../screens/TickerChartScreen";
 import type { ChartParams } from "./openTicker";
@@ -20,6 +21,8 @@ export type RootStackParamList = {
   TickerChart: ChartParams;
   /** The Insights ticker page for one symbol-day (owner, 2026-10-31), pushed over the Insights tab. */
   InsightsTicker: { symbol: string; day: string };
+  /** Help (owner, 2026-12-07): every icon and mark explained, pushed from Settings → Help. */
+  Help: undefined;
 };
 
 const Stack = createBlankStackNavigator<RootStackParamList>();
@@ -33,6 +36,7 @@ export function RootStack() {
       <Stack.Screen name="TickerChart" component={TickerChartScreen} options={m.chartModal} />
       {/* The app's first pushed screen: the shared push (iOS edge swipe back, Android back through the same spec). */}
       <Stack.Screen name="InsightsTicker" component={InsightsTickerScreen} options={m.screenPush} />
+      <Stack.Screen name="Help" component={HelpScreen} options={m.screenPush} />
     </Stack.Navigator>
   );
 }

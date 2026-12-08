@@ -53,7 +53,7 @@ export function NavRail({ page, collapsed, settingsOpen, onSettings }: { page: P
 }
 
 /** A count on a nav icon (the Alerts item's unseen fires): the accent, because it is news. */
-function Badge({ n, className }: { n: number; className?: string }) {
+export function Badge({ n, className }: { n: number; className?: string }) {
   if (n <= 0) return null;
   return <span className={cn("absolute grid h-3.5 min-w-3.5 place-items-center rounded-full bg-primary px-0.75 font-mono text-[9px] leading-none font-semibold text-primary-foreground", className)}>{n > 99 ? "99+" : n}</span>;
 }
@@ -102,8 +102,9 @@ export function NavTabBar({ page }: { page: PageId }) {
   const unseen = useUnseenAlerts();
   return (
     <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-30 bg-card pb-[env(safe-area-inset-bottom)]">
+      {/* Help is not a tab: a fifth item truncates the labels at 320 px; on a phone it is in Settings. */}
       <ul className="m-0 flex list-none gap-1 p-1">
-        {NAV_ITEMS.map((item) => {
+        {NAV_ITEMS.filter((item) => item.id !== "help").map((item) => {
           const active = item.id === page;
           return (
             <li key={item.id} className="flex min-w-0 flex-1">
