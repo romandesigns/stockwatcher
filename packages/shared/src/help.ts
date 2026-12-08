@@ -174,8 +174,10 @@ const HISTOGRAM_SAMPLE: [number, number][] = [
 ];
 
 /** What the tape mark is, and what the history showed (measured 2026-12-08; see TAPE_EVIDENCE). */
-const TAPE_MEANING = "How the trading looked in the 30 seconds before the alert. The solid part of the pill is the share of shares bought at the ask; the chevrons are how fast it traded against the minute before. Bid and ask sizes are top of book only (we have no deeper book). A note, never a filter.";
-const TREND_MEANING = "The price at the alert against the stock's 200-day average. The dot sits over or under the dashed average; the line tilts with the average's direction. A note, never a filter.";
+// Both texts state what the 2021-25 measurement showed (Layer 2 report, 2026-12-08) and no more:
+// strong tape reached +10 % before -5 % more often, the result per trade did not change.
+const TAPE_MEANING = "How the trading looked in the 30 seconds before the alert. The solid part of the pill is the share of shares bought at the ask; the chevrons are how fast it traded against the minute before. Bid and ask sizes are top of book only (we have no deeper book). On past alerts, a strong tape reached +10% before −5% a little more often than a weak one (about 21% against 17%), but the average result per trade was the same. A note, never a filter.";
+const TREND_MEANING = "The price at the alert against the stock's 200-day average. The dot sits over or under the dashed average; the line tilts with the average's direction. On past alerts, those with the trend moved less: they reached +10% less often and lost a little less per trade. Neither side was profitable on average. A note, never a filter.";
 
 const ROWS: HelpItem[] = [
   {
