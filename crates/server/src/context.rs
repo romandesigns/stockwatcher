@@ -1176,6 +1176,12 @@ impl ContextBoard {
         Some((frame, snap))
     }
 
+    /// Tests: a cue notice decided, for the next capture to take.
+    #[cfg(test)]
+    pub(crate) fn push_cue_for_test(&mut self, n: crate::rocket::Notice) {
+        self.cue.push_for_test(n);
+    }
+
     /// The Ross and Signals notices decided since the last call (`crate::cue_notices`).
     pub(crate) fn take_cue_notices(&mut self) -> Vec<crate::rocket::Notice> {
         self.cue.take()

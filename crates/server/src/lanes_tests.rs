@@ -412,3 +412,342 @@ fn a_reader_sees_everything_applied_before_it() {
     ))));
     assert_eq!(m.0.core().seq, 5_001);
 }
+
+/// The ingest and the background passes on their own threads, as in production (the ingest is
+/// a tokio task, every pass another one or a std thread): nothing here may stop the ingest.
+/// A watchdog fails the test, with what each thread was last doing, when the ingest stops
+/// making progress.
+#[test]
+fn concurrent_readers_never_stop_the_ingest() {
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
+    let events = session();
+    let m = Market::idle(ClockMode::Live, "running", None);
+    m.set_rocket_watch(true, crate::rocket::Policy::default());
+    m.set_stock_context(true);
+    m.set_detection_panel(true);
+    let (sink, _inputs, _runners, _tags) = crate::alerts::AlertSink::for_bench(1 << 20);
+    m.attach_alerts(sink);
+    let _guards: Vec<Box<dyn std::any::Any + Send>> = vec![
+        Box::new(m.quotes_subscribe()),
+        Box::new(m.pressure_subscribe()),
+        Box::new(m.rocket_subscribe()),
+        Box::new(m.detection_subscribe()),
+        Box::new(m.ross_subscribe()),
+        Box::new(m.chart_watch("L13")),
+    ];
+    let _rx = m.subscribe();
+    m.enable_ingest_lanes();
+    let stop = Arc::new(AtomicBool::new(false));
+    let applied = Arc::new(AtomicU64::new(0));
+    // What each reader is in (index into PASSES), for the watchdog's dump.
+    let at: Arc<Vec<AtomicUsize>> =
+        Arc::new((0..4).map(|_| AtomicUsize::new(usize::MAX)).collect());
+    const PASSES: [&str; 12] = [
+        "decide_rocket",
+        "publish_quotes",
+        "publish_pressure",
+        "broadcast_rocket",
+        "drain_context",
+        "publish_context",
+        "publish_detection",
+        "symbols",
+        "rocket_snapshot",
+        "ross_snapshot",
+        "detection_snapshot",
+        "pressure_snapshot",
+    ];
+    let mut joins = Vec::new();
+    {
+        let (m, stop, applied) = (m.clone(), stop.clone(), applied.clone());
+        joins.push(std::thread::spawn(move || {
+            let mut round = 0i64;
+            while !stop.load(Ordering::Relaxed) {
+                // Replay the session again and again, shifted a day's worth of seconds on.
+                let shift = round * 3_600 * SEC;
+                let mut cur = events[0].0.div_euclid(SEC);
+                for (t, e) in &events {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let s = t.div_euclid(SEC);
+                    while cur < s {
+                        m.apply(FeedItem::Advance(UnixNanos((cur + 1) * SEC + shift)));
+                        m.apply(FeedItem::Clock(clock((cur + 1) * SEC + shift)));
+                        cur += 1;
+                    }
+                    let mut e = e.clone();
+                    if let MarketEvent::Trade(tr) = &mut e {
+                        tr.event_ts = UnixNanos(tr.event_ts.0 + shift);
+                    }
+                    m.apply(FeedItem::Event(e));
+                    applied.fetch_add(1, Ordering::Relaxed);
+                }
+                round += 1;
+            }
+        }));
+    }
+    for r in 0..4usize {
+        let (m, stop, at) = (m.clone(), stop.clone(), at.clone());
+        joins.push(std::thread::spawn(move || {
+            let mut i = r;
+            while !stop.load(Ordering::Relaxed) {
+                let p = i % PASSES.len();
+                at[r].store(p, Ordering::Relaxed);
+                match p {
+                    0 => {
+                        m.decide_rocket();
+                    }
+                    1 => {
+                        m.publish_quotes();
+                    }
+                    2 => {
+                        m.publish_pressure();
+                    }
+                    3 => {
+                        m.broadcast_rocket();
+                    }
+                    4 => {
+                        m.drain_context();
+                    }
+                    5 => {
+                        m.publish_context();
+                    }
+                    6 => {
+                        m.publish_detection();
+                    }
+                    7 => {
+                        m.symbols();
+                    }
+                    8 => {
+                        m.rocket_snapshot();
+                    }
+                    9 => {
+                        m.ross_snapshot();
+                    }
+                    10 => {
+                        m.detection_snapshot();
+                    }
+                    _ => {
+                        m.pressure_snapshot();
+                    }
+                }
+                at[r].store(usize::MAX, Ordering::Relaxed);
+                i += 1 + r;
+            }
+        }));
+    }
+    let run = Duration::from_secs(
+        std::env::var("LANES_STRESS_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(4),
+    );
+    let started = std::time::Instant::now();
+    let mut last = (applied.load(Ordering::Relaxed), std::time::Instant::now());
+    let mut stuck = None;
+    while started.elapsed() < run {
+        std::thread::sleep(Duration::from_millis(100));
+        let n = applied.load(Ordering::Relaxed);
+        if n != last.0 {
+            last = (n, std::time::Instant::now());
+        } else if last.1.elapsed() > Duration::from_secs(5) {
+            let doing: Vec<&str> = at
+                .iter()
+                .map(|a| {
+                    PASSES
+                        .get(a.load(Ordering::Relaxed))
+                        .copied()
+                        .unwrap_or("-")
+                })
+                .collect();
+            stuck = Some(format!("ingest stuck at {n} events; readers in {doing:?}"));
+            break;
+        }
+    }
+    if let Some(s) = stuck {
+        // The threads are deadlocked: leave them (the process exits with the test binary).
+        panic!("{s}");
+    }
+    stop.store(true, Ordering::Relaxed);
+    for j in joins {
+        j.join().expect("a thread panicked");
+    }
+    assert!(applied.load(Ordering::Relaxed) > 1_000);
+}
+
+/// 2026-12-08 11:55Z production freeze (INGEST_LANES=1; the live ingest actually stopped at
+/// ~09:55:32Z): `refresh_detection` kept `detection_delivery` locked while `offer_notices` took
+/// the core again for b-good. That `core()` holds the lanes, and the context lane, resumed by
+/// the `drop(core)` just before, was already blocked in `capture_on_lane` on that same
+/// `detection_delivery`: the park never completed, the core lock stayed held, and every reader
+/// and the ingest behind it slept forever. Needs a cue notice on the forced (display cadence)
+/// capture and a print arriving in the gap, so this pushes one cue per pass with prints
+/// streaming. Before the fix it hangs within a few hundred passes; the watchdog fails it.
+#[test]
+fn a_forced_capture_with_cue_notices_never_deadlocks_the_lanes() {
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    let m = Market::idle(ClockMode::Live, "running", None);
+    m.set_rocket_watch(true, crate::rocket::Policy::default());
+    m.set_stock_context(true);
+    m.set_detection_panel(true);
+    let (sink, _inputs, _runners, _tags) = crate::alerts::AlertSink::for_bench(1 << 20);
+    m.attach_alerts(sink);
+    m.enable_ingest_lanes();
+    let day = NaiveDate::from_ymd_opt(2026, 10, 15).unwrap();
+    let t0 = market_events::session::et(day, 10, 0, 0, 0).unwrap().0;
+    let stop = Arc::new(AtomicBool::new(false));
+    let (applied, passes) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+    let ingest = {
+        let (m, stop, applied) = (m.clone(), stop.clone(), applied.clone());
+        std::thread::spawn(move || {
+            let mut i = 0u64;
+            while !stop.load(Ordering::Relaxed) {
+                let mut t = Trade::new(
+                    format!("C{:02}", i % 20),
+                    UnixNanos(t0 + i as i64 * 1_000_000),
+                    Price::from_micros(2_000_000 + (i as i64 % 70) * 1_000),
+                    100,
+                    i + 1,
+                );
+                t.receive_ts = Some(t.event_ts);
+                m.apply(FeedItem::Event(MarketEvent::Trade(t)));
+                applied.fetch_add(1, Ordering::Relaxed);
+                i += 1;
+            }
+        })
+    };
+    let reader = {
+        let (m, stop, passes) = (m.clone(), stop.clone(), passes.clone());
+        std::thread::spawn(move || {
+            let mut n = 0u64;
+            while !stop.load(Ordering::Relaxed) {
+                n += 1;
+                if let Some(cx) = m.0.core().context.as_mut() {
+                    cx.push_cue_for_test(crate::rocket::Notice {
+                        kind: crate::rocket::NoticeKind::Breakout,
+                        alert_id: format!("t{n}"),
+                        symbol: "C01".into(),
+                        at_ns: t0,
+                        price: 2.0,
+                        from_flag_pct: None,
+                        reasons: Vec::new(),
+                        since_start_min: None,
+                        exec_ns: None,
+                        detail: None,
+                        spread_bp: None,
+                        no_quote: false,
+                    });
+                }
+                // The 250 ms detection task's pass: a forced capture, which takes the cue.
+                m.publish_detection();
+                passes.fetch_add(1, Ordering::Relaxed);
+            }
+        })
+    };
+    let run = Duration::from_secs(
+        std::env::var("LANES_STRESS_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(4),
+    );
+    let started = std::time::Instant::now();
+    let mut last = (0u64, 0u64, std::time::Instant::now());
+    while started.elapsed() < run {
+        std::thread::sleep(Duration::from_millis(50));
+        let now = (
+            applied.load(Ordering::Relaxed),
+            passes.load(Ordering::Relaxed),
+        );
+        if (now.0, now.1) != (last.0, last.1) {
+            last = (now.0, now.1, std::time::Instant::now());
+        } else if last.2.elapsed() > Duration::from_secs(3) {
+            // Deadlocked threads cannot be joined: fail and leave them.
+            panic!(
+                "deadlock: no print applied and no detection pass for 3 s ({} prints, {} passes)",
+                now.0, now.1
+            );
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    ingest.join().expect("the ingest thread");
+    reader.join().expect("the reader thread");
+    assert!(
+        passes.load(Ordering::Relaxed) > 100,
+        "the race was exercised"
+    );
+}
+
+/// The watchdog (`crate::watchdog`) on the lock cycle above, made to happen on purpose and then
+/// let go: the context lane waits for `detection_delivery` (held here), a reader's hold waits for
+/// the context lane. The stall is reported (with the line that took the core) and `/api/health`
+/// would show it; once the lock is let go the hold completes and the report clears.
+#[test]
+fn the_watchdog_reports_a_hold_that_cannot_complete_and_clears_after() {
+    let m = Market::idle(ClockMode::Live, "running", None);
+    m.set_rocket_watch(true, crate::rocket::Policy::default());
+    m.set_stock_context(true);
+    m.set_detection_panel(true);
+    m.enable_ingest_lanes();
+    let day = NaiveDate::from_ymd_opt(2026, 10, 15).unwrap();
+    let t0 = market_events::session::et(day, 10, 0, 0, 0).unwrap().0;
+    let trade = |i: u64| {
+        let mut t = Trade::new(
+            "W01",
+            UnixNanos(t0 + i as i64 * SEC),
+            Price::from_micros(2_000_000),
+            100,
+            i,
+        );
+        t.receive_ts = Some(t.event_ts);
+        FeedItem::Event(MarketEvent::Trade(t))
+    };
+    m.apply(trade(1));
+    let _ = m.0.core();
+    crate::watchdog::spawn(Arc::downgrade(&m.0), Duration::from_secs(1));
+    assert!(m.ingest_stall().is_none());
+    let delivery = m.0.detection_delivery.lock().unwrap();
+    // The context lane takes this print and then waits for `detection_delivery`.
+    m.apply(trade(2));
+    let reader = {
+        let m = m.clone();
+        std::thread::spawn(move || m.0.core().seq)
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let report = loop {
+        if let Some(r) = m.ingest_stall() {
+            break r;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the watchdog never reported the stall"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(report["core_lock"], "held", "{report}");
+    let at = report["lanes"]["hold_waiting"]["at"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        at.contains("lanes_tests.rs"),
+        "names the line that took the core: {report}"
+    );
+    assert!(
+        report["hold_waiting_ms"].as_u64().unwrap() >= 1_000,
+        "{report}"
+    );
+    assert_eq!(report["lanes"]["context"]["alive"], true, "{report}");
+    drop(delivery);
+    assert_eq!(
+        reader.join().unwrap(),
+        2,
+        "the hold completes once the lane can go on"
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while m.ingest_stall().is_some() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the stall never cleared"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

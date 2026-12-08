@@ -58,6 +58,7 @@ pub mod spread;
 pub mod symbols;
 pub mod time_marks;
 pub mod trading;
+pub mod watchdog;
 pub mod wires;
 pub mod ws;
 pub mod xfloat_live;
@@ -233,13 +234,27 @@ impl AppState {
 /// (`detectors`: id -> `{state: ready | waiting | silent, date, why}`, `crate::readiness`), so a
 /// deploy can be checked without a token. Reads only a snapshot behind its own lock, never the
 /// core's, so the container healthcheck cannot wait on a busy pass.
-async fn health(State(state): State<AppState>) -> Json<serde_json::Value> {
-    Json(json!({
+///
+/// A stalled live ingest (`crate::watchdog`: an item in apply, or a lanes hold waiting, past
+/// `INGEST_WATCHDOG_SECS`) is `status: "stalled"` with HTTP 503 and the watchdog's report, so the
+/// healthcheck fails at once rather than when the last tokio worker is parked (2026-12-08).
+async fn health(State(state): State<AppState>) -> Response {
+    let live = &state.markets().live;
+    let stall = live.ingest_stall();
+    let mut body = json!({
         "status": "ok",
         "version": VERSION,
         "commit": COMMIT,
-        "detectors": state.markets().live.detector_readiness(),
-    }))
+        "detectors": live.detector_readiness(),
+    });
+    match stall {
+        None => Json(body).into_response(),
+        Some(report) => {
+            body["status"] = json!("stalled");
+            body["ingest_stall"] = report;
+            (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response()
+        }
+    }
 }
 
 async fn version() -> Json<serde_json::Value> {

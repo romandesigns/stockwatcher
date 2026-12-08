@@ -142,6 +142,17 @@ recorded windows, single vs lanes.
   (context lane) and the alert sink's channels. With lanes, `refresh_detection` takes core before
   `detection_delivery` (the context lane holds delivery but never core), so a hold can never wait
   on a lane waiting on the reader.
+- **The rule that order implies: never take the core (a hold) while holding a lock a lane takes**
+  (`detection_delivery`, `lstack`, the `info` lock, the detection runtime's state). Releasing the
+  core resumes the lanes at once, so the context lane may already be waiting for that lock when
+  the second `core()` parks it: the park never completes and the core lock stays held. This
+  froze production on 2026-12-08 (`refresh_detection` kept `detection_delivery` across
+  `offer_notices`, whose b-good step took the core again): the live ingest stopped at ~09:55:32Z
+  and `/api/health` went only at ~11:55Z, when the last tokio worker parked on the core lock. The
+  cue notices' l-stack and b-good steps now run under the core `refresh_detection` already holds
+  (`lanes_tests::a_forced_capture_with_cue_notices_never_deadlocks_the_lanes`), and the ingest
+  watchdog (`crates/server/src/watchdog.rs`, `INGEST_WATCHDOG_SECS`) reports any hold or item
+  stuck past its limit, naming the source line that took the core.
 
 ## 5. Memory and failure modes
 

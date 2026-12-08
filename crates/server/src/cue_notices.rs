@@ -198,6 +198,12 @@ impl CueNotices {
         }
     }
 
+    /// Tests: a decided notice, as if a crossing had just been drained.
+    #[cfg(test)]
+    pub(crate) fn push_for_test(&mut self, n: Notice) {
+        self.out.push(n);
+    }
+
     /// The notices decided since the last call, oldest first.
     pub fn take(&mut self) -> Vec<Notice> {
         std::mem::take(&mut self.out)

@@ -377,6 +377,10 @@ pub struct MarketConfig {
     /// context board on their own cores (`crate::lanes`, docs/perf/multicore-ingest.md). Off,
     /// the ingest is the single-threaded one, unchanged.
     pub ingest_lanes: bool,
+    /// `INGEST_WATCHDOG_SECS` (default 30; 0 = off; live market only): a feed item in apply,
+    /// or a lanes hold waiting, this long is a stall: logged at ERROR with a diagnostic report
+    /// and reported by `/api/health` as 503 `stalled` (`crate::watchdog`).
+    pub ingest_watchdog: Duration,
 }
 
 impl Default for MarketConfig {
@@ -413,6 +417,7 @@ impl Default for MarketConfig {
             evidence_check: Duration::from_secs(crate::evidence::DEFAULT_CHECK_SECS),
             wires: crate::wires::WiresConfig::default(),
             ingest_lanes: false,
+            ingest_watchdog: Duration::from_secs(crate::watchdog::DEFAULT_SECS),
         }
     }
 }
@@ -496,6 +501,7 @@ impl MarketConfig {
             c.admission_journal = on(&v);
         }
         c.ingest_lanes = crate::lanes::lanes_from(var("INGEST_LANES").as_deref());
+        c.ingest_watchdog = crate::watchdog::limit_from(var("INGEST_WATCHDOG_SECS").as_deref())?;
         c.detection_quiet_references = var("DETECTION_QUIET_REFERENCES").map(Into::into);
         if let Some(v) = var("ARCHIVE_META_CHECK_SECS") {
             c.meta_check = Duration::from_secs(v.parse().map_err(|_| {
@@ -1037,6 +1043,8 @@ pub(crate) struct Inner {
     /// `INGEST_LANES`: the per-print boards and the stock context board on their own cores
     /// (`crate::lanes`, docs/perf/multicore-ingest.md); set once, before the ingest starts.
     pub(crate) lanes: std::sync::OnceLock<crate::lanes::Lanes>,
+    /// The ingest's progress stamps and the watchdog's verdict (`crate::watchdog`).
+    pub(crate) ingest_watch: crate::watchdog::IngestWatch,
     /// Benches only ([`Market::bench_freeze_clock`]): no wall-time extrapolation of the live
     /// clock, so a replayed decision does not depend on how long the bench took to get there.
     clock_frozen: AtomicBool,
@@ -1084,19 +1092,25 @@ impl Drop for LaneHold<'_> {
 impl Inner {
     /// Locks the core for a reader: with lanes, first holds them, so every field is the state
     /// the single-threaded ingest would have at this point (`crate::lanes`, "Readers").
+    /// `#[track_caller]`: a hold that cannot complete names the line that took it
+    /// (`Lanes::diagnostics`).
+    #[track_caller]
     pub(crate) fn core(&self) -> CoreGuard<'_> {
+        let at = std::panic::Location::caller();
         let mut g = self.core.lock().expect("core lock");
         let lanes = self.lanes.get();
         if let Some(l) = lanes {
-            l.hold(&mut g);
+            l.hold(&mut g, at);
         }
         CoreGuard { g, lanes }
     }
 
+    #[track_caller]
     fn hold_lanes(&self) -> Option<LaneHold<'_>> {
+        let at = std::panic::Location::caller();
         let l = self.lanes.get()?;
         let mut g = self.core.lock().expect("core lock");
-        l.hold(&mut g);
+        l.hold(&mut g, at);
         Some(LaneHold(self, l))
     }
 }
@@ -1401,6 +1415,7 @@ impl Market {
             status_first: std::sync::OnceLock::new(),
             lstack: Mutex::new(crate::lstack::LStack::new()),
             lanes: std::sync::OnceLock::new(),
+            ingest_watch: Default::default(),
             clock_frozen: AtomicBool::new(false),
         }));
         let board = market.new_context_board();
@@ -2902,6 +2917,9 @@ impl Market {
         if cfg.ingest_lanes && mode == ClockMode::Live {
             market.enable_ingest_lanes();
         }
+        if mode == ClockMode::Live {
+            crate::watchdog::spawn(Arc::downgrade(&market.0), cfg.ingest_watchdog);
+        }
         if let Some(lane) = session.statuses.take() {
             tokio::spawn(status_lane(lane, market.clone()));
         }
@@ -3712,6 +3730,22 @@ impl Market {
     }
 
     fn apply(&self, item: FeedItem) {
+        // The watchdog's stamps (`crate::watchdog`): an item that starts and never ends is a
+        // stall, reported however it got stuck.
+        self.0
+            .ingest_watch
+            .begin(crate::watchdog::ItemKind::of(&item));
+        self.apply_item(item);
+        self.0.ingest_watch.end();
+    }
+
+    /// The stall the ingest watchdog sees now (`crate::watchdog`), for `/api/health`: `None`
+    /// while the ingest is healthy (or the watchdog is off).
+    pub fn ingest_stall(&self) -> Option<Value> {
+        self.0.ingest_watch.stall()
+    }
+
+    fn apply_item(&self, item: FeedItem) {
         let Some(lanes) = self.0.lanes.get() else {
             return self.apply_single(item);
         };
@@ -5757,23 +5791,35 @@ impl Market {
             self.offer_practice(&notices);
             return;
         }
-        // l-stack-1 (crate::lstack) reads every notice offered, in offer order, with the
-        // fresh-install delivery verdict the models were trained on, and appends each of its
-        // picks right after the notice it was picked from. Its own lock, off the core's.
-        let notices = {
-            let switches = crate::alerts::detectors::Switches::parse(None);
-            let desk = crate::alerts::DeskKinds::default();
-            let mut l = self.0.lstack.lock().expect("lstack lock");
-            l.observe_all(notices, |n| desk.wants(n) && !switches.holds(n.kind))
-        };
+        let notices = self.lstack_observe(notices);
         // research v2 b-good reads every notice offered (all sources): its alert context and
         // b-good-1's tags (crate::bgood). A brief core lock, as set_runner_spread's.
         {
             let mut core = self.0.core();
-            if core.rocket.bgood().is_some() {
-                core.rocket.bgood_record(&notices);
-            }
+            Self::bgood_observe(&mut core, &notices);
         }
+        self.offer_to_sink(notices);
+    }
+
+    /// l-stack-1 (crate::lstack) reads every notice offered, in offer order, with the
+    /// fresh-install delivery verdict the models were trained on, and appends each of its picks
+    /// right after the notice it was picked from. Its own lock: a leaf (nothing is locked or
+    /// waited on under it), so it may be taken with or without the core's.
+    fn lstack_observe(&self, notices: Vec<crate::rocket::Notice>) -> Vec<crate::rocket::Notice> {
+        let switches = crate::alerts::detectors::Switches::parse(None);
+        let desk = crate::alerts::DeskKinds::default();
+        let mut l = self.0.lstack.lock().expect("lstack lock");
+        l.observe_all(notices, |n| desk.wants(n) && !switches.holds(n.kind))
+    }
+
+    fn bgood_observe(core: &mut Core, notices: &[crate::rocket::Notice]) {
+        if !notices.is_empty() && core.rocket.bgood().is_some() {
+            core.rocket.bgood_record(notices);
+        }
+    }
+
+    /// The last step of [`Market::offer_notices`]: `try_send`, never a wait, no lock.
+    fn offer_to_sink(&self, notices: Vec<crate::rocket::Notice>) {
         if let Some(sink) = self.alert_sink() {
             for n in notices {
                 sink.offer_runner(n);
@@ -6303,12 +6349,32 @@ impl Market {
                 (Some(_), Some(c)) => c.take_cue_notices(),
                 _ => Vec::new(),
             };
+            // Live, the l-stack and b-good steps of `offer_notices` run HERE, under the core
+            // already held, never through a second `core()` while `detection_delivery` is
+            // locked. With lanes that second `core()` is a hold, and the context lane, resumed
+            // by the release just before it, may already be waiting for `detection_delivery` in
+            // `capture_on_lane`: the hold then waits for a lane that waits for this thread,
+            // with the core lock held, so the ingest and every reader stop for good. That froze
+            // production on 2026-12-08 (INGEST_LANES=1: the live ingest stopped at ~09:55:32Z,
+            // /api/health at ~11:55Z once every tokio worker was parked on the core lock).
+            // Test: `lanes_tests::a_forced_capture_with_cue_notices_never_deadlocks_the_lanes`.
+            let cue = if self.0.mode == ClockMode::Live && capture.is_some() && !cue.is_empty() {
+                let cue = self.lstack_observe(cue);
+                Self::bgood_observe(&mut core, &cue);
+                Ok(cue)
+            } else {
+                // A replay's practice frames (lanes are live only: `configure_features`).
+                Err(cue)
+            };
             capture.map(|c| (c, watermark, rebuilding, gains, cue))
         }) else {
             return;
         };
         drop(core);
-        self.offer_notices(cue);
+        match cue {
+            Ok(observed) => self.offer_to_sink(observed),
+            Err(cue) => self.offer_notices(cue),
+        }
         self.deliver_detection(runtime, capture, watermark, rebuilding, gains);
     }
 

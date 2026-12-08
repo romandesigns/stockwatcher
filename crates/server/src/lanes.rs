@@ -36,6 +36,7 @@
 //! while readers come and go.
 
 use std::collections::VecDeque;
+use std::panic::Location;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, Weak};
@@ -51,6 +52,10 @@ use crate::quotes::Counted;
 
 /// Ops the ingest may run ahead of a lane before it waits (backpressure, never a drop).
 pub const QUEUE: usize = 1 << 16;
+
+/// A hold waiting this long for the lanes to park is logged (once per hold) with who holds it:
+/// a healthy hold waits at most for the lanes' backlog, well under a second off the open.
+const HOLD_WAIT_WARN: Duration = Duration::from_secs(10);
 
 /// Whether the live market runs its ingest on lanes (`INGEST_LANES`, off by default).
 pub fn lanes_from(v: Option<&str>) -> bool {
@@ -195,7 +200,9 @@ impl Park {
         }
     }
 
-    fn wait_arrived(&self, n: usize, alive: &[&AtomicBool]) {
+    fn wait_arrived(&self, n: usize, alive: &[&AtomicBool], lanes: &Lanes) {
+        let started = Instant::now();
+        let mut warned = false;
         let mut g = self.state.lock().expect("park");
         while g.0 < n {
             let (ng, _) = self
@@ -206,7 +213,28 @@ impl Park {
             if g.0 < n && alive.iter().any(|a| !a.load(Ordering::SeqCst)) {
                 panic!("an ingest lane died (see its panic above)");
             }
+            if !warned && started.elapsed() >= HOLD_WAIT_WARN {
+                // Never silent: a hold that cannot complete keeps the core lock, and with it the
+                // ingest and every reader (2026-12-08). Logged from the waiting thread itself, so
+                // it reaches the log even when every tokio worker is parked behind this one.
+                warned = true;
+                let arrived = g.0;
+                drop(g);
+                tracing::error!(
+                    waited_ms = started.elapsed().as_millis() as u64,
+                    arrived,
+                    of = n,
+                    lanes = %lanes.diagnostics(),
+                    "ingest lanes: a hold is still waiting for the lanes to park; the core lock \
+                     is held meanwhile (ingest and readers stopped): likely a lock cycle with a lane"
+                );
+                g = self.state.lock().expect("park");
+            }
         }
+    }
+
+    fn arrived(&self) -> Option<usize> {
+        self.state.try_lock().ok().map(|g| g.0)
     }
 
     fn resume(&self) {
@@ -315,6 +343,22 @@ pub(crate) struct Lanes {
     /// Holds that had to wait (bench and log figures).
     pub(crate) holds: AtomicU64,
     pub(crate) hold_wait_ns: AtomicU64,
+    /// The context lane's progress (its `done` is the last context op it finished).
+    progress: Arc<Progress>,
+    /// The `seq` of the last op the board lane finished (diagnostics).
+    board_done: Arc<AtomicU64>,
+    /// The `seq` of the last op sent to the board lane (diagnostics). Under the core lock.
+    board_sent: AtomicU64,
+    /// The hold now waiting for the lanes to park, if any: where it was taken, on which thread,
+    /// since when (the watchdog's and the hold's own diagnostics).
+    waiter: Mutex<Option<Waiter>>,
+}
+
+/// A hold in progress (see [`Lanes::diagnostics`]).
+struct Waiter {
+    at: &'static Location<'static>,
+    thread: String,
+    since: Instant,
 }
 
 impl Lanes {
@@ -334,6 +378,7 @@ impl Lanes {
         });
         let board_alive = Arc::new(AtomicBool::new(true));
         let context_alive = Arc::new(AtomicBool::new(true));
+        let board_done = Arc::new(AtomicU64::new(core.seq));
         let lanes = Lanes {
             board_tx: btx,
             context_tx: ctx,
@@ -349,13 +394,17 @@ impl Lanes {
             depth: std::sync::atomic::AtomicU32::new(0),
             holds: AtomicU64::new(0),
             hold_wait_ns: AtomicU64::new(0),
+            progress: progress.clone(),
+            board_done: board_done.clone(),
+            board_sent: AtomicU64::new(core.seq),
+            waiter: Mutex::new(None),
         };
         lanes.check_out(core);
         {
             let (w, p, ca) = (weak.clone(), progress.clone(), context_alive.clone());
             std::thread::Builder::new()
                 .name("ingest-boards".into())
-                .spawn(move || board_lane(brx, board, w, p, board_alive, ca))
+                .spawn(move || board_lane(brx, board, w, p, board_alive, ca, board_done))
                 .expect("the board lane starts");
         }
         std::thread::Builder::new()
@@ -373,19 +422,31 @@ impl Lanes {
             .store(c.context.is_some(), Ordering::Relaxed);
     }
 
-    /// Takes a hold (module docs). The caller holds the core lock.
-    pub(crate) fn hold(&self, core: &mut Core) {
+    /// Takes a hold (module docs). The caller holds the core lock; `at` is where its caller
+    /// took the core (diagnostics).
+    pub(crate) fn hold(&self, core: &mut Core, at: &'static Location<'static>) {
         if self.depth.load(Ordering::Relaxed) == 0 {
             let started = Instant::now();
             let park = Park::new();
             let before = self.context_sent.load(Ordering::Relaxed);
+            *self.waiter.lock().expect("hold waiter") = Some(Waiter {
+                at,
+                thread: std::thread::current()
+                    .name()
+                    .unwrap_or("unnamed")
+                    .to_string(),
+                since: started,
+            });
+            *self.park.lock().expect("park slot") = Some(park.clone());
             let _ = self.board_tx.send(Msg::Park(park.clone(), before));
             let _ = self.context_tx.send(Msg::Park(park.clone(), before));
-            park.wait_arrived(2, &[&self.board_alive, &self.context_alive]);
+            park.wait_arrived(2, &[&self.board_alive, &self.context_alive], self);
+            *self.waiter.lock().expect("hold waiter") = None;
             // Both lanes are parked and hold no state lock.
             self.board.lock().expect("board lane").swap(core);
             self.context.lock().expect("context lane").swap(core);
-            *self.park.lock().expect("park slot") = Some(park);
+            // The park stays in its slot (set above) for `release` to resume.
+            drop(park);
             self.holds.fetch_add(1, Ordering::Relaxed);
             self.hold_wait_ns
                 .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -409,9 +470,11 @@ impl Lanes {
     pub(crate) fn send_board(&self, op: BoardOp) {
         // The notices of every context op sent before this one must be applied first.
         let before = self.context_sent.load(Ordering::Relaxed);
+        let seq = op.seq();
         if self.board_tx.send(Msg::Op((op, before))).is_err() {
             panic!("the board lane died (see its panic above)");
         }
+        self.board_sent.store(seq, Ordering::Relaxed);
     }
 
     /// Sends a context op. Under the core lock.
@@ -441,6 +504,51 @@ impl Lanes {
                 "ingest lanes holds (last minute)"
             );
         }
+    }
+
+    /// What the lanes are doing, for a stall report (`crate::watchdog`, a hold's own warning):
+    /// how far each lane is behind what was sent to it, whether it is alive, and the hold now
+    /// waiting for them, if any (where its caller took the core, on which thread, for how
+    /// long). Lock-free or `try_lock` only: it is called exactly when something is stuck.
+    pub(crate) fn diagnostics(&self) -> serde_json::Value {
+        let waiter = match self.waiter.try_lock() {
+            Ok(g) => g.as_ref().map_or(serde_json::Value::Null, |w| {
+                serde_json::json!({
+                    "at": format!("{}:{}", w.at.file(), w.at.line()),
+                    "thread": w.thread,
+                    "waiting_ms": w.since.elapsed().as_millis() as u64,
+                })
+            }),
+            Err(_) => serde_json::Value::String("busy".into()),
+        };
+        let arrived = self
+            .park
+            .try_lock()
+            .ok()
+            .and_then(|g| g.as_ref().and_then(|p| p.arrived()));
+        serde_json::json!({
+            "depth": self.depth.load(Ordering::Relaxed),
+            "board": {
+                "sent": self.board_sent.load(Ordering::Relaxed),
+                "done": self.board_done.load(Ordering::Relaxed),
+                "alive": self.board_alive.load(Ordering::SeqCst),
+            },
+            "context": {
+                "sent": self.context_sent.load(Ordering::Relaxed),
+                "done": self.progress.done.load(Ordering::SeqCst),
+                "alive": self.context_alive.load(Ordering::SeqCst),
+            },
+            "hold_waiting": waiter,
+            "park_arrived": arrived,
+        })
+    }
+
+    /// How long the hold now waiting for the lanes has waited, if one is.
+    pub(crate) fn hold_waiting(&self) -> Option<Duration> {
+        self.waiter
+            .try_lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|w| w.since.elapsed()))
     }
 
     /// Symbols the board lane asked to have loaded since the last call.
@@ -487,6 +595,7 @@ fn board_lane(
     progress: Arc<Progress>,
     alive: Arc<AtomicBool>,
     context_alive: Arc<AtomicBool>,
+    done: Arc<AtomicU64>,
 ) {
     let _alive = AliveGuard(alive);
     // The last context op the board lane has applied the notices of.
@@ -510,6 +619,7 @@ fn board_lane(
             // The ingest's order, which is the whole determinism argument.
             debug_assert!(op.seq() > last_seq.get(), "board ops out of order");
             last_seq.set(op.seq());
+            let seq = op.seq();
             let at = match op {
                 BoardOp::Trade {
                     e,
@@ -562,6 +672,7 @@ fn board_lane(
                     at
                 }
             };
+            done.store(seq, Ordering::Relaxed);
             if let Some(inner) = market.upgrade() {
                 inner
                     .latency
