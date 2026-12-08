@@ -35,11 +35,15 @@ import {
   shelfGlyph,
   sideTriangleGlyph,
   stageGlyph,
+  tapeGlyph,
+  tapeHistogramGlyph,
   timeRingGlyph,
+  trendGlyph,
   valueLines,
   type GlyphInk,
   type GlyphSpec,
   type StageGlyphKind,
+  type TapeWire,
   type ValueLine,
 } from "./glyphs.ts";
 import { burstsInfoGlyph, rossDotGlyph } from "./rowGlyphs.ts";
@@ -154,6 +158,24 @@ const MOMENTUM_MEANING: Record<string, string> = {
   halted: "Trading is paused.",
 };
 
+
+// ---------------------------------------------------------------------------------------- tape and trend
+
+/** Help samples of the tape glyph (glyphs.ts `tapeGlyph`). */
+const TAPE_SAMPLE = (strength: TapeWire["strength"], atAsk: number, speed: number): TapeWire => ({ strength, leans: strength === "strong" ? 3 : strength === "mixed" ? 2 : 1, at_ask: atAsk, at_bid: Math.max(0, 0.8 - atAsk), book: 1.4, rate: 4, rate_x: speed === 3 ? 3.4 : speed === 2 ? 2 : 1.1, speed, trades: 120, buckets: [], window_s: 30 });
+
+const HISTOGRAM_SAMPLE: [number, number][] = [
+  [0.2, 0.1],
+  [0.35, 0.05],
+  [0.3, 0.2],
+  [0.6, 0.1],
+  [1, 0.15],
+  [0.8, 0.3],
+];
+
+/** What the tape mark is, and what the history showed (measured 2026-12-08; see TAPE_EVIDENCE). */
+const TAPE_MEANING = "How the trading looked in the 30 seconds before the alert. The solid part of the pill is the share of shares bought at the ask; the chevrons are how fast it traded against the minute before. Bid and ask sizes are top of book only (we have no deeper book). A note, never a filter.";
+const TREND_MEANING = "The price at the alert against the stock's 200-day average. The dot sits over or under the dashed average; the line tilts with the average's direction. A note, never a filter.";
 
 const ROWS: HelpItem[] = [
   {
@@ -412,6 +434,39 @@ const BARS: HelpItem[] = [
     where: "The Runners panel heading.",
     action: "Hover for the count and the strategy behind it.",
     documents: ["glyph:recordGlyph", "glyph:rocketRecordGlyph"],
+  },
+  {
+    id: "bar-tape",
+    section: "bars",
+    name: "Tape",
+    meaning: TAPE_MEANING,
+    visual: glyph(tapeGlyph(TAPE_SAMPLE("strong", 0.68, 3))),
+    states: [
+      { name: "Strong", meaning: "Bright: all three lean buy (more bought at the ask than sold at the bid, more size on the bid than the ask, trading faster than the minute before).", tone: "neutral", visual: glyph(tapeGlyph(TAPE_SAMPLE("strong", 0.68, 3))) },
+      { name: "Mixed", meaning: "Dim: two of the three lean buy.", tone: "neutral", visual: glyph(tapeGlyph(TAPE_SAMPLE("mixed", 0.45, 2))) },
+      { name: "Weak", meaning: "Faint: one or none lean buy; sellers lead.", tone: "neutral", visual: glyph(tapeGlyph(TAPE_SAMPLE("weak", 0.18, 1))) },
+      { name: "1–3 chevrons", meaning: "Speed against the minute before: under 1.5×, under 3×, 3× or faster.", tone: "neutral" },
+      { name: "No mark", meaning: "No quote or no trade in those 30 seconds. Never guessed.", tone: "neutral" },
+    ],
+    where: "Runners rows, a moment after the alert (after the spread).",
+    action: `${HOVER_TIP} The values show the % at the ask and at the bid, the bid and ask sizes and the trades per second.`,
+    documents: ["glyph:tapeGlyph"],
+  },
+  {
+    id: "bar-trend",
+    section: "bars",
+    name: "Trend (200-day average)",
+    meaning: TREND_MEANING,
+    visual: glyph(trendGlyph({ ma200: 2.1, vs_ma: 0.38, slope: 0.004, side: "with" })),
+    states: [
+      { name: "With trend", meaning: "Dot over a rising line: above a rising 200-day average.", tone: "neutral", visual: glyph(trendGlyph({ ma200: 2.1, vs_ma: 0.38, slope: 0.004, side: "with" })) },
+      { name: "Against trend", meaning: "Dot under a falling line: below a falling 200-day average.", tone: "neutral", visual: glyph(trendGlyph({ ma200: 6.4, vs_ma: -0.62, slope: -0.01, side: "against" })) },
+      { name: "Mixed", meaning: "Above a falling average, or below a rising one.", tone: "neutral", visual: glyph(trendGlyph({ ma200: 1.8, vs_ma: 0.2, slope: -0.003, side: "mixed" })) },
+      { name: "No mark", meaning: "Fewer than 200 trading days of history.", tone: "neutral" },
+    ],
+    where: "Runners rows, beside the tape.",
+    action: `${HOVER_TIP} The values show the average's price and its slope over 5 days.`,
+    documents: ["glyph:trendGlyph"],
   },
   {
     id: "bar-proximity",
@@ -675,6 +730,25 @@ const DRAW_HELP: [string, string, string][] = [
 ];
 
 const CHART: HelpItem[] = [
+  {
+    id: "chart-tape",
+    section: "chart",
+    name: "Tape before an alert",
+    meaning: "The 30 seconds before a numbered alert, shaded, with a small histogram at the foot of the chart: bars up are volume bought at the ask, bars down volume sold at the bid, in 5-second slices. Grey on purpose: it is context, not a signal.",
+    visual: glyph(tapeHistogramGlyph(HISTOGRAM_SAMPLE)),
+    where: "The Insights ticker chart, behind each alert marker that has a tape mark.",
+    action: "Pick the alert in the history list to see its tape in numbers on its row.",
+    documents: ["glyph:tapeHistogramGlyph"],
+  },
+  {
+    id: "chart-ma200",
+    section: "chart",
+    name: "MA200 tag",
+    meaning: "The stock's 200-day average price as a dashed line with an MA200 tag at the right edge. When it is far above or below the chart, the tag sits at the top or bottom edge with an arrow.",
+    visual: { t: "text", text: "MA200" },
+    where: "The Insights ticker chart, when the day's alerts have a trend mark.",
+    action: "None: it is a reference line.",
+  },
   {
     id: "chart-timeframes",
     section: "chart",

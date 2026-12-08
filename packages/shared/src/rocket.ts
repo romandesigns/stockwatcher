@@ -39,6 +39,7 @@ import { confidenceView, type ConfidenceView } from "./confidence.ts";
 import { quoteWarningView, type QuoteWarningView } from "./quoteWarning.ts";
 import { spikeWarningView, type SpikeWarningView } from "./spikeWarning.ts";
 import type { ZoneNoteView, ZonesWire } from "./zones.ts";
+import type { TapeWire, TrendWire } from "./glyphs.ts";
 
 /** `pending` until known; `rocketed` = the bake-off's hit; `late` = started 10–30 min after;
  * `moved` = +30 % on a leg that started too early to count; `faded` = 45 min without one. */
@@ -237,6 +238,15 @@ export interface RocketRowWire {
    * otherwise. Shown as quoteWarning.ts's "No live quote" chip.
    */
   no_quote?: boolean;
+  /**
+   * Layer 2's tape mark of the 30 s before the row's alert (crates/server/src/tape.rs): volume at
+   * the ask, top-of-book size and speed. Arrives a moment after the row; absent when there was no
+   * quote or print in the window (never guessed), on a restored row and from older servers. Drawn
+   * as glyphs.ts's `tapeGlyph`. Display only.
+   */
+  tape?: TapeWire;
+  /** Layer 1's trend tag: the alert price against the 200-day average (tape.rs). Absent under 200 sessions. */
+  trend?: TrendWire;
   /**
    * `"high"` once b-good-1 tagged one of this row's notices high confidence, 30 s after it
    * (crates/server/src/bgood; sticky for the day), else null or absent (older servers, a row

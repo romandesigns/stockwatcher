@@ -262,6 +262,11 @@ const Row = memo(function Row({ row: r, wire, marks, trigger, onPick, reducedMot
             {/* No live quote when it fired (owner, 2026-11-22; the web's chip): in the spread
                 chip's place (a row has one or the other). "No quote" on the cover screen. */}
             <NoQuoteChip warning={r.noQuote} reducedMotion={reducedMotion} compact={narrow} />
+            {/* Layer 2's tape mark and Layer 1's trend tag (owner pick 2026-12-08, Option B):
+                they arrive a moment after the spread, so they come after it. The exact numbers
+                are in the values sheet (press and hold). */}
+            <Glyph g={g?.tape} testID="rocket-tape" />
+            <Glyph g={g?.trend} testID="rocket-trend" />
             {/* b-good-1's tag, 30 s after the alert (owner, 2026-11-22; the web's chip): after the
                 spread, so its late arrival moves nothing before it. "High" on the Fold's cover
                 screen. */}

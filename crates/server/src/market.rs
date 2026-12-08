@@ -5874,6 +5874,17 @@ impl Market {
         self.0.core().rocket.set_no_quote(alert_id);
     }
 
+    /// A Runners row's tape mark and trend tag (`crate::tape`): the row shows them from the next
+    /// `rocket.update`. Display only. Takes the core lock briefly, from the tape job, never ingest.
+    pub fn set_runner_layers(
+        &self,
+        alert_id: &str,
+        tape: Option<crate::tape::TapeMark>,
+        trend: Option<crate::tape::TrendTag>,
+    ) {
+        self.0.core().rocket.set_layers(alert_id, tape, trend);
+    }
+
     /// A Runners row b-good-1 tagged high confidence (`crate::alerts`, "Confidence"): the row shows
     /// it from the next `rocket.update`. Takes the core lock briefly, from the alerts task.
     pub fn set_runner_confidence(&self, alert_id: &str) {

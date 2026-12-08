@@ -732,7 +732,13 @@ impl Alerts {
         let run_tx = match spread.clone() {
             Some(src) => {
                 let (stage_tx, stage_rx) = mpsc::channel(RUNNERS_CAPACITY);
-                crate::spread::spawn_stage(src, live.clone(), stage_rx, run_tx);
+                crate::spread::spawn_stage(
+                    src,
+                    live.clone(),
+                    stage_rx,
+                    run_tx,
+                    Some(ledger.clone()),
+                );
                 stage_tx
             }
             None => run_tx,

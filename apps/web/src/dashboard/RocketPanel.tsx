@@ -268,6 +268,11 @@ const RocketRow = memo(function RocketRow({ row: r, marks, trigger, wire, onPick
               {/* No live quote when it fired (owner, 2026-11-22): in the spread chip's place (a row
                   has one or the other), arriving at the same moment. */}
               <NoQuoteChip warning={r.noQuote} />
+              {/* Layer 2's tape mark and Layer 1's trend tag (owner pick 2026-12-08, Option B):
+                  they arrive a moment after the spread, so they come after it. The exact numbers
+                  are in the values card (hover the ticker, or hold on touch). */}
+              <Glyph g={g?.tape} testId="rocket-tape" />
+              <Glyph g={g?.trend} testId="rocket-trend" />
               {/* b-good-1's tag, 30 s after the alert (owner, 2026-11-22): after the spread, so its
                   late arrival moves nothing before it. */}
               <ConfidenceChip confidence={r.confidence} />

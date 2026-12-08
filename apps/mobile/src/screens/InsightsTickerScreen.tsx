@@ -1,6 +1,6 @@
 import { dayChartContext, DEFAULT_CHART_SETTINGS, DEFAULT_LAYERS, formatEtTime12, INDICATOR_PLACEMENT, indicatorDemand, tickerIndicatorValues, type ChartLayers, type ChartSettings, type EventMarker, type IndicatorSpec } from "@stockwatcher/chart-core";
 import { CandleChart, themed, Icon, UI, useThemeVersion } from "@stockwatcher/chart-native";
-import { NO_TICKER, tickerPageView, type TickerAlertView, type TickerChannel, type TickerMissedView, type TickerPackageWire, type TickerPageView, type TickerState, type Tone } from "@stockwatcher/shared";
+import { NO_TICKER, tickerMarkerLayers, tickerPageView, type TickerAlertView, type TickerChannel, type TickerMissedView, type TickerPackageWire, type TickerPageView, type TickerState, type Tone } from "@stockwatcher/shared";
 import { useNavigation, type RouteProp } from "@react-navigation/native";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent } from "react-native";
@@ -144,7 +144,7 @@ function Body({ pkg, view, wide, reducedMotion, chart }: { pkg: TickerPackageWir
   // A tapped history card turns its marker orange until it is tapped again or another is (owner, 2026-11-01).
   const [selected, setSelected] = useState<number | null>(null);
   const onSelect = useCallback((n: number) => setSelected((cur) => (cur === n ? null : n)), []);
-  const markers = useMemo<EventMarker[]>(() => view.markers.map((m) => ({ kind: m.kind, at: m.at, price: m.price, n: m.n, selected: m.kind === "alert" && m.n === selected })), [view.markers, selected]);
+  const markers = useMemo<EventMarker[]>(() => view.markers.map((m) => ({ kind: m.kind, at: m.at, price: m.price, n: m.n, selected: m.kind === "alert" && m.n === selected, ...tickerMarkerLayers(m) })), [view.markers, selected]);
   const [later, setLater] = useState(false);
   // Tiles: two across on the cover screen, four unfolded (eight stats fill both evenly).
   const tile = wide ? styles.tile4 : styles.tile2;

@@ -639,3 +639,106 @@ export function valueLines(price: string | null, priceLabel: string, glyphs: rea
   for (const g of glyphs) if (g) out.push(valueLine(g));
   return out;
 }
+
+// ---------------------------------------------------------------------------------------- tape and trend (Layer 2 / Layer 1)
+
+/** Layer 2's tape mark as the server sends it (crates/server/src/tape.rs `TapeMark`). */
+export interface TapeWire {
+  strength: "strong" | "mixed" | "weak";
+  leans: number;
+  /** Share of the 30 s window's volume at or above the ask / at or below the bid (0–1). */
+  at_ask: number;
+  at_bid: number;
+  /** Mean bid size ÷ mean ask size (top of book only), null when unknown. */
+  book: number | null;
+  /** Prints per second, and that against the minute before. */
+  rate: number;
+  rate_x: number;
+  /** 1–3 chevrons. */
+  speed: number;
+  trades: number;
+  /** Six 5 s slices, `[at ask, at bid]`, the busiest slice = 1. */
+  buckets: [number, number][];
+  window_s: number;
+}
+
+/** Layer 1's trend tag as the server sends it (tape.rs `TrendTag`). */
+export interface TrendWire {
+  ma200: number;
+  /** The alert price against the 200-day average: 0.38 = 38 % above. */
+  vs_ma: number;
+  /** The average now against 5 sessions earlier; null with under 205 sessions. */
+  slope: number | null;
+  side: "with" | "against" | "mixed";
+}
+
+/** A tape mark's ink: strong reads like text, mixed dim, weak faint (never a hue: 60/30/10). */
+export const TAPE_INK: Record<TapeWire["strength"], GlyphInk> = { strong: "text", mixed: "dim", weak: "faint" };
+
+export const TAPE_WORD: Record<TapeWire["strength"], string> = { strong: "Strong", mixed: "Mixed", weak: "Weak" };
+
+/** "68% at ask". */
+export const tapeShare = (t: Pick<TapeWire, "at_ask">): string => `${Math.round(t.at_ask * 100)}% at ask`;
+
+/** "Bid 3.2× ask" / "Ask 2.0× bid" / "Bid = ask". */
+export function tapeBook(book: number | null): string | null {
+  if (book === null || !Number.isFinite(book) || book <= 0) return null;
+  if (Math.abs(book - 1) < 0.05) return "Bid = ask";
+  return book > 1 ? `Bid ${book.toFixed(1)}× ask` : `Ask ${(1 / book).toFixed(1)}× bid`;
+}
+
+/**
+ * The tape glyph (owner pick 2026-12-08, Option B): a pill whose solid share is the volume bought
+ * at the ask, then 1–3 chevrons for the speed against the minute before. One ink, set by the
+ * strength (strong = text, mixed = dim, weak = faint); the empty part of the pill is the same ink
+ * at 40 % (two-tone, no second hue).
+ */
+export function tapeGlyph(t: TapeWire): GlyphSpec {
+  const ink = TAPE_INK[t.strength] ?? "faint";
+  const share = Math.max(0, Math.min(1, Number.isFinite(t.at_ask) ? t.at_ask : 0));
+  const track = 14;
+  const fill = r2(Math.max(share > 0 ? 2.5 : 0, share * track));
+  const parts: GlyphPart[] = [{ k: "rect", x: 0.5, y: 2.5, w: track, h: 5, rx: 2.5, fill: "current", op: SOFT }];
+  if (fill > 0) parts.push({ k: "rect", x: 0.5, y: 2.5, w: fill, h: 5, rx: 2.5, fill: "current" });
+  const n = Math.max(1, Math.min(3, Math.round(t.speed || 1)));
+  for (let i = 0; i < n; i++) {
+    const x = 17 + i * 3.4;
+    parts.push({ k: "path", d: `M${r2(x)} 2.2l2.6 2.8-2.6 2.8`, stroke: "current", sw: 1.4, cap: "round", join: "round" });
+  }
+  const leans = `${t.leans} of 3 lean buy`;
+  return spec("tape", 27, 10, parts, `${TAPE_WORD[t.strength] ?? "Weak"} · ${tapeShare(t)}`, `Tape, ${t.window_s || 30} s before the alert · ${leans}`, { ink });
+}
+
+/**
+ * The trend glyph: a dashed line for the 200-day average (tilted up or down with its slope, flat
+ * without one) and a dot over it (price above) or under it (below). Dim, never a hue.
+ */
+export function trendGlyph(t: TrendWire): GlyphSpec {
+  const tilt = t.slope === null || !Number.isFinite(t.slope) || t.slope === 0 ? 0 : t.slope > 0 ? 1 : -1;
+  const above = t.vs_ma > 0;
+  // The average as three dashes along one line (renderers need no dash support on paths).
+  const y = (x: number) => r2(6 + tilt * 1.5 - tilt * 0.25 * (x - 1));
+  const dashes = [1, 5.2, 9.4].map((x) => `M${x} ${y(x)}L${r2(x + 2.6)} ${y(x + 2.6)}`).join("");
+  const parts: GlyphPart[] = [
+    { k: "path", d: dashes, stroke: "current", sw: 1.3, op: SOFT, cap: "round" },
+    { k: "circle", cx: 9, cy: above ? 2.2 : 8.8, r: 1.9, fill: "current" },
+  ];
+  const word = t.side === "with" ? "With trend" : t.side === "against" ? "Against trend" : "Mixed trend";
+  return spec("trend", 14, 11, parts, `${glyphPct(t.vs_ma * 100, 0)} vs MA200`, word, { ink: "dim" });
+}
+
+/** The chart's tape histogram in small (the Help page's sample): slices of `[at ask, at bid]`, the busiest = 1. */
+export function tapeHistogramGlyph(buckets: readonly (readonly [number, number])[]): GlyphSpec {
+  const n = Math.max(1, buckets.length);
+  const w = 24;
+  const bw = w / n;
+  const parts: GlyphPart[] = [{ k: "rect", x: 0, y: 6.5, w, h: 0.8, fill: "current", op: SOFT }];
+  buckets.forEach(([up, down], i) => {
+    const hu = r2(Math.max(0, Math.min(1, up)) * 5.5);
+    const hd = r2(Math.max(0, Math.min(1, down)) * 5.5);
+    const x = r2(i * bw + bw * 0.15);
+    if (hu > 0) parts.push({ k: "rect", x, y: r2(6.5 - hu), w: r2(bw * 0.7), h: hu, fill: "current" });
+    if (hd > 0) parts.push({ k: "rect", x, y: 7.3, w: r2(bw * 0.7), h: hd, fill: "current", op: SOFT });
+  });
+  return spec("tapeHistogram", w, 13, parts, "Tape before the alert", "Up: bought at the ask · down: sold at the bid", { ink: "dim" });
+}

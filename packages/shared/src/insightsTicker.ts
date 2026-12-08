@@ -5,6 +5,8 @@
 // or detector logic lives here: every number shown is one the server sent. Shared by the web and
 // the phone so both say the same thing about the same day.
 
+import type { TapeWire, TrendWire } from "./glyphs.ts";
+
 /** The server builds and pushes the page (`insights.ticker.subscribe`); old servers lack it. */
 export const INSIGHTS_TICKER_FEATURE = "insights.ticker.v1";
 
@@ -75,6 +77,12 @@ export interface TickerMarkerWire {
   n?: number;
   event_id?: string;
   episode_id?: string;
+  /** Layer 2's tape mark of the 30 s before this alert (crates/server/src/tape.rs), when there is one. */
+  tape?: TapeWire;
+  /** Layer 1's trend tag at this alert: its `ma200` is the chart's "MA200" edge tag. */
+  trend?: TrendWire;
+  /** The alert's own time (epoch ms): the tape window ends here. */
+  alert_at?: number;
 }
 
 export interface TickerSessionWire {
@@ -661,4 +669,18 @@ export function tickerPageView(p: TickerPackageWire, time: (ms: number, seconds?
     missedLater: missedAll.slice(MISSED_SHOWN),
     markers: p.markers,
   };
+}
+
+/**
+ * A marker's Layer 2 / Layer 1 extras for the chart (chart-core eventMarkers.ts): the tape
+ * histogram's slices and window, and the MA200 edge tag's price. Empty when the server sent none.
+ */
+export function tickerMarkerLayers(m: TickerMarkerWire): { tape?: { buckets: [number, number][]; end: number; windowMs: number }; ma200?: number } {
+  const out: { tape?: { buckets: [number, number][]; end: number; windowMs: number }; ma200?: number } = {};
+  const t = m.tape;
+  if (m.kind === "alert" && t && Array.isArray(t.buckets) && t.buckets.length) {
+    out.tape = { buckets: t.buckets, end: typeof m.alert_at === "number" ? m.alert_at : m.at, windowMs: (t.window_s || 30) * 1000 };
+  }
+  if (m.trend && Number.isFinite(m.trend.ma200) && m.trend.ma200 > 0) out.ma200 = m.trend.ma200;
+  return out;
 }

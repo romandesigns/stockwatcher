@@ -56,6 +56,7 @@ pub mod settings;
 pub mod shadow;
 pub mod spread;
 pub mod symbols;
+pub mod tape;
 pub mod time_marks;
 pub mod trading;
 pub mod watchdog;
@@ -246,6 +247,9 @@ async fn health(State(state): State<AppState>) -> Response {
         "version": VERSION,
         "commit": COMMIT,
         "detectors": live.detector_readiness(),
+        // Refused quote requests (HTTP 403): spreads and tape marks go missing (crate::spread,
+        // "health"); `warning` is set from 5 refusals in the last hour.
+        "quotes": crate::spread::quote_health(crate::history::wall_now().0.div_euclid(1_000_000)),
     });
     match stall {
         None => Json(body).into_response(),

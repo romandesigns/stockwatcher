@@ -998,6 +998,11 @@ pub struct RocketBoard {
     /// `no_quote: true` ("No live quote" chip; research v2: 11.5 % GOOD against 21.5 % quoted).
     /// Display only; not restored after a restart, like `spreads`.
     no_quote: HashSet<String>,
+    /// Each row's tape mark and trend tag (`crate::tape`, Layer 2 and Layer 1), by row id, set by
+    /// the tape job a moment after the row's notice fired (`Market::set_runner_layers`), shown as
+    /// the row's `tape` / `trend`. Display only; no rule reads them. Not restored after a restart
+    /// (the ledger's `tape` lines keep them).
+    layers: HashMap<String, (Option<crate::tape::TapeMark>, Option<crate::tape::TrendTag>)>,
     /// Rows one of whose notices b-good-1 tagged high confidence (`crate::bgood`, 30 s after
     /// the notice), shown as the row's `confidence: "high"`. Sticky for the day: a later notice
     /// of the row that was not tagged does not take it back. Display only; not restored after a
@@ -1225,6 +1230,7 @@ impl RocketBoard {
             crossings: HashMap::new(),
             spreads: HashMap::new(),
             no_quote: HashSet::new(),
+            layers: HashMap::new(),
             confident: HashSet::new(),
             spiking: HashSet::new(),
             scorer,
@@ -1962,6 +1968,19 @@ impl RocketBoard {
         }
     }
 
+    /// Row `alert_id`'s tape mark and trend tag (`crate::tape`). Same rule as
+    /// [`RocketBoard::set_spread`]: an id not on today's board is ignored.
+    pub fn set_layers(
+        &mut self,
+        alert_id: &str,
+        tape: Option<crate::tape::TapeMark>,
+        trend: Option<crate::tape::TrendTag>,
+    ) {
+        if self.alerts.iter().any(|a| a.id == alert_id) {
+            self.layers.insert(alert_id.to_owned(), (tape, trend));
+        }
+    }
+
     /// Marks row `alert_id` high confidence (`crate::bgood`). An id that is not a row of today's
     /// board (a cue's or a shadow detector's notice) is ignored.
     pub fn set_confidence(&mut self, alert_id: &str) {
@@ -2178,6 +2197,7 @@ impl RocketBoard {
         self.crossings.clear();
         self.spreads.clear();
         self.no_quote.clear();
+        self.layers.clear();
         self.confident.clear();
         self.spiking.clear();
         self.track_symbols.clear();
@@ -3605,6 +3625,8 @@ impl RocketBoard {
                     "crossing": self.crossings.get(&a.symbol).cloned().flatten(),
                     "spread_bp": self.spreads.get(&a.id),
                     "no_quote": self.no_quote.contains(&a.id).then_some(true),
+                    "tape": self.layers.get(&a.id).and_then(|l| l.0.as_ref()),
+                    "trend": self.layers.get(&a.id).and_then(|l| l.1.as_ref()),
                     "confidence": self.confident.contains(&a.id).then_some("high"),
                     "spike": self.spiking.contains(&a.id).then_some(true),
                     "also": a.also.iter().map(|x| json!({
@@ -3636,6 +3658,15 @@ impl RocketBoard {
                 && m.get("spread_bp").is_some_and(Value::is_null)
             {
                 m.remove("spread_bp");
+            }
+            // A row without a tape mark or trend tag carries neither key (older clients never
+            // saw them; crate::tape).
+            if let Some(m) = r.as_object_mut() {
+                for k in ["tape", "trend"] {
+                    if m.get(k).is_some_and(Value::is_null) {
+                        m.remove(k);
+                    }
+                }
             }
             // Only a row with no live quote carries `no_quote` (always `true` when present).
             if let Some(m) = r.as_object_mut()

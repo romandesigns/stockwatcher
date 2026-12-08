@@ -7,7 +7,7 @@ import { layoutTrading, type TradingLayer } from "./trading.ts";
 import { layoutAlerts, type AlertLayer } from "./alerts.ts";
 import { layoutDrawingCues, type DrawingCueLayer } from "./drawingAlerts.ts";
 import { layoutDetections, type DetectionOverlay } from "./detection.ts";
-import { layoutEventMarkers, type EventMarker } from "./eventMarkers.ts";
+import { layoutEventMarkers, layoutTapeAndTrend, type EventMarker } from "./eventMarkers.ts";
 import { formatPrice } from "./format.ts";
 import { formatCrosshairDate, formatCrosshairTime, sessionAt, type SessionSchedule } from "./time.ts";
 import { heikinAshi, hollowStyle, isCloseOnly, prevCloseAt, sessionSlots, startsTradingDay, type ChartType, type Ohlc } from "./chartTypes.ts";
@@ -601,6 +601,8 @@ export function layoutChart(model: ChartModel, state: ChartState, theme: ChartTh
   if (state.draft) out.push(...layoutDraft(model, state.draft, theme));
   if (state.context) out.push(...layoutContext(model, state.context, theme));
   if (state.detection?.length) out.push(...layoutDetections(model, state.detection, theme));
+  // The tape windows and the MA200 tag first, so the numbered markers sit on top (Layer 2 / 1).
+  if (state.eventMarkers?.length) out.push(...layoutTapeAndTrend(model, state.eventMarkers, theme));
   if (state.eventMarkers?.length) out.push(...layoutEventMarkers(model, state.eventMarkers, theme));
   // Alerts under the orders: an order's pill (what the grab priority favours) is never covered.
   if (state.alerts) out.push(...layoutAlerts(model, state.alerts, theme));

@@ -1419,6 +1419,32 @@ fn a_plus20_run_gets_a_run_row() {
     b.set_no_quote("2026-01-01-NOPE-r1");
     assert_eq!(row_of(&b, "RUNX")["no_quote"], true);
     assert!(row_of(&b, "FLG").get("no_quote").is_none());
+    // Layer 2's tape mark and the trend tag (crate::tape): absent until the tape job set them,
+    // then on that row alone.
+    assert!(row_of(&b, "RUNX").get("tape").is_none() && row_of(&b, "RUNX").get("trend").is_none());
+    let q = |at_s: i64| crate::tape::BookQuote {
+        at_ns: at(10, 4, 0) + at_s * 1_000_000_000,
+        bid: 1.0,
+        ask: 1.01,
+        bid_size: 300.0,
+        ask_size: 100.0,
+    };
+    let p = |at_s: i64| crate::tape::Print {
+        at_ns: at(10, 4, 0) + at_s * 1_000_000_000,
+        price: 1.01,
+        size: 100,
+    };
+    let mark = crate::tape::score(&[q(0)], &[p(40), p(45), p(50)], at(10, 5, 0)).unwrap();
+    let trend = crate::tape::trend(&[1.0; 210], 1.2).unwrap();
+    b.set_layers(&runx_id, Some(mark), Some(trend));
+    b.set_layers("2026-01-01-NOPE-r1", None, None);
+    assert_eq!(row_of(&b, "RUNX")["tape"]["strength"], "strong");
+    assert_eq!(
+        row_of(&b, "RUNX")["trend"]["side"],
+        "mixed",
+        "a flat average is neither with nor against"
+    );
+    assert!(row_of(&b, "FLG").get("tape").is_none());
     // Tracked like the others: the climb goes on, the row's momentum follows.
     let more = climb("RUNX", at(10, 5, 0), 20, 1.01f64.powi(20), 0.01, 50_000).0;
     play(&mut b, more, at(10, 5, 0), at(10, 12, 0));

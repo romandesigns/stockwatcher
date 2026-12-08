@@ -33,6 +33,8 @@ import { RossPanelView } from "../dashboard/RossPanel.tsx";
 import { DetectionPanelView } from "../dashboard/DetectionPanel.tsx";
 import { FavoritesPanelView } from "../favorites/FavoritesPanel.tsx";
 import { ActivityRow, AlertRow } from "../alerts/rows.tsx";
+import { CandleChart } from "@stockwatcher/chart-web";
+import type { Candle, EventMarker } from "@stockwatcher/chart-core";
 
 // DEV ONLY (visual.html): all eight panels' visual rows on fixture data, for screenshots at every
 // width and in both themes. `?theme=light` sets the light theme (once the theme work is on this
@@ -89,6 +91,11 @@ const burstRow = (id: string, s: string, at: number, o: Partial<BurstOutcomeWire
   from_flag_pct: 12.4,
   burst: { start: at - 6 * MIN, start_price: 1.7, gain_pct: 18, move_pct: 4.2, rate_x: 6.4, new_highs: 12, sweeps: 3, buy_pct: 88, outcome: { ...burstOutcome, ...o } },
 });
+// Layer 2's tape and Layer 1's trend (crates/server/src/tape.rs): one of each strength.
+const BUCKETS: [number, number][] = [[0.3, 0.1], [0.5, 0.2], [0.4, 0.3], [0.8, 0.2], [1, 0.3], [0.7, 0.1]];
+const TAPE_STRONG = { strength: "strong", leans: 3, at_ask: 0.72, at_bid: 0.12, book: 2.4, rate: 9.3, rate_x: 3.4, speed: 3, trades: 279, buckets: BUCKETS, window_s: 30 } as const;
+const TAPE_MIXED = { strength: "mixed", leans: 2, at_ask: 0.55, at_bid: 0.3, book: 0.8, rate: 4.1, rate_x: 1.7, speed: 2, trades: 123, buckets: BUCKETS, window_s: 30 } as const;
+const TAPE_WEAK = { strength: "weak", leans: 1, at_ask: 0.22, at_bid: 0.61, book: 0.5, rate: 1.2, rate_x: 0.8, speed: 1, trades: 36, buckets: BUCKETS.map(([u, d]) => [d, u] as [number, number]), window_s: 30 } as const;
 const rocket: RocketState = {
   enabled: true,
   receivedAt: T,
@@ -108,9 +115,9 @@ const rocket: RocketState = {
       burstRow("b1", "NEWB", T - MIN),
       burstRow("b2", "WINB", T - 25 * MIN, { state: "cont20", c10: true, c20: true, mfe: 22, settled: true }),
       burstRow("b3", "OLDB", T - 40 * MIN, { state: "stopped", stopped: true, settled: true }),
-      { id: "f1", s: "FRSH", at: T - 10_000, p: 2, last: 2.1, pc: 2, score: 1.5, reasons: ["volume 8.2× 30-min avg"], outcome: pendingOutcome, state: "building" },
-      { id: "f2", s: "BRKO", at: T - 5 * MIN, p: 1, last: 1.2, pc: 1, score: 1, reasons: [], outcome: pendingOutcome, state: "breaking_out", provisional: true, state_since: T - 30_000, from_flag_pct: 20, from_high_pct: 0, move_1m_pct: 3.1, day_line_start: 1, day_line_from: 0, day_line: [1_000_000, 1_050_000, 1_100_000, 1_180_000] },
-      { id: "f3", s: "ROCK", at: T - 30 * MIN, p: 1, last: 1.4, pc: 1, score: 2, reasons: ["grinding: 7 higher closes", "near premarket high"], outcome: { state: "rocketed", gain: 34.2, drawdown: -1, partial: false }, state: "watching" },
+      { id: "f1", s: "FRSH", at: T - 10_000, p: 2, last: 2.1, pc: 2, score: 1.5, reasons: ["volume 8.2× 30-min avg"], outcome: pendingOutcome, state: "building", tape: TAPE_STRONG, trend: { side: "with", ma200: 1.3, vs_ma: 0.62, slope: 0.031 } },
+      { id: "f2", s: "BRKO", at: T - 5 * MIN, p: 1, last: 1.2, pc: 1, score: 1, reasons: [], outcome: pendingOutcome, state: "breaking_out", provisional: true, state_since: T - 30_000, from_flag_pct: 20, from_high_pct: 0, move_1m_pct: 3.1, day_line_start: 1, day_line_from: 0, day_line: [1_000_000, 1_050_000, 1_100_000, 1_180_000], tape: TAPE_MIXED, trend: { side: "against", ma200: 2.1, vs_ma: -0.43, slope: -0.022 } },
+      { id: "f3", s: "ROCK", at: T - 30 * MIN, p: 1, last: 1.4, pc: 1, score: 2, reasons: ["grinding: 7 higher closes", "near premarket high"], outcome: { state: "rocketed", gain: 34.2, drawdown: -1, partial: false }, state: "watching", tape: TAPE_WEAK, trend: { side: "mixed", ma200: 1.33, vs_ma: 0.05, slope: -0.004 } },
       { id: "f4", s: "PULL", at: T - 9 * MIN, p: 1, last: 1.1, pc: 1, score: 1, reasons: [], outcome: pendingOutcome, state: "pullback", from_high_pct: -4, pullback_depth_pct: 4, levels: { state: "forming", trigger: 1_150_000, invalidation: 1_050_000, meter_milli: 500 } },
       { id: "f5", s: "HLTD", at: T - 12 * MIN, p: 1, last: 1.1, pc: 1, score: 1, reasons: [], outcome: pendingOutcome, state: "halted" },
       { id: "f6", s: "WAIT", at: T - 50 * MIN, p: 1, last: 1, pc: 1, score: 1, reasons: [], outcome: { state: "faded", gain: 2, drawdown: -3, partial: false, gain_2h: 43.4 }, state: "watching" },
@@ -184,6 +191,24 @@ function Panel({ id, children, wide = false }: { id: string; children: ReactNode
   );
 }
 
+// ---------------------------------------------------------------- Ticker chart (Layer 2 + MA200)
+const BAR0 = Math.floor((T - 90 * MIN) / MIN) * MIN;
+const BARS: Candle[] = Array.from({ length: 90 }, (_, i) => {
+  const base = 1.2 + 0.5 / (1 + Math.exp(-(i - 55) / 6)) + 0.02 * Math.sin(i / 3);
+  return { t: BAR0 + i * MIN, o: base - 0.01, h: base + 0.03, l: base - 0.03, c: base + 0.01, v: 20_000 + i * 500, n: 80, final: true } as Candle;
+});
+const chartMarkers = (ma200: number): EventMarker[] => [
+  { kind: "alert", at: BAR0 + 52 * MIN + 20_000, price: 1.42, n: 1, tape: { buckets: TAPE_STRONG.buckets, end: BAR0 + 52 * MIN + 20_000, windowMs: 30_000 }, ma200 },
+  { kind: "alert", at: BAR0 + 70 * MIN, price: 1.68, n: 2, tape: { buckets: TAPE_WEAK.buckets, end: BAR0 + 70 * MIN, windowMs: 30_000 } },
+];
+function TapeChart({ ma200 }: { ma200: number }) {
+  return (
+    <div className="h-[clamp(240px,42vh,440px)] min-h-0 rounded-2xl bg-card p-3">
+      <CandleChart className="h-full" series={{ candles: BARS, gaps: [], profile: null, halts: [] }} timeframe="1m" symbol="ROCK" eventMarkers={chartMarkers(ma200)} initialFocus={{ from: BAR0, to: BAR0 + 90 * MIN }} label="ROCK fixture chart" />
+    </div>
+  );
+}
+
 function Fixture() {
   return (
     <main className="mx-auto grid max-w-[120rem] grid-cols-[repeat(auto-fill,minmax(min(100%,22rem),1fr))] gap-3 p-3">
@@ -195,6 +220,12 @@ function Fixture() {
       </Panel>
       <Panel id="runners">
         <RocketPanelView state={rocket} onPick={pick} />
+      </Panel>
+      <Panel id="chart" wide>
+        <TapeChart ma200={1.5} />
+      </Panel>
+      <Panel id="chart-off">
+        <TapeChart ma200={0.9} />
       </Panel>
       <Panel id="halt">
         <HaltWatcherView board={HALT_BOARD} status={{ connected: true, asOf: T }} onPick={pick} />

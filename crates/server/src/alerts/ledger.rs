@@ -52,6 +52,12 @@
 //!   `null`; `q_a` / `q_t` are the quotes at the alert and at the scoring instant (`{bid, ask,
 //!   age_ms, flags}`, micro-dollars, the xsim flags), so the score can be recomputed.
 //!
+//! - `tape` — `{kind, v, decided_at, event_id, alert_id, symbol, notice, at_ns, tape, trend,
+//!   fetched, quotes, prints}` (since 2026-12-08): Layer 2's tape mark of the 30 s before the
+//!   notice and Layer 1's trend tag (`crate::tape`; each `null` when there is none, never a
+//!   guess), `fetched` whether both window requests were answered, `quotes` / `prints` how many
+//!   came back. Written after the notice was handed on, so it never delays one.
+//!
 //! `decision` lines of research detectors also carry `detector` and `detector_version`
 //! (`b-good-2`: the model's `score`, `margin` and the day's pick number `nth`), and every
 //! `decision` line carries `session` (`pre` 04:00–09:30, `regular`, `after` 16:00–20:00 ET, from
@@ -219,6 +225,33 @@ impl Ledger {
                 "tier": c.tier(), "tagged": c.tagged,
                 "held": if on { Value::Null } else { json!("switched_off") },
                 "q_a": q(&c.q_a), "q_t": q(&c.q_t),
+            }),
+        );
+    }
+
+    /// Layer 2's tape mark and Layer 1's trend tag of a notice (module docs, `tape`), written
+    /// once the window was read, a moment after the notice itself.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tape(
+        &self,
+        event_id: &str,
+        alert_id: &str,
+        symbol: &str,
+        notice: &str,
+        at_ns: i64,
+        tape: Option<&crate::tape::TapeMark>,
+        trend: Option<&crate::tape::TrendTag>,
+        fetched: bool,
+        counts: (usize, usize),
+        now_ms: i64,
+    ) {
+        self.put(
+            now_ms,
+            json!({
+                "kind": "tape", "v": 1, "decided_at": now_ms, "event_id": event_id,
+                "alert_id": alert_id, "symbol": symbol, "notice": notice, "at_ns": at_ns,
+                "tape": tape, "trend": trend, "fetched": fetched,
+                "quotes": counts.0, "prints": counts.1,
             }),
         );
     }

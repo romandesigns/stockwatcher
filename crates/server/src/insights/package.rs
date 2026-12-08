@@ -563,13 +563,26 @@ pub fn build(r: &DayRecords, out: &ReplayOut) -> Value {
             marker += 1;
             m.insert("marker".into(), json!(marker));
             if let Some(o) = &o {
-                markers.push(json!({
+                let mut mk = json!({
                     "kind": "alert",
                     "n": marker,
                     "event_id": m.get("event_id"),
                     "at": ms(o.ref_at),
                     "price": dollars(o.ref_price),
-                }));
+                });
+                // Layer 2's tape mark and the trend tag (crate::tape, the ledger's `tape` line):
+                // the chart draws the tape histogram behind this marker and the MA200 edge tag.
+                for k in ["tape", "trend"] {
+                    if let Some(x) = m.get(k).filter(|x| !x.is_null()) {
+                        mk[k] = x.clone();
+                    }
+                }
+                // The alert's own time (`at_ns`, ms): the tape window ends there, not at the
+                // outcome's reference print.
+                if let Some(a) = m.get("at_ns").and_then(Value::as_i64) {
+                    mk["alert_at"] = json!(a.div_euclid(1_000_000));
+                }
+                markers.push(mk);
             }
         } else {
             held += 1;

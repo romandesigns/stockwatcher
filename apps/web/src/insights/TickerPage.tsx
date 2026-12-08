@@ -1,7 +1,7 @@
 import { dayChartContext, DEFAULT_CHART_SETTINGS, DEFAULT_LAYERS, formatEtTime12, indicatorDemand, tickerIndicatorValues, type ChartLayers, type ChartSettings, type EventMarker, type IndicatorSpec } from "@stockwatcher/chart-core";
 import { CandleChart, Icon } from "@stockwatcher/chart-web";
 import { cn, Collapsible, CollapsibleContent, CollapsibleTrigger, ScrollArea, Tip } from "@stockwatcher/chart-web/ui";
-import { tickerPageHash, tickerPageView, type TickerAlertView, type TickerChannel, type TickerMissedView, type TickerPackageWire, type TickerPageView, type TickerRequest, type TickerState, type Tone } from "@stockwatcher/shared";
+import { tickerMarkerLayers, tickerPageHash, tickerPageView, type TickerAlertView, type TickerChannel, type TickerMissedView, type TickerPackageWire, type TickerPageView, type TickerRequest, type TickerState, type Tone } from "@stockwatcher/shared";
 import { useEffect, useMemo, useState, type ReactElement } from "react";
 import { getAppStore, useApp } from "../state/store.ts";
 import { useTickerPackage } from "./useTickerPage.ts";
@@ -205,7 +205,7 @@ function DayChart({ pkg, view, focus, selected, chart }: { pkg: TickerPackageWir
   // (the package's `chart`); the chart reads nothing off its candles.
   const context = useMemo(() => dayChartContext(pkg.chart), [pkg]);
   const series = useMemo(() => ({ candles: pkg.bars, gaps: [], profile: null, halts: pkg.halts?.halts ?? [], ...(context.sessions ? { sessions: context.sessions } : {}) }), [pkg, context]);
-  const markers = useMemo<EventMarker[]>(() => view.markers.map((m) => ({ kind: m.kind, at: m.at, price: m.price, n: m.n, focused: m.kind === "alert" && m.n === focus, selected: m.kind === "alert" && m.n === selected })), [view.markers, focus, selected]);
+  const markers = useMemo<EventMarker[]>(() => view.markers.map((m) => ({ kind: m.kind, at: m.at, price: m.price, n: m.n, focused: m.kind === "alert" && m.n === focus, selected: m.kind === "alert" && m.n === selected, ...tickerMarkerLayers(m) })), [view.markers, focus, selected]);
   const sent = view.markers.filter((m) => m.kind === "alert").length;
   const missed = view.markers.length - sent;
   return (

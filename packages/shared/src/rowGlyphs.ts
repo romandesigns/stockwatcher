@@ -28,11 +28,16 @@ import {
   sessionsGlyph,
   shelfGlyph,
   stageGlyph,
+  tapeBook,
+  tapeGlyph,
   timeRingGlyph,
+  trendGlyph,
   valueLine,
   type GlyphInk,
   type GlyphSpec,
   type StageGlyphKind,
+  type TapeWire,
+  type TrendWire,
   type ValueLine,
 } from "./glyphs.ts";
 import type { DetectionGroup, DetectionRowView } from "./detection.ts";
@@ -190,7 +195,29 @@ export interface RocketGlyphs {
   shelf: GlyphSpec | null;
   momentum: GlyphSpec;
   race: GlyphSpec | null;
+  /** Layer 2's tape mark and Layer 1's trend tag (tape.rs), null when the row has none. */
+  tape: GlyphSpec | null;
+  trend: GlyphSpec | null;
   values: ValueLine[];
+}
+
+/** The tape mark's exact numbers for the values card / sheet: the glyph's line, then each read. */
+export function tapeValueLines(t: TapeWire | null | undefined): ValueLine[] {
+  if (!t) return [];
+  const out: ValueLine[] = [valueLine(tapeGlyph(t))];
+  out.push({ glyph: null, value: `${Math.round(t.at_ask * 100)}% at ask · ${Math.round(t.at_bid * 100)}% at bid`, label: "Volume vs the best bid and ask" });
+  const book = tapeBook(t.book);
+  if (book) out.push({ glyph: null, value: book, label: "Size at the best bid and ask (top of book only)" });
+  out.push({ glyph: null, value: `${t.rate.toFixed(1)}/s · ${t.rate_x.toFixed(1)}×`, label: "Trades per second vs the minute before" });
+  return out;
+}
+
+/** The trend tag's exact numbers: the glyph's line, then the average and its slope. */
+export function trendValueLines(t: TrendWire | null | undefined): ValueLine[] {
+  if (!t) return [];
+  const g = trendGlyph(t);
+  const slope = t.slope === null ? "slope unknown" : `${t.slope > 0 ? "rising" : t.slope < 0 ? "falling" : "flat"} ${Math.abs(t.slope * 100).toFixed(1)}% in 5 days`;
+  return [valueLine(g), { glyph: null, value: `MA200 ${glyphPrice(t.ma200)}`, label: `200-day average, ${slope}` }];
 }
 
 /** The volume-shelf note as the shelf glyph (its sentence line is gone). */
@@ -218,7 +245,20 @@ export function rocketRowGlyphs(w: RocketRowWire, v: RocketRowView, marks: RowMa
   const stageAt = kept.findIndex((l) => l.glyph?.kind.startsWith("stage-"));
   const head = stageAt < 0 ? kept : kept.slice(0, stageAt);
   const tail = stageAt < 0 ? [] : kept.slice(stageAt);
-  return { change, fresh, halted, progress, shelf, momentum, race, values: [...priceLine(w.last !== null ? glyphPrice(w.last) : null), ...lines(change, fresh, halted), ...head, ...lines(progress, shelf, momentum, race), ...tail] };
+  const tape = w.tape ? tapeGlyph(w.tape) : null;
+  const trend = w.trend ? trendGlyph(w.trend) : null;
+  return {
+    change,
+    fresh,
+    halted,
+    progress,
+    shelf,
+    momentum,
+    race,
+    tape,
+    trend,
+    values: [...priceLine(w.last !== null ? glyphPrice(w.last) : null), ...lines(change, fresh, halted), ...head, ...lines(progress, shelf, momentum, race), ...tail, ...tapeValueLines(w.tape), ...trendValueLines(w.trend)],
+  };
 }
 
 // ---------------------------------------------------------------------------------------- Halt watcher

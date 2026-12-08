@@ -282,6 +282,7 @@ impl QuoteSource {
             Ok(Ok(b)) => b,
             _ => return None,
         };
+        note_status(status);
         if status != 200 {
             tracing::warn!(symbol, status, "alert spread: quote request refused");
             return None;
@@ -294,6 +295,159 @@ impl QuoteSource {
             }
         }
     }
+
+    /// One bounded GET of `url` (the keys as headers), its body on 200, else `None` (refusals
+    /// counted for the health warning, [`quote_health`]). Layer 2's requests (`crate::tape`).
+    async fn get_body(&self, url: String, what: &'static str, symbol: &str) -> Option<Vec<u8>> {
+        let req = self
+            .http
+            .get(url)
+            .header("APCA-API-KEY-ID", &self.key_id)
+            .header("APCA-API-SECRET-KEY", &self.secret);
+        let resp = match tokio::time::timeout(FETCH_TIMEOUT, req.send()).await {
+            Ok(Ok(r)) => r,
+            Ok(Err(e)) => {
+                tracing::debug!(symbol, what, error = %e.without_url(), "tape: request failed");
+                return None;
+            }
+            Err(_) => {
+                tracing::debug!(symbol, what, "tape: request timed out");
+                return None;
+            }
+        };
+        let status = resp.status().as_u16();
+        let body = match tokio::time::timeout(FETCH_TIMEOUT, resp.bytes()).await {
+            Ok(Ok(b)) => b,
+            _ => return None,
+        };
+        note_status(status);
+        if status != 200 {
+            tracing::debug!(symbol, what, status, "tape: request refused");
+            return None;
+        }
+        Some(body.to_vec())
+    }
+
+    /// `symbol`'s NBBO with sizes over the [`crate::tape::QUOTES_BACK_NS`] up to `at_ns`, newest
+    /// first, at most [`crate::tape::QUOTE_PAGE`] (`crate::tape`, "Where the prints and quotes
+    /// come from"). `None` on any failure.
+    pub async fn book_window(
+        &self,
+        symbol: &str,
+        at_ns: i64,
+    ) -> Option<Vec<crate::tape::BookQuote>> {
+        let url = self.window_url(
+            "quotes",
+            symbol,
+            at_ns,
+            crate::tape::QUOTES_BACK_NS,
+            crate::tape::QUOTE_PAGE,
+        );
+        let body = self.get_body(url, "quotes", symbol).await?;
+        crate::tape::parse_book(&body)
+            .map_err(|e| tracing::debug!(symbol, error = %e, "tape: unreadable quotes"))
+            .ok()
+    }
+
+    /// `symbol`'s last-sale prints over the window and the minute before it, newest first, at
+    /// most [`crate::tape::TRADE_PAGE`]. `None` on any failure.
+    pub async fn prints_window(&self, symbol: &str, at_ns: i64) -> Option<Vec<crate::tape::Print>> {
+        let back = crate::tape::WINDOW_NS + crate::tape::PRIOR_NS;
+        let url = self.window_url("trades", symbol, at_ns, back, crate::tape::TRADE_PAGE);
+        let body = self.get_body(url, "trades", symbol).await?;
+        crate::tape::parse_prints(&body)
+            .map_err(|e| tracing::debug!(symbol, error = %e, "tape: unreadable trades"))
+            .ok()
+    }
+
+    /// The request for `symbol`'s `what` (`quotes` / `trades`) in the `back_ns` up to `at_ns`,
+    /// newest first, at most `limit`.
+    fn window_url(&self, what: &str, symbol: &str, at_ns: i64, back_ns: i64, limit: u32) -> String {
+        let ts = |ns: i64| {
+            DateTime::<Utc>::from_timestamp_nanos(ns).to_rfc3339_opts(SecondsFormat::Nanos, true)
+        };
+        format!(
+            "{}/v2/stocks/{}/{what}?start={}&end={}&limit={limit}&sort=desc&feed={}",
+            self.base,
+            path_segment(symbol),
+            ts(at_ns - back_ns),
+            ts(at_ns),
+            self.feed
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------------------- health
+
+/// Refusals (HTTP 403) of the quote and trade requests in the last [`REFUSAL_SPAN_MS`] before the
+/// health warning shows. 2026-12-01..03 had 1,546 of them (every alert's spread unknown for three
+/// days, found only by chance): one warning in /api/health makes such a lapse visible in hours.
+pub const REFUSAL_WARN: usize = 5;
+pub const REFUSAL_SPAN_MS: i64 = 3_600_000;
+
+#[derive(Default)]
+struct Refusals {
+    recent: std::collections::VecDeque<i64>,
+    total: u64,
+    last_ms: Option<i64>,
+    warned_ms: Option<i64>,
+}
+
+static REFUSALS: std::sync::Mutex<Refusals> = std::sync::Mutex::new(Refusals {
+    recent: std::collections::VecDeque::new(),
+    total: 0,
+    last_ms: None,
+    warned_ms: None,
+});
+
+/// Counts a request's status for [`quote_health`] (only 403s are kept).
+pub fn note_status(status: u16) {
+    if status == 403 {
+        note_refusal(crate::history::wall_now().0.div_euclid(1_000_000));
+    }
+}
+
+fn note_refusal(now_ms: i64) {
+    let Ok(mut r) = REFUSALS.lock() else { return };
+    r.total += 1;
+    r.last_ms = Some(now_ms);
+    r.recent.push_back(now_ms);
+    while r
+        .recent
+        .front()
+        .is_some_and(|t| now_ms - t > REFUSAL_SPAN_MS)
+    {
+        r.recent.pop_front();
+    }
+    if r.recent.len() >= REFUSAL_WARN && r.warned_ms.is_none_or(|w| now_ms - w > REFUSAL_SPAN_MS) {
+        r.warned_ms = Some(now_ms);
+        tracing::error!(
+            refused_last_hour = r.recent.len(),
+            "quote requests refused (HTTP 403): alert spreads and tape marks are missing; check the Alpaca market-data subscription"
+        );
+    }
+}
+
+/// The quote requests' health for /api/health: refusals in the last hour and in total since the
+/// start, the last one (epoch ms), and `warning` (a sentence) from [`REFUSAL_WARN`] refusals in
+/// the last hour, else `null`.
+pub fn quote_health(now_ms: i64) -> serde_json::Value {
+    let Ok(r) = REFUSALS.lock() else {
+        return serde_json::Value::Null;
+    };
+    let recent = r
+        .recent
+        .iter()
+        .filter(|t| now_ms - **t <= REFUSAL_SPAN_MS)
+        .count();
+    serde_json::json!({
+        "refused_403_last_hour": recent,
+        "refused_403_total": r.total,
+        "last_403_at": r.last_ms,
+        "warning": (recent >= REFUSAL_WARN).then(|| format!(
+            "{recent} quote requests refused (HTTP 403) in the last hour: alert spreads and tape marks are missing; check the Alpaca market-data subscription"
+        )),
+    })
 }
 
 /// What the stage learned about one notice's book.
@@ -354,7 +508,9 @@ pub fn spawn_stage(
     market: Market,
     mut rx: mpsc::Receiver<Notice>,
     tx: mpsc::Sender<Notice>,
+    ledger: Option<crate::alerts::ledger::Ledger>,
 ) {
+    let tape_source = source.clone();
     // Batches are fetched concurrently and handed on in order (low-latency program,
     // 2026-12-01). The stage used to fetch one batch, hand it on, and only then read the next:
     // a notice that fired while a batch was in flight waited for that batch's slowest fetch (up
@@ -401,12 +557,87 @@ pub fn spawn_stage(
                         market.set_runner_no_quote(&n.alert_id);
                     }
                 }
+                // Layer 2 and the trend tag (crate::tape): AFTER the notice is on its way, so
+                // they can never delay, add, hide or change it. Display and ledger only.
+                let job = wants_spread(&n).then(|| TapeJob::of(&n));
                 if tx.send(n).await.is_err() {
                     return;
+                }
+                if let Some(job) = job {
+                    tokio::spawn(job.run(tape_source.clone(), market.clone(), ledger.clone()));
                 }
             }
         }
     });
+}
+
+/// What the tape job needs of a notice it has already handed on.
+struct TapeJob {
+    event_id: String,
+    alert_id: String,
+    symbol: String,
+    kind: NoticeKind,
+    at_ns: i64,
+    price: f64,
+}
+
+impl TapeJob {
+    fn of(n: &Notice) -> TapeJob {
+        TapeJob {
+            event_id: n.event_id(),
+            alert_id: n.alert_id.clone(),
+            symbol: n.symbol.clone(),
+            kind: n.kind,
+            at_ns: n.at_ns,
+            price: n.price,
+        }
+    }
+
+    /// Fetches the window, scores it (`crate::tape::score`), reads the trend tag, puts both on the
+    /// notice's row (a row's own entry only) and ledgers them (`tape` line).
+    async fn run(
+        self,
+        source: QuoteSource,
+        market: Market,
+        ledger: Option<crate::alerts::ledger::Ledger>,
+    ) {
+        let (book, prints) = tokio::join!(
+            source.book_window(&self.symbol, self.at_ns),
+            source.prints_window(&self.symbol, self.at_ns)
+        );
+        let fetched = book.is_some() && prints.is_some();
+        let (nq, np) = (
+            book.as_ref().map_or(0, Vec::len),
+            prints.as_ref().map_or(0, Vec::len),
+        );
+        let tape = match (&book, &prints) {
+            (Some(q), Some(p)) => crate::tape::score(q, p, self.at_ns),
+            _ => None,
+        };
+        let (m, sym, at, px) = (market.clone(), self.symbol.clone(), self.at_ns, self.price);
+        let trend = tokio::task::spawn_blocking(move || crate::tape::trend_live(&m, &sym, at, px))
+            .await
+            .ok()
+            .flatten();
+        if is_row_entry(self.kind) && (tape.is_some() || trend.is_some()) {
+            market.set_runner_layers(&self.alert_id, tape.clone(), trend.clone());
+        }
+        if let Some(l) = ledger {
+            let now = crate::history::wall_now().0.div_euclid(1_000_000);
+            l.tape(
+                &self.event_id,
+                &self.alert_id,
+                &self.symbol,
+                crate::alerts::runners::data_kind(self.kind),
+                self.at_ns,
+                tape.as_ref(),
+                trend.as_ref(),
+                fetched,
+                (nq, np),
+                now,
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -569,6 +800,56 @@ mod tests {
     }
 
     #[test]
+    fn refusals_raise_the_health_warning_from_five_in_an_hour() {
+        // The counter is process-wide: read the change, not the absolute.
+        let t0 = 9_000_000_000_000i64;
+        let before = quote_health(t0)["refused_403_total"].as_u64().unwrap_or(0);
+        for i in 0..REFUSAL_WARN as i64 {
+            note_refusal(t0 + i * 1_000);
+        }
+        let h = quote_health(t0 + 10_000);
+        assert_eq!(
+            h["refused_403_total"].as_u64().unwrap(),
+            before + REFUSAL_WARN as u64
+        );
+        assert!(h["refused_403_last_hour"].as_u64().unwrap() >= REFUSAL_WARN as u64);
+        assert!(h["warning"].as_str().unwrap().contains("HTTP 403"));
+        // An hour and more later the window is clear again.
+        assert!(quote_health(t0 + REFUSAL_SPAN_MS + 20_000)["warning"].is_null());
+        note_status(200);
+        assert_eq!(
+            quote_health(t0)["refused_403_total"].as_u64().unwrap(),
+            before + REFUSAL_WARN as u64,
+            "a 200 is not counted"
+        );
+    }
+
+    #[test]
+    fn the_tape_requests_ask_for_the_window_newest_first() {
+        let src = QuoteSource {
+            http: crate::alerts::push::https_client(FETCH_TIMEOUT).unwrap(),
+            base: "https://data.example".into(),
+            key_id: "k".into(),
+            secret: "s".into(),
+            feed: "sip",
+        };
+        let at = DateTime::parse_from_rfc3339("2026-11-19T14:30:00Z")
+            .unwrap()
+            .timestamp_nanos_opt()
+            .unwrap();
+        assert_eq!(
+            src.window_url(
+                "trades",
+                "SMPL",
+                at,
+                crate::tape::WINDOW_NS + crate::tape::PRIOR_NS,
+                crate::tape::TRADE_PAGE
+            ),
+            "https://data.example/v2/stocks/SMPL/trades?start=2026-11-19T14:28:30.000000000Z&end=2026-11-19T14:30:00.000000000Z&limit=10000&sort=desc&feed=sip"
+        );
+    }
+
+    #[test]
     fn halts_are_not_priced_and_only_entries_price_their_row() {
         let mut n = Notice::test(NoticeKind::Run, "SMPL");
         n.at_ns = S;
@@ -629,7 +910,7 @@ mod stage_tests {
         let market = Market::idle(market_providers::ClockMode::Live, "idle", None);
         let (in_tx, in_rx) = mpsc::channel(8);
         let (out_tx, mut out_rx) = mpsc::channel(8);
-        spawn_stage(src, market, in_rx, out_tx);
+        spawn_stage(src, market, in_rx, out_tx, None);
         let fire = DateTime::parse_from_rfc3339("2026-11-19T14:30:00Z")
             .unwrap()
             .timestamp_nanos_opt()

@@ -115,6 +115,7 @@ pub fn group(text: &str) -> (Vec<Value>, bool) {
 pub fn group_summarized(text: &str) -> (Vec<Value>, bool, Value) {
     let mut order: Vec<String> = Vec::new();
     let mut items: HashMap<String, Map<String, Value>> = HashMap::new();
+    let mut tapes: HashMap<String, Value> = HashMap::new();
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -123,6 +124,12 @@ pub fn group_summarized(text: &str) -> (Vec<Value>, bool, Value) {
             continue;
         };
         let kind = v.get("kind").and_then(Value::as_str).unwrap_or("");
+        // Layer 2's tape mark and the trend tag (`crate::alerts::ledger`, `tape`): attached to
+        // the notice's item after every line is read, never an item of their own.
+        if kind == "tape" {
+            tapes.insert(id.to_string(), v);
+            continue;
+        }
         let item = items.entry(id.to_string()).or_insert_with(|| {
             order.push(id.to_string());
             let mut m = Map::new();
@@ -245,6 +252,15 @@ pub fn group_summarized(text: &str) -> (Vec<Value>, bool, Value) {
                 }
             }
             _ => {}
+        }
+    }
+    for (id, v) in tapes {
+        if let Some(item) = items.get_mut(&id) {
+            for k in ["tape", "trend"] {
+                if let Some(x) = v.get(k).filter(|x| !x.is_null()) {
+                    item.insert(k.into(), x.clone());
+                }
+            }
         }
     }
     // An item never decided here (a `pushed` or `failed` whose decision is in another day's file,
@@ -802,6 +818,26 @@ mod tests {
         assert_eq!(items[1]["desk"]["decision"], "sent");
         assert_eq!(items[1]["phone"]["held"], "symbol_limit");
         assert_eq!(items[1]["latency"]["trade_to_expo_ms"], 1044.6);
+    }
+
+    /// Layer 2's `tape` line joins its notice's item (either order), and never makes one of its own.
+    #[test]
+    fn a_tape_line_joins_its_notice_and_never_stands_alone() {
+        let tape = json!({"strength":"strong","leans":3,"at_ask":0.68});
+        let text = [
+            line(json!({"kind":"tape","v":1,"decided_at":1500,"event_id":"a","tape":tape,"trend":null})),
+            line(json!({"kind":"decision","v":1,"decided_at":1000,"event_id":"a","notice":"runners.run","symbol":"SRTM","price":0.55,"path":"desk","decision":"sent","held":null,"devices":1,"title":"t","body":"b"})),
+            line(json!({"kind":"tape","v":1,"decided_at":1600,"event_id":"orphan","tape":tape,"trend":{"ma200":1.0,"vs_ma":0.1,"slope":0.01,"side":"with"}})),
+        ]
+        .join("
+");
+        let (items, _) = group(&text);
+        assert_eq!(items.len(), 1, "the orphan tape line makes no item");
+        assert_eq!(items[0]["tape"]["strength"], "strong");
+        assert!(
+            items[0].get("trend").is_none(),
+            "a null trend is not attached"
+        );
     }
 
     /// A merged Runners path (old days, before the 2026-10-30 removal) keeps what it was folded into.
