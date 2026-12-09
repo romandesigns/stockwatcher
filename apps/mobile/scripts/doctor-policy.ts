@@ -29,6 +29,9 @@ const DUPLICATE_CHECK = "Check that no duplicate dependencies are installed";
 // the same reason (the bump means a new APK), that one package is in package.json
 // `expo.install.exclude`, which expo-doctor's own version check honours; take it out when the SDK
 // packages are bumped together with the next planned APK. Any other minor or major mismatch still fails.
+//
+// 2026-12-09: the same again for react-native-screens (expected ~4.31.0, we pin 4.30.1), which held a
+// forced server release during market hours. Excluded on the same terms; bump it with the next APK.
 const SDK_CHECK = "Check that packages match versions required by installed Expo SDK";
 
 export interface DoctorVerdict {
