@@ -1105,6 +1105,21 @@ impl Inner {
         CoreGuard { g, lanes }
     }
 
+    /// Locks the core WITHOUT holding the lanes: for a reader that touches only the ingest's
+    /// own state (the chart engine, the quote board, the chart context, tape, `seq`,
+    /// `rebuilding`, `last_price`), which the ingest alone writes, under this same lock. It
+    /// sees exactly the cut a hold would give it (the ingest's state at this point of its
+    /// order) without parking the lanes, i.e. without waiting for whatever they still have
+    /// queued with the core lock held. The lanes' boards (`pressure`, `rocket`, `zones`, `mp5`,
+    /// `hod`, `context`) are placeholders under this guard while lanes run: never read them
+    /// through it. Without lanes it is [`Inner::core`].
+    pub(crate) fn core_ingest(&self) -> CoreGuard<'_> {
+        CoreGuard {
+            g: self.core.lock().expect("core lock"),
+            lanes: None,
+        }
+    }
+
     #[track_caller]
     fn hold_lanes(&self) -> Option<LaneHold<'_>> {
         let at = std::panic::Location::caller();
@@ -3757,14 +3772,142 @@ impl Market {
             {
                 self.apply_lanes(lanes, e)
             }
-            // Everything else (statuses, corrections, cancels, clock marks, the replay's control
-            // items, link changes) is rare: run with the lanes held, through the very code the
+            // The two clock items, each once a second, and the costliest items of the day at a
+            // 5-minute boundary (the chart engine finalizing every symbol's bars: 0.4-0.65 s on
+            // the VPS) or a context barrier (0.3 s). Run with the lanes held, both lanes stood
+            // idle for all of it and every hold after it found them a burst behind; on the lanes
+            // they keep working meanwhile (`Market::apply_advance_lanes`).
+            FeedItem::Advance(t) => self.apply_advance_lanes(lanes, t),
+            FeedItem::Clock(c) => self.apply_clock_lanes(lanes, c),
+            // Everything else (statuses, corrections, cancels, the replay's control items, link
+            // changes) is rare: run with the lanes held, through the very code the
             // single-threaded ingest runs, which then sees every board as it would.
-            item => {
-                let _hold = self.0.hold_lanes();
-                self.apply_single(item);
-            }
+            item => self.apply_held(item),
         }
+    }
+
+    /// An item through the single-threaded code with the lanes held (`crate::lanes`, "Readers").
+    fn apply_held(&self, item: FeedItem) {
+        // One call per kind: each is its own site in the holds' accounting
+        // (`Lanes::take_sites`, the `ingest lanes holds` minute line).
+        let _hold = match &item {
+            FeedItem::Advance(_) => self.0.hold_lanes(),
+            FeedItem::Clock(_) => self.0.hold_lanes(),
+            FeedItem::Event(_) => self.0.hold_lanes(),
+            _ => self.0.hold_lanes(),
+        };
+        self.apply_single(item);
+    }
+
+    /// A clock mark with the lanes on: [`Market::apply_single`]'s `Advance` arm, in the same
+    /// order, with its board and context calls sent to their lanes (as [`Market::apply_lanes`]
+    /// does for a print) instead of made here with both lanes held.
+    ///
+    /// Why (2026-12-08, the first live session on lanes): the mark is the costliest item of the
+    /// day at a boundary. At every 5-minute mark the chart engine finalizes every symbol's bars
+    /// (`engine_ms` 400-650 under the core lock, 18-28k updates), and at a context barrier the
+    /// context board's clock call took 260-370 ms on the ingest thread. Held, the lanes stood idle
+    /// for all of it while the reader queue filled; the next holds (the Runners pass, the 1 Hz
+    /// publishes) then waited for the lanes to work through that burst, the core lock held
+    /// meanwhile, so one stall became several in a row (socket -> done 1-4 s at the marks). Here
+    /// the engine's part still runs on the ingest (its state), but the lanes are never parked
+    /// for it, and the context board's clock call runs on the context lane, off the ingest.
+    ///
+    /// Same calls in the same order on each board as the single path: the band points the
+    /// clock moved go to the board lane (`pressure.apply_luld`, as there) and the context
+    /// board's `advance` to the context lane, both under this item's `seq`; the detection
+    /// capture `refresh_detection(false)` took after the item is the context lane's capture
+    /// after that op, its cue notices ordered by `seq` as a print's are.
+    fn apply_advance_lanes(&self, lanes: &crate::lanes::Lanes, t: UnixNanos) {
+        use crate::lanes::{BoardOp, ContextOp};
+        let (seq, ups, rebuilding) = {
+            let mut core = self.0.core.lock().expect("core lock");
+            if let Some(j) = self.0.admissions.get() {
+                j.record_clock(t, crate::observe::wall_now());
+            }
+            let held = std::time::Instant::now();
+            let ups = core.engine.advance_clock(t);
+            let engine_at = held.elapsed();
+            let lulds: Vec<_> = ups
+                .iter()
+                .filter_map(|u| match u {
+                    ChartUpdate::Luld(l) => Some(l.clone()),
+                    _ => None,
+                })
+                .collect();
+            core.seq += 1;
+            let (seq, rebuilding) = (core.seq, core.rebuilding);
+            if !lulds.is_empty() {
+                lanes.send_board(BoardOp::Lulds {
+                    seq,
+                    lulds,
+                    at: std::time::Instant::now(),
+                });
+            }
+            if lanes.context_present.load(Ordering::Relaxed) {
+                lanes.send_context(ContextOp::Advance {
+                    seq,
+                    now: t,
+                    rebuilding,
+                });
+            }
+            let n_ups = ups.len();
+            let out = Self::serialize_unless_rebuilding(&mut core, ups);
+            let total = held.elapsed();
+            self.0.latency.advance.record(total.as_nanos() as i64);
+            if total >= SLOW_HOLD {
+                tracing::warn!(
+                    at_ms = t.millis(),
+                    total_ms = total.as_millis() as u64,
+                    engine_ms = engine_at.as_millis() as u64,
+                    serialize_ms = (total - engine_at).as_millis() as u64,
+                    updates = n_ups,
+                    "slow clock advance under the core lock (lanes: the context board's part \
+                     runs on its lane)"
+                );
+            }
+            (seq, out, rebuilding)
+        };
+        if !rebuilding {
+            self.send_all(seq, ups);
+        }
+    }
+
+    /// The provider's once-a-second clock with the lanes on: [`Market::apply_single`]'s `Clock`
+    /// arm with the context board's clock call sent to the context lane rather than made here
+    /// with both lanes held (why: [`Market::apply_advance_lanes`]). A replay's rebuild ending
+    /// here (the resync) is not a live thing; that, or any rebuild in progress, takes the held
+    /// single path as before.
+    fn apply_clock_lanes(&self, lanes: &crate::lanes::Lanes, c: ClockState) {
+        use crate::lanes::ContextOp;
+        // As the single path, the clock is set before the core is taken.
+        let frame = clock_frame(&c, self.scope_mode());
+        let now = c.now;
+        *self.0.clock_set.lock().expect("clock stamp") = Some(std::time::Instant::now());
+        *self.0.clock.lock().expect("clock lock") = Some(c.clone());
+        let (seq, frame) = {
+            let core = self.0.core.lock().expect("core lock");
+            if core.rebuilding {
+                drop(core);
+                return self.apply_held(FeedItem::Clock(c));
+            }
+            let seq = core.seq;
+            if lanes.context_present.load(Ordering::Relaxed) {
+                // The item has no `seq` of its own (the single path does not bump it either):
+                // the op carries the last one, as `refresh_detection(false)` after this item
+                // watermarked its capture with it.
+                lanes.send_context(ContextOp::Advance {
+                    seq,
+                    now,
+                    rebuilding: false,
+                });
+            }
+            (seq, frame)
+        };
+        let _ = self.0.tx.send(Arc::new(Outbound {
+            seq,
+            kind: OutKind::Clock(frame),
+        }));
     }
 
     /// The ingest's part of a print or quote with the lanes on (`crate::lanes`): the calls
@@ -3800,8 +3943,10 @@ impl Market {
             .filter(|l| (0..60_000_000_000).contains(l))
             .and_then(|l| event_started.checked_sub(Duration::from_nanos(l as u64)))
             .unwrap_or(event_started);
+        let lock_wait;
         let (seq, ups, rebuilding) = {
             let mut core = self.0.core.lock().expect("core lock");
+            lock_wait = event_started.elapsed();
             for s in lanes.take_load_requests() {
                 crate::history::request_load(self, &mut core, &s);
             }
@@ -3982,10 +4127,16 @@ impl Market {
                 .socket_to_done
                 .record(l.saturating_add(event_took.as_nanos() as i64));
         }
+        // What a lane's full queue made the ingest wait in `send_*` (backpressure).
+        let send_wait = lanes.take_send_wait();
         if event_took >= SLOW_HOLD {
             tracing::warn!(
                 symbol = e.symbol().unwrap_or(""),
                 total_ms = event_took.as_millis() as u64,
+                // The parts: waiting for the core lock (a reader held it), and waiting for room
+                // in a lane's queue; the rest is the ingest's own work.
+                lock_wait_ms = lock_wait.as_millis() as u64,
+                queue_wait_ms = send_wait.as_millis() as u64,
                 updates = ups.len(),
                 "slow event apply (core lock wait included)"
             );
@@ -5007,7 +5158,8 @@ impl Market {
         }
         let today = Self::daily_today(self.clock().as_ref());
         let (seq, frames) = {
-            let guard = self.0.core();
+            // The ingest's own state only: no lanes hold (`Inner::core_ingest`).
+            let guard = self.0.core_ingest();
             if guard.rebuilding {
                 return;
             }
@@ -5133,7 +5285,8 @@ impl Market {
     /// other slots hold: from the 1 Hz broadcast tick. Public so tests can tick.
     pub fn flush_chart_zones(&self) {
         let (seq, frames) = {
-            let mut guard = self.0.core();
+            // The ingest's own state only: no lanes hold (`Inner::core_ingest`).
+            let mut guard = self.0.core_ingest();
             let Core {
                 engine,
                 quotes,
@@ -5362,7 +5515,8 @@ impl Market {
     pub fn quotes_snapshot(&self) -> (u64, String) {
         let t = self.clock().map(|c| c.now);
         let (seq, rows) = {
-            let core = self.0.core();
+            // The ingest's own state only: no lanes hold (`Inner::core_ingest`).
+            let core = self.0.core_ingest();
             (core.seq, core.quotes.snapshot(self.0.band))
         };
         (seq, self.quotes_frame("quotes.snapshot", t, &rows, &[]))
@@ -5378,7 +5532,8 @@ impl Market {
     pub fn publish_quotes(&self) -> bool {
         let t = self.clock().map(|c| c.now);
         let (seq, changes) = {
-            let mut core = self.0.core();
+            // The ingest's own state only: no lanes hold (`Inner::core_ingest`).
+            let mut core = self.0.core_ingest();
             if core.rebuilding {
                 return false;
             }

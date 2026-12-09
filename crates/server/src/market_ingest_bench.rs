@@ -268,21 +268,67 @@ pub async fn run() {
     // the wall time it is due, so `socket_to_apply` / `socket_to_done` and the lanes' latencies
     // are what a live session would have shown on this machine. Otherwise as fast as it goes.
     let pace = env("BENCH_PACE").is_some_and(|v| v != "0");
-    let first_at = events.first().map_or(0, |e| e.0);
-    let wall0 = crate::observe::wall_now() + SEC / 10;
+    // BENCH_PACE_FROM=<ET time>: as fast as it goes up to there, then 1x. The cost of a clock
+    // mark grows with what the engines hold (a 09:59 start makes a 10:00 mark cost 25 ms here,
+    // against 0.4-0.65 s live after a whole day since 04:00), so a paced window of a busy hour
+    // should follow the day's earlier hours, played fast. Every latency figure, the holds and
+    // their sites start over at that moment.
+    let pace_from = env("BENCH_PACE_FROM").map(|t| et_ns(day, &t));
+    let mut pace_base: Option<(i64, i64)> = None;
+    // BENCH_EVENTS=<path> (paced only): every event's (receive second, socket -> ingest done
+    // in µs) as little-endian u32 pairs.
+    let events_out = env("BENCH_EVENTS");
+    let mut per_event: Vec<(u32, u32)> = Vec::new();
     for (at, _, _, mut e) in events {
-        if pace {
+        let mut due_at = None;
+        if pace && pace_from.is_none_or(|p| at >= p) {
+            let (wall0, first_at) = *pace_base.get_or_insert_with(|| {
+                if pace_from.is_some() {
+                    eprintln!("bench: pacing 1x from {at}; latency figures start over");
+                    let l = &market.0.latency;
+                    for h in [
+                        &l.socket_to_apply,
+                        &l.apply,
+                        &l.advance,
+                        &l.decide,
+                        &l.socket_to_done,
+                        &l.board_lane,
+                        &l.context_lane,
+                    ] {
+                        let _ = h.take();
+                    }
+                    if let Some(lanes) = market.0.lanes.get() {
+                        let _ = lanes.take_sites();
+                        lanes.holds.store(0, std::sync::atomic::Ordering::Relaxed);
+                        lanes
+                            .hold_wait_ns
+                            .store(0, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+                (crate::observe::wall_now() + SEC / 10, at)
+            });
             let due = wall0 + (at - first_at);
+            if events_out.is_some() {
+                due_at = Some(due);
+            }
             while crate::observe::wall_now() < due {
                 std::hint::spin_loop();
             }
-            let r = Some(UnixNanos(due));
-            match &mut e {
-                MarketEvent::Trade(x) => x.receive_ts = r,
-                MarketEvent::Quote(x) => x.receive_ts = r,
-                MarketEvent::Correction(x) => x.receive_ts = r,
-                MarketEvent::Cancel(x) => x.receive_ts = r,
-                MarketEvent::Status(x) => x.receive_ts = r,
+            // Restamped with the wall time only when the whole window is paced: after a fast
+            // part, a receive stamp jumping from the recorded day to today would move the
+            // context engine (which admits by receive time) a day ahead mid-run. The recorded
+            // stamps are kept then, so the market's own socket histograms are meaningless and
+            // the latency is read from BENCH_EVENTS (wall time at the event's due time ->
+            // ingest done), which is the same measure.
+            if pace_from.is_none() {
+                let r = Some(UnixNanos(due));
+                match &mut e {
+                    MarketEvent::Trade(x) => x.receive_ts = r,
+                    MarketEvent::Quote(x) => x.receive_ts = r,
+                    MarketEvent::Correction(x) => x.receive_ts = r,
+                    MarketEvent::Cancel(x) => x.receive_ts = r,
+                    MarketEvent::Status(x) => x.receive_ts = r,
+                }
             }
         }
         if let Some(p) = pause_at
@@ -345,6 +391,13 @@ pub async fn run() {
         }
         market.apply(FeedItem::Event(e));
         let us = ms(t.elapsed());
+        if let Some(due) = due_at {
+            // The event's receive stamp -> the ingest done with it: what `socket_to_done` records,
+            // kept per event so a window (the open, the minutes around a clock job) can be read
+            // on its own (`BENCH_EVENTS`).
+            let done = (crate::observe::wall_now() - due).max(0) / 1_000;
+            per_event.push((at.div_euclid(SEC) as u32, done.min(u32::MAX as i64) as u32));
+        }
         row.events += 1;
         row.apply_us += us;
         row.apply_max_us = row.apply_max_us.max(us);
@@ -380,6 +433,20 @@ pub async fn run() {
             market.0.latency.context_lane.take(),
             wait / holds.max(1) as f64
         );
+    }
+    if let Some(l) = market.0.lanes.get() {
+        eprintln!("bench: holds by call site (costliest first):");
+        for (at, st) in l.take_sites() {
+            eprintln!("  {}", crate::lanes::site_summary(&[(at, st)], 1));
+        }
+    }
+    if let Some(path) = events_out {
+        let mut buf = Vec::with_capacity(per_event.len() * 8);
+        for (s, us) in &per_event {
+            buf.extend_from_slice(&s.to_le_bytes());
+            buf.extend_from_slice(&us.to_le_bytes());
+        }
+        std::fs::write(&path, buf).expect("BENCH_EVENTS");
     }
     if let Some(d) = digest.take() {
         d.finish(&market);
