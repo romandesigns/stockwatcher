@@ -119,9 +119,7 @@
 //! string, and [`AlpacaCredentials`]' `Debug` redacts them.
 
 use super::protocol::{Inbound, StreamFeed, Subscription, parse_frame};
-use super::quotes::{
-    BandTracker, QuoteFrame, QuoteLink, QuoteRecording, QuoteStats, names_quote, quote_only,
-};
+use super::quotes::{BandTracker, QuoteFrame, QuoteLink, QuoteRecording, QuoteStats};
 use crate::ProviderError;
 use crate::import::alpaca::AlpacaCredentials;
 use crate::live::LiveFeed;
@@ -643,17 +641,88 @@ struct Frame {
     control: bool,
 }
 
-/// Whether a frame may carry a message that steers the session. Alpaca's messages are
-/// `{"T":"<type>",...}`; these three types are never part of a trade, status or correction, so
-/// a data frame is never parsed twice.
+/// What the reader needs to know about a frame before routing it, from **one** pass over its
+/// `"T"` tags ([`scan`]). Every Alpaca message is `{"T":"<type>",...}` with exactly one such tag.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Scan {
+    /// Messages in the frame (tags found).
+    pub messages: usize,
+    /// A `success`, `subscription` or `error`: a message that steers the session, parsed on the
+    /// reader. These three types are never part of a trade, status or correction, so a data frame
+    /// is never parsed twice.
+    pub control: bool,
+    /// A trading status (`s`), for the status lane (module docs, "Status lane").
+    pub status: bool,
+    /// Quotes (`q`), for the quote recording (`super::quotes`).
+    pub quotes: usize,
+}
+
+impl Scan {
+    /// Nothing but quotes: the frame goes to the quote thread only.
+    pub fn quote_only(&self) -> bool {
+        self.quotes > 0 && self.quotes == self.messages
+    }
+}
+
+/// Whether a frame may carry a message that steers the session, the way main read it before
+/// the quote recording: used while quotes are off, so a server without `LIVE_QUOTES` does on its
+/// reader exactly what it did before (see [`scan`] for why it is not used with quotes on).
 fn names_control(text: &str) -> bool {
     text.contains("\"success\"") || text.contains("\"subscription\"") || text.contains("\"error\"")
 }
 
-/// Whether a frame may carry a trading status (module docs, "Status lane"). Alpaca writes compact
-/// JSON; the spaced spelling is accepted too so a formatting change cannot silently close the lane.
+/// Whether a frame may carry a trading status (module docs, "Status lane"), as main read it.
+/// Alpaca writes compact JSON; the spaced spelling is accepted too so a formatting change cannot
+/// silently close the lane.
 fn names_status(text: &str) -> bool {
     text.contains("\"T\":\"s\"") || text.contains("\"T\": \"s\"")
+}
+
+/// One pass over a frame's text (review fix, 2026-12-10). Before, the reader searched each
+/// frame up to five times (`"success"`, `"subscription"`, `"error"`, the status tag, the quote
+/// tag, and twice more to tell a quote-only frame), on the thread whose only job is to keep up
+/// with the socket. Now one substring search finds each `"T"` key and reads its value.
+///
+/// A `"T"` that is not a key (a condition code `["T"]`, an exchange `"x":"T"`, a status code
+/// `"sc":"T"`) is followed by `]`, `,` or `}` rather than `:`, so it is skipped. Whitespace around
+/// the colon is accepted, so a formatting change at Alpaca cannot silently close the status lane
+/// or hide a control message.
+///
+/// Measured (`reader_frame_cost`, release, a 142-message ~17 KB frame): ~3.1 us against ~7.1 us
+/// for the five searches it replaces, but ~1.6 us for main's two (control and status, which find
+/// nothing in most frames and stop early per pattern). So it runs only while quotes are on; with
+/// them off the reader keeps main's two searches, unchanged.
+pub(crate) fn scan(text: &str) -> Scan {
+    let b = text.as_bytes();
+    let skip_ws = |mut j: usize| {
+        while j < b.len() && b[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        j
+    };
+    let mut s = Scan::default();
+    for (i, _) in text.match_indices("\"T\"") {
+        let j = skip_ws(i + 3);
+        if b.get(j) != Some(&b':') {
+            continue;
+        }
+        let j = skip_ws(j + 1);
+        if b.get(j) != Some(&b'"') {
+            continue;
+        }
+        let start = j + 1;
+        let Some(len) = b[start..].iter().position(|&c| c == b'"') else {
+            continue;
+        };
+        s.messages += 1;
+        match &b[start..start + len] {
+            b"q" => s.quotes += 1,
+            b"s" => s.status = true,
+            b"success" | b"subscription" | b"error" => s.control = true,
+            _ => {}
+        }
+    }
+    s
 }
 
 /// Copies a frame's statuses onto the status lane, stamped with the frame's read time as the
@@ -1455,9 +1524,20 @@ async fn session(
         };
         let seq = bump(&stats.frames);
         let now = wall_now();
+        // One pass over the frame decides where it goes (`scan`); without quotes, main's two
+        // searches, unchanged.
+        let sc = if quotes.is_some() {
+            scan(text.as_str())
+        } else {
+            Scan {
+                control: names_control(text.as_str()),
+                status: names_status(text.as_str()),
+                ..Scan::default()
+            }
+        };
         // Only a frame that can steer the session is parsed here; every frame goes on to the
         // parser, which delivers its events.
-        let control = phase != Phase::Streaming || names_control(text.as_str());
+        let control = phase != Phase::Streaming || sc.control;
         // An unreadable one is left to the parser to count, as it would any.
         let items = if control {
             parse_frame(text.as_str(), source).unwrap_or_default()
@@ -1468,7 +1548,7 @@ async fn session(
         // names a status, and only the statuses are copied.
         if let Some(lane) = lane
             && phase == Phase::Streaming
-            && names_status(text.as_str())
+            && sc.status
         {
             if control {
                 copy_statuses(lane, &items, cfg.receive_time, now);
@@ -1476,14 +1556,14 @@ async fn session(
                 copy_statuses(lane, &parsed, cfg.receive_time, now);
             }
         }
-        // Quotes go to their own thread; a frame of nothing but quotes goes nowhere else
-        // (module docs, "Quote recording"). Only scanned for while quotes are configured.
+        // Quotes go to their own thread, whatever else the frame carries (a quote beside a
+        // `subscription` echo is still recorded); a frame of nothing but quotes goes nowhere
+        // else (module docs, "Quote recording").
         if let Some(q) = quotes
-            && !control
-            && names_quote(text.as_str())
+            && sc.quotes > 0
         {
             super::quotes::offer(q, &text, now, source);
-            if quote_only(text.as_str()) {
+            if sc.quote_only() && !control {
                 q.stats.quote_only_frames.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
@@ -1525,16 +1605,11 @@ async fn session(
                     if cfg.statuses {
                         sub["statuses"] = json!(symbols);
                     }
-                    // A reconnect resubscribes the quote set as it is now; later changes come
-                    // as actions once streaming.
-                    if let Some(rx) = wanted_rx.as_mut() {
-                        let wanted = rx.borrow_and_update().clone();
-                        if !wanted.is_empty() {
-                            sub["quotes"] = json!(*wanted);
-                            quote_asked = true;
-                        }
-                        quote_subs = wanted.iter().cloned().collect();
-                    }
+                    // Trades alone: the quote set (up to `max_symbols`) follows as batched
+                    // actions once this is confirmed (the `subscription` branch), so the trade
+                    // subscription never rides in a message thousands of symbols long, and a
+                    // refused quote list can never be mistaken for a refused trade subscription.
+                    quote_subs.clear();
                     send_text!(sub);
                 }
                 Inbound::Subscription(s) => {
@@ -1561,24 +1636,62 @@ async fn session(
                         state: LinkState::Up,
                         detail: Some(detail),
                     });
+                    // Trades are in; now the quote set as it is (a reconnect's included), through
+                    // the same batched actions as every later change.
+                    if let (Some(rx), Some(q)) = (wanted_rx.as_mut(), quotes_on) {
+                        let wanted = rx.borrow_and_update().clone();
+                        for a in super::quotes::actions(&quote_subs, &wanted) {
+                            quote_asked = true;
+                            q.stats.actions.fetch_add(1, Ordering::Relaxed);
+                            send_text!(a);
+                        }
+                        quote_subs = wanted.iter().cloned().collect();
+                    }
                 }
                 Inbound::Error { code, msg } => {
                     bump(&stats.errors);
-                    let (mut reason, mut wait_max) = explain(code, &msg, feed);
-                    // Possibly our quote actions' fault (module docs, "Quote recording"): quotes
-                    // stay off from now on, and the trades come back after the usual backoff
-                    // rather than the full maximum.
-                    if quote_asked && let Some(q) = quotes {
+                    // Once streaming, the only actions this client sends are quote actions, so a
+                    // 405 (symbol limit), 409 (not entitled) or 410 (invalid action) then refuses
+                    // the quote list, not the trades (review fix, 2026-12-10). Quotes go off for
+                    // the life of the process, what was asked is unsubscribed, and the session
+                    // **stays up**: ending it would drop trades for a backoff over a quote problem.
+                    if phase == Phase::Streaming
+                        && quote_asked
+                        && matches!(code, 405 | 409 | 410)
+                        && let Some(q) = quotes
+                    {
+                        if !q.stats.disabled.swap(true, Ordering::Relaxed) {
+                            tracing::error!(
+                                code,
+                                msg = %msg,
+                                "alpaca quotes: the provider refused the quote subscription; quote \
+                                 recording is off until the server restarts (trades unaffected)"
+                            );
+                        }
+                        let asked: Vec<&String> = quote_subs.iter().collect();
+                        for c in asked.chunks(super::quotes::ACTION_CHUNK) {
+                            q.stats.actions.fetch_add(1, Ordering::Relaxed);
+                            send_text!(json!({"action": "unsubscribe", "quotes": c}));
+                        }
+                        quote_subs.clear();
+                        wanted_rx = None;
+                        q.stats.subscribed.store(0, Ordering::Relaxed);
+                        continue;
+                    }
+                    let (mut reason, wait_max) = explain(code, &msg, feed);
+                    // A slow client after quote subscriptions may be the quotes' extra load: the
+                    // reconnect comes back without them. The wait is still `explain`'s.
+                    if quote_asked
+                        && code == 407
+                        && let Some(q) = quotes
+                    {
                         q.stats.disabled.store(true, Ordering::Relaxed);
                         q.stats.subscribed.store(0, Ordering::Relaxed);
                         tracing::error!(
-                            code,
-                            msg = %msg,
-                            "alpaca quotes: the stream ended on an error after quote subscriptions; \
-                             quote recording is off until the server restarts"
+                            "alpaca quotes: slow client after quote subscriptions; quote recording \
+                             is off until the server restarts"
                         );
                         reason.push_str(" (quote recording turned off)");
-                        wait_max = false;
                     }
                     let _ = sink.send(Message::Close(None)).await;
                     return end(reason, subscribed, wait_max);
@@ -1720,17 +1833,463 @@ mod tests {
 
     #[test]
     fn only_frames_that_can_steer_the_session_are_parsed_on_the_reader() {
-        assert!(names_control(r#"[{"T":"success","msg":"connected"}]"#));
-        assert!(names_control(r#"[{"T":"subscription","trades":["*"]}]"#));
-        assert!(names_control(
-            r#"[{"T":"error","code":407,"msg":"slow client"}]"#
-        ));
-        assert!(!names_control(
+        // Both readings agree: main's searches (quotes off) and the one-pass scan (quotes on).
+        let control = |t: &str| {
+            let (a, b) = (scan(t).control, names_control(t));
+            assert_eq!(a, b, "{t}");
+            a
+        };
+        assert!(control(r#"[{"T":"success","msg":"connected"}]"#));
+        assert!(control(r#"[{"T":"subscription","trades":["*"]}]"#));
+        assert!(control(r#"[{"T":"error","code":407,"msg":"slow client"}]"#));
+        assert!(scan(r#"[{"T" : "error","code":407}]"#).control, "spaced");
+        assert!(!control(
             r#"[{"T":"t","S":"AAPL","i":1,"x":"V","p":1.5,"s":100,"c":["@"],"z":"C","t":"2026-11-25T20:59:59Z"}]"#
         ));
-        assert!(!names_control(
+        assert!(!control(
             r#"[{"T":"s","S":"AAPL","sc":"H","sm":"Trading Halt"}]"#
         ));
+    }
+
+    #[test]
+    fn one_scan_classifies_every_frame_kind() {
+        let trade = r#"{"T":"t","S":"A","i":1,"x":"T","p":1,"s":1,"c":["@","T"],"z":"C","t":"2026-12-09T15:00:00Z"}"#;
+        let quote =
+            r#"{"T":"q","S":"A","bx":"T","bp":1,"ap":1.01,"c":["R"],"t":"2026-12-09T15:00:00Z"}"#;
+        let status = r#"{"T":"s","S":"A","sc":"T","sm":"","t":"2026-12-09T15:00:00Z"}"#;
+        let echo = r#"{"T":"subscription","trades":["*"],"quotes":["A"]}"#;
+        let f = |parts: &[&str]| scan(&format!("[{}]", parts.join(",")));
+        // "T" as a condition, an exchange or a status code is not a message tag.
+        assert_eq!(
+            f(&[trade, trade]),
+            Scan {
+                messages: 2,
+                ..Scan::default()
+            }
+        );
+        let q = f(&[quote, quote]);
+        assert!(q.quote_only() && q.quotes == 2 && !q.control && !q.status);
+        let mixed = f(&[quote, trade]);
+        assert!(!mixed.quote_only() && mixed.quotes == 1);
+        let s = f(&[status, trade]);
+        assert!(s.status && !s.control && s.quotes == 0);
+        // A quote beside a control message: control (parsed on the reader) and a quote to record.
+        let cq = f(&[echo, quote]);
+        assert!(cq.control && cq.quotes == 1 && !cq.quote_only());
+        assert!(
+            scan(r#"[{"T": "q","S":"A"}]"#).quote_only(),
+            "spaced spelling"
+        );
+        assert_eq!(scan("not json at all").messages, 0);
+    }
+
+    /// A scripted Alpaca stream for the quote-subscription tests: answers the handshake, keeps
+    /// the trade and quote lists, echoes every action with the whole subscription, records every
+    /// client message with its connection number, and pushes whatever frames the test sends.
+    /// `refuse_quotes`: a subscribe naming quotes gets `405` instead (the connection stays up, as
+    /// an `error` message does not close it). `quote_in_echo`: each echo frame also carries a
+    /// quote of `AAA`, a control message and a quote in one frame.
+    mod scripted {
+        use futures_util::{SinkExt, StreamExt};
+        use serde_json::{Value, json};
+        use std::sync::{Arc, Mutex};
+        use tokio::net::TcpListener;
+        use tokio::sync::broadcast;
+        use tokio_tungstenite::tungstenite::Message;
+
+        pub enum Push {
+            Frame(String),
+            /// Close every open connection (the client reconnects).
+            Drop,
+        }
+
+        pub struct Server {
+            pub addr: std::net::SocketAddr,
+            pub got: Arc<Mutex<Vec<(usize, Value)>>>,
+            pub push: broadcast::Sender<Arc<Push>>,
+        }
+
+        pub const QUOTE: &str = r#"{"T":"q","S":"AAA","bx":"Q","bp":3.0,"bs":1,"ax":"V","ap":3.01,"as":2,"c":["R"],"z":"C","t":"2026-12-09T15:00:00Z"}"#;
+
+        pub async fn start(refuse_quotes: bool, quote_in_echo: bool) -> Server {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let got: Arc<Mutex<Vec<(usize, Value)>>> = Arc::default();
+            let (push, _) = broadcast::channel::<Arc<Push>>(64);
+            let (g, p) = (got.clone(), push.clone());
+            tokio::spawn(async move {
+                let mut conn = 0;
+                while let Ok((tcp, _)) = listener.accept().await {
+                    conn += 1;
+                    let (got, mut rx) = (g.clone(), p.subscribe());
+                    tokio::spawn(async move {
+                        let ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                        let (mut tx, mut inbound) = ws.split();
+                        let send = |v: String| Message::Text(v.into());
+                        tx.send(send(r#"[{"T":"success","msg":"connected"}]"#.into()))
+                            .await
+                            .unwrap();
+                        let (mut trades, mut quotes): (Vec<String>, Vec<String>) =
+                            Default::default();
+                        loop {
+                            tokio::select! {
+                                m = inbound.next() => {
+                                    let Some(Ok(Message::Text(t))) = m else { return };
+                                    let v: Value = serde_json::from_str(t.as_str()).unwrap();
+                                    got.lock().unwrap().push((conn, v.clone()));
+                                    let names = |k: &str| -> Vec<String> {
+                                        v[k].as_array().map(|a| a.iter().map(|s| s.as_str().unwrap().to_string()).collect()).unwrap_or_default()
+                                    };
+                                    let reply = match v["action"].as_str() {
+                                        Some("auth") => r#"[{"T":"success","msg":"authenticated"}]"#.to_string(),
+                                        Some("subscribe") if refuse_quotes && !names("quotes").is_empty() => {
+                                            r#"[{"T":"error","code":405,"msg":"symbol limit exceeded"}]"#.to_string()
+                                        }
+                                        Some(a @ ("subscribe" | "unsubscribe")) => {
+                                            for (list, k) in [(&mut trades, "trades"), (&mut quotes, "quotes")] {
+                                                for n in names(k) {
+                                                    if a == "subscribe" && !list.contains(&n) { list.push(n) }
+                                                    else if a == "unsubscribe" { list.retain(|x| *x != n) }
+                                                }
+                                            }
+                                            let echo = json!({"T":"subscription","trades":trades,"quotes":quotes,"statuses":trades}).to_string();
+                                            if quote_in_echo { format!("[{echo},{QUOTE}]") } else { format!("[{echo}]") }
+                                        }
+                                        _ => continue,
+                                    };
+                                    if tx.send(send(reply)).await.is_err() { return }
+                                }
+                                p = rx.recv() => match p.as_deref() {
+                                    Ok(Push::Frame(f)) => { if tx.send(send(f.clone())).await.is_err() { return } }
+                                    Ok(Push::Drop) | Err(_) => return,
+                                },
+                            }
+                        }
+                    });
+                }
+            });
+            Server { addr, got, push }
+        }
+
+        /// One frame of in-band trades, one per symbol.
+        pub fn trades(symbols: &[String]) -> String {
+            let msgs: Vec<String> = symbols
+                .iter()
+                .enumerate()
+                .map(|(i, s)| format!(r#"{{"T":"t","S":"{s}","i":{i},"x":"V","p":3.0,"s":100,"c":["@"],"z":"C","t":"2026-12-09T15:00:00Z"}}"#))
+                .collect();
+            format!("[{}]", msgs.join(","))
+        }
+    }
+
+    /// A live stream with the quote recording on, against `server`; the consumer's events are
+    /// drained and counted (trades) in the background.
+    struct QuoteClient {
+        stats: Arc<StreamStats>,
+        quotes: Arc<QuoteStats>,
+        trades: Arc<AtomicU64>,
+        _tmp: tempfile::TempDir,
+    }
+
+    fn quote_client(server: &scripted::Server) -> QuoteClient {
+        use crate::live::LiveFeed;
+        let tmp = tempfile::tempdir().unwrap();
+        let arch = |d: &str| market_archive::ArchiveConfig {
+            root: tmp.path().join(d),
+            retention_days: 0,
+            min_free_bytes: 0,
+        };
+        let mut c = AlpacaStreamConfig::new(
+            format!("ws://{}", server.addr),
+            StreamFeed::Sip,
+            LiveSymbols::All,
+            AlpacaCredentials {
+                key_id: "k".into(),
+                secret: "s".into(),
+            },
+        );
+        c.backoff = Backoff {
+            initial: Duration::from_millis(50),
+            max: Duration::from_secs(30),
+            stable_after: Duration::ZERO,
+        };
+        let mut q = QuoteRecording::new(
+            market_events::Price::from_cents(10),
+            market_events::Price::from_cents(2500),
+        );
+        q.update_every = Duration::from_millis(20);
+        c.quotes = Some(q);
+        let mut feed = AlpacaStream::new(c);
+        let (stats, quotes) = (feed.stats(), feed.quote_stats());
+        let rec = Recorder::start(&crate::recorder::RecorderConfig::new(arch("trades")));
+        let qrec = Recorder::start(&crate::recorder::RecorderConfig::new(arch("quotes")));
+        assert!(feed.record_into(&rec));
+        assert!(feed.record_quotes_into(&qrec));
+        let mut rx = Box::new(feed).connect().unwrap();
+        let trades = Arc::new(AtomicU64::new(0));
+        let t = trades.clone();
+        tokio::spawn(async move {
+            while let Some(e) = rx.recv().await {
+                match e {
+                    MarketEvent::Trade(_) => {
+                        t.fetch_add(1, Ordering::Relaxed);
+                    }
+                    MarketEvent::Quote(q) => panic!("a quote reached the consumer: {q:?}"),
+                    _ => {}
+                }
+            }
+        });
+        QuoteClient {
+            stats,
+            quotes,
+            trades,
+            _tmp: tmp,
+        }
+    }
+
+    async fn until(what: &str, mut cond: impl FnMut() -> bool) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !cond() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+    }
+
+    fn g(a: &AtomicU64) -> u64 {
+        a.load(Ordering::Relaxed)
+    }
+
+    /// Review fix A: a quote subscription the provider refuses (405) turns quotes off, unsubscribes
+    /// what was asked, and keeps the session: trades keep flowing on the same connection.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_quote_subscription_keeps_the_trade_session() {
+        let server = scripted::start(true, false).await;
+        let c = quote_client(&server);
+        until("subscribed", || g(&c.stats.subscribed) == 1).await;
+        let push = |f: String| {
+            server.push.send(Arc::new(scripted::Push::Frame(f))).ok();
+        };
+        push(scripted::trades(&["AAA".into()]));
+        until("quotes disabled", || {
+            c.quotes.disabled.load(Ordering::Relaxed)
+        })
+        .await;
+        push(scripted::trades(&["BBB".into()]));
+        until("the second trade", || g(&c.trades) == 2).await;
+        let st = c.stats.snapshot();
+        assert_eq!((st.connects, st.errors), (1, 1), "same session: {st:?}");
+        let got = server.got.lock().unwrap().clone();
+        let actions: Vec<(&str, Vec<&str>)> = got
+            .iter()
+            .filter(|(_, v)| v.get("quotes").is_some())
+            .map(|(_, v)| {
+                (
+                    v["action"].as_str().unwrap(),
+                    v["quotes"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|s| s.as_str().unwrap())
+                        .collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            actions,
+            vec![("subscribe", vec!["AAA"]), ("unsubscribe", vec!["AAA"])],
+            "asked, refused, withdrawn; nothing after"
+        );
+        // BBB traded after the refusal: never asked for.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(server.got.lock().unwrap().len(), got.len());
+    }
+
+    /// Review fix B: the handshake subscribes trades alone; the quote set follows in batched
+    /// actions of at most 500, on the first connection and again after a reconnect. Review fix D:
+    /// a quote that shares a frame with a control message (here every subscription echo) still
+    /// reaches the quote recording.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reconnect_subscribes_trades_first_then_quotes_in_batches() {
+        let server = scripted::start(false, true).await;
+        let c = quote_client(&server);
+        until("subscribed", || g(&c.stats.subscribed) == 1).await;
+        let syms: Vec<String> = (0..1_200).map(|i| format!("S{i:04}")).collect();
+        server
+            .push
+            .send(Arc::new(scripted::Push::Frame(scripted::trades(&syms))))
+            .ok();
+        until("1,200 quotes subscribed", || {
+            g(&c.quotes.subscribed) == 1_200
+        })
+        .await;
+        server.push.send(Arc::new(scripted::Push::Drop)).ok();
+        until("reconnected and resubscribed", || {
+            g(&c.stats.subscribed) == 2 && g(&c.quotes.subscribed) == 1_200
+        })
+        .await;
+        let got = server.got.lock().unwrap().clone();
+        for conn in [1, 2] {
+            let subs: Vec<&serde_json::Value> = got
+                .iter()
+                .filter(|(n, v)| *n == conn && v["action"] == "subscribe")
+                .map(|(_, v)| v)
+                .collect();
+            assert!(subs[0].get("trades").is_some(), "conn {conn}: trades first");
+            assert!(
+                subs[0].get("quotes").is_none(),
+                "conn {conn}: no quotes with the trades"
+            );
+            let mut all: Vec<&str> = Vec::new();
+            for s in &subs[1..] {
+                assert!(s.get("trades").is_none());
+                let q = s["quotes"].as_array().unwrap();
+                assert!(q.len() <= 500, "conn {conn}: batch of {}", q.len());
+                all.extend(q.iter().map(|x| x.as_str().unwrap()));
+            }
+            all.sort();
+            assert_eq!(
+                all,
+                syms.iter().map(String::as_str).collect::<Vec<_>>(),
+                "conn {conn}"
+            );
+        }
+        // Every echo carried a quote of AAA beside the control message: all recorded, none of
+        // them taken for a quote-only frame, none sent to the consumer (its drain panics).
+        until("echo quotes recorded", || g(&c.quotes.recorded) >= 6).await;
+        assert_eq!(g(&c.quotes.quote_only_frames), 0);
+        assert_eq!(g(&c.quotes.recorded), g(&c.quotes.frames));
+        assert!(!c.quotes.disabled.load(Ordering::Relaxed));
+    }
+
+    /// The reader's per-frame routing at open-like rates (review fix C). Frames as Alpaca sends
+    /// them at the open (~142 messages, ~10.5 KB: the 2026-12-01 measurement in
+    /// `READER_QUEUE_BYTES`), trades only, mixed, and quotes only; the one-pass scan against the
+    /// five searches it replaced, plus the hand-offs to the trade tap and the quote queue.
+    /// `cargo test --release -p market-providers reader_frame_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "timing, run by hand in release"]
+    fn reader_frame_cost() {
+        let trade = r#"{"T":"t","S":"SOFI","i":52983525034,"x":"V","p":24.98,"s":100,"c":["@"],"z":"C","t":"2026-12-09T14:30:00.123456789Z"}"#;
+        let quote = r#"{"T":"q","S":"SOFI","bx":"Q","bp":24.98,"bs":300,"ax":"V","ap":24.99,"as":1200,"c":["R"],"z":"C","t":"2026-12-09T14:30:00.123456789Z"}"#;
+        let frame = |q_every: usize| -> String {
+            let m: Vec<&str> = (0..142)
+                .map(|i| {
+                    if q_every > 0 && i % q_every == 0 {
+                        quote
+                    } else {
+                        trade
+                    }
+                })
+                .collect();
+            format!("[{}]", m.join(","))
+        };
+        let old = |t: &str| {
+            (t.contains("\"success\"") || t.contains("\"subscription\"") || t.contains("\"error\""))
+                as usize
+                + (t.contains("\"T\":\"s\"") || t.contains("\"T\": \"s\"")) as usize
+                + (t.contains("\"T\":\"q\"") || t.contains("\"T\": \"q\"")) as usize
+                + t.matches("\"T\":\"q\"").count()
+                + t.matches("\"T\":").count()
+        };
+        let n = 20_000;
+        for (name, q_every) in [("trades", 0), ("mixed 1/3 quotes", 3), ("quotes", 1)] {
+            let f = frame(q_every);
+            let t0 = std::time::Instant::now();
+            let mut k = 0;
+            for _ in 0..n {
+                k += std::hint::black_box(scan(std::hint::black_box(&f))).messages;
+            }
+            let new_ns = t0.elapsed().as_nanos() as f64 / n as f64;
+            let t0 = std::time::Instant::now();
+            for _ in 0..n {
+                k += std::hint::black_box(old(std::hint::black_box(&f)));
+            }
+            let old_ns = t0.elapsed().as_nanos() as f64 / n as f64;
+            // main before the quote recording: the control and status searches only.
+            let base = |t: &str| {
+                (t.contains("\"success\"")
+                    || t.contains("\"subscription\"")
+                    || t.contains("\"error\"")) as usize
+                    + (t.contains("\"T\":\"s\"") || t.contains("\"T\": \"s\"")) as usize
+            };
+            let t0 = std::time::Instant::now();
+            for _ in 0..n {
+                k += std::hint::black_box(base(std::hint::black_box(&f)));
+            }
+            let base_ns = t0.elapsed().as_nanos() as f64 / n as f64;
+            // The hand-offs: the trade tap and the quote queue (drained by a thread, as live).
+            let cfg = AlpacaStreamConfig::new(
+                "ws://x",
+                StreamFeed::Sip,
+                LiveSymbols::All,
+                AlpacaCredentials {
+                    key_id: "k".into(),
+                    secret: "s".into(),
+                },
+            );
+            let stats = StreamStats::default();
+            let (ttx, trx) = std::sync::mpsc::sync_channel::<TapFrame>(1 << 16);
+            let (qtx, qrx) = std::sync::mpsc::sync_channel::<QuoteFrame>(1 << 16);
+            let qstats: Arc<QuoteStats> = Arc::default();
+            let link = QuoteLink {
+                tap: qtx,
+                wanted: tokio::sync::watch::channel(Arc::new(Vec::new())).1,
+                stats: qstats.clone(),
+                queue_bytes: 1 << 30,
+            };
+            let st = Arc::new(StreamStats::default());
+            let (s1, s2) = (st.clone(), qstats.clone());
+            let d1 = std::thread::spawn(move || {
+                while let Ok(f) = trx.recv() {
+                    s1.record_queue_bytes
+                        .fetch_sub(f.text.len() as u64, Ordering::Relaxed);
+                }
+            });
+            let d2 = std::thread::spawn(move || {
+                while let Ok(f) = qrx.recv() {
+                    s2.queue_bytes
+                        .fetch_sub(f.text.len() as u64, Ordering::Relaxed);
+                }
+            });
+            let text: tungstenite::Utf8Bytes = f.clone().into();
+            let t0 = std::time::Instant::now();
+            for i in 0..n as u64 {
+                let sc = scan(text.as_str());
+                if sc.quotes > 0 {
+                    super::super::quotes::offer(
+                        &link,
+                        &text,
+                        UnixNanos(0),
+                        market_events::Source::AlpacaSip,
+                    );
+                }
+                if !sc.quote_only() {
+                    offer_to_tap(
+                        &ttx,
+                        i,
+                        &text,
+                        UnixNanos(0),
+                        market_events::Source::AlpacaSip,
+                        &cfg,
+                        &st,
+                    );
+                }
+            }
+            let route_ns = t0.elapsed().as_nanos() as f64 / n as f64;
+            drop((ttx, link));
+            d1.join().unwrap();
+            d2.join().unwrap();
+            let _ = (&stats, k);
+            // At the open's ~50k events/s, ~350 frames a second of this size.
+            let fps = 50_000.0 / 142.0;
+            eprintln!(
+                "{name:>17}: {} B, scan {new_ns:.0} ns (five searches {old_ns:.0} ns, main's two {base_ns:.0} ns), scan + hand-offs {route_ns:.0} ns a frame = {:.3}% of the reader at 50k events/s",
+                f.len(),
+                route_ns * fps / 1e7
+            );
+        }
     }
 
     #[test]

@@ -30,9 +30,9 @@
 //! - **The market's ingest never sees a quote.** [`crate::alpaca_stream::protocol::parse_frame`]
 //!   still ignores `q` messages; only this module's thread parses them
 //!   ([`crate::alpaca_stream::protocol::parse_quotes`]). A frame that carries nothing but quotes
-//!   ([`quote_only`]) does not even go to the parser's queue or the trade recording: the reader
-//!   hands it here and moves on. A frame mixing quotes and trades goes both ways (the parser
-//!   skips its quotes as ignored messages).
+//!   (the reader's one-pass `client::scan`) does not even go to the parser's queue or the trade
+//!   recording: the reader hands it here and moves on. A frame mixing quotes with trades or
+//!   control messages goes both ways (the parser skips its quotes as ignored messages).
 //! - **Its own thread, queue and recorder.** The reader offers each quote frame to a bounded
 //!   queue (frames and bytes, [`QuoteRecording::queue_bytes`]) without ever waiting; full drops
 //!   the frame from the quote recording, counted ([`QuoteStats`]). The thread (`alpaca-quotes`)
@@ -45,10 +45,12 @@
 //!   change is never stuck behind a quiet feed). That thread is not the market's: it runs ahead of
 //!   the parser (the parser waits at most [`super::client::TAP_WAIT`] for it, and it is ~20x
 //!   faster than the ingest).
-//! - **A subscription error never costs the trade stream more than a reconnect.** Alpaca answers
-//!   a bad subscription with an `error` that ends the session; if quote actions were sent in it,
-//!   the reconnect does not wait the full backoff, and quotes stay off for the rest of the
-//!   process ([`QuoteStats::disabled`], logged as an error) so the error cannot repeat.
+//! - **A refused quote subscription never costs the trade stream anything.** The trade
+//!   subscription goes alone in the handshake; the quote set follows as batched actions once it
+//!   is confirmed. Once streaming, a `405`/`409`/`410` can only answer a quote action: quotes go
+//!   off for the rest of the process ([`QuoteStats::disabled`], logged as an error), what was asked
+//!   is unsubscribed, and the session stays up. A `407 slow client` after quote actions also turns
+//!   them off (they may be the load); that session ends as any 407 does.
 //!
 //! # Where they go, and replay
 //!
@@ -164,21 +166,6 @@ pub(crate) struct QuoteFrame {
     pub text: tungstenite::Utf8Bytes,
     pub at: UnixNanos,
     pub source: Source,
-}
-
-/// Whether a frame may carry a quote. Alpaca writes compact JSON; the spaced spelling is accepted
-/// so a formatting change cannot silently stop the recording (as `names_status`).
-pub(crate) fn names_quote(text: &str) -> bool {
-    text.contains("\"T\":\"q\"") || text.contains("\"T\": \"q\"")
-}
-
-/// Whether every message of a frame is a quote: each Alpaca message has exactly one `"T"` key,
-/// so the frame is quotes only when the counts agree. Conservative: anything unexpected (a
-/// spaced spelling, a control message) makes it `false`, and the frame then also takes the
-/// ordinary path, where the parser ignores its quotes.
-pub(crate) fn quote_only(text: &str) -> bool {
-    let q = text.matches("\"T\":\"q\"").count();
-    q > 0 && q == text.matches("\"T\":").count()
 }
 
 /// Hands a frame to the quote thread without ever waiting; full drops it, counted.
@@ -608,17 +595,6 @@ mod tests {
         let a = actions(&BTreeSet::new(), &many);
         assert_eq!(a.len(), 3);
         assert_eq!(a[2]["quotes"].as_array().unwrap().len(), 201);
-    }
-
-    #[test]
-    fn frame_classification() {
-        let q = r#"[{"T":"q","S":"A","bp":1,"ap":1.01,"t":"2026-12-09T15:00:00Z"},{"T":"q","S":"B","bp":1,"ap":1.01,"t":"2026-12-09T15:00:00Z"}]"#;
-        let mixed = r#"[{"T":"q","S":"A","bp":1,"ap":1.01,"t":"2026-12-09T15:00:00Z"},{"T":"t","S":"A","i":1,"x":"V","p":1,"s":1,"t":"2026-12-09T15:00:00Z"}]"#;
-        let trades = r#"[{"T":"t","S":"A","i":1,"x":"V","p":1,"s":1,"t":"2026-12-09T15:00:00Z"}]"#;
-        assert!(names_quote(q) && quote_only(q));
-        assert!(names_quote(mixed) && !quote_only(mixed));
-        assert!(!names_quote(trades) && !quote_only(trades));
-        assert!(!quote_only(r#"[{"T":"subscription","quotes":["A"]}]"#));
     }
 
     /// What the tracker adds to the trade tap's thread per print (the module docs' claim that it
