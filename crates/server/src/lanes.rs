@@ -21,8 +21,7 @@
 //! single-threaded ingest had after that prefix. The one dependency between the lanes, the
 //! Detection Panel's cue notices (decided on the context lane, recorded by the Runners board's
 //! b-good detector and offered to the alerts task), is kept in order by the board lane waiting
-//! for the context lane to pass the notice's op (its ticket, `Progress`) before it applies
-//! anything later.
+//! for the context lane to pass the notice's `seq` before it applies anything later.
 //!
 //! # Readers
 //!
@@ -169,13 +168,6 @@ pub(crate) enum ContextOp {
     /// No board call, only the detection capture `refresh_detection(false)` took after every
     /// item: sent after a hold, when a reader may have left transitions for the next item.
     Capture { seq: u64, rebuilding: bool },
-    /// The context board's clock call of a clock mark or of the provider's clock
-    /// (`ContextBoard::advance`, `Market::apply_advance_lanes`), then the capture.
-    Advance {
-        seq: u64,
-        now: market_events::UnixNanos,
-        rebuilding: bool,
-    },
 }
 
 enum Msg<Op> {
@@ -251,41 +243,32 @@ impl Park {
     }
 }
 
-/// One context op's cue notices for the board lane: `(ticket, seq, rebuilding, notices)`.
-type Notices = (u64, u64, bool, Vec<crate::rocket::Notice>);
-
-/// The context lane's progress: the ticket of the last op it finished, and its notices for the
-/// board lane (each with its op's ticket, then its `seq`). The board lane waits on it (rarely
-/// long: the context lane is usually ahead).
-///
-/// Tickets, not `seq`s: a context op's ticket is its place in the context lane's queue (1, 2,
-/// 3, ... per op sent), while two context ops can share a `seq` (the provider clock has none of
-/// its own and carries the last item's, as its single-threaded capture did). The board lane
-/// waits for "every context op sent before mine", which only a per-op count says exactly.
+/// The context lane's progress: the `seq` of the last op it finished, and its notices for the
+/// board lane. The board lane waits on it (rarely long: the context lane is usually ahead).
 struct Progress {
     done: AtomicU64,
     waiting: AtomicUsize,
-    m: Mutex<VecDeque<Notices>>,
+    m: Mutex<VecDeque<(u64, bool, Vec<crate::rocket::Notice>)>>,
     cv: Condvar,
 }
 
 impl Progress {
-    fn advance(&self, ticket: u64, notices: Option<(u64, bool, Vec<crate::rocket::Notice>)>) {
-        if let Some((seq, rebuilding, n)) = notices {
+    fn advance(&self, seq: u64, notices: Option<(bool, Vec<crate::rocket::Notice>)>) {
+        if let Some((rebuilding, n)) = notices {
             self.m
                 .lock()
                 .expect("progress")
-                .push_back((ticket, seq, rebuilding, n));
+                .push_back((seq, rebuilding, n));
         }
-        self.done.store(ticket, Ordering::SeqCst);
+        self.done.store(seq, Ordering::SeqCst);
         if self.waiting.load(Ordering::SeqCst) > 0 {
             let _g = self.m.lock().expect("progress");
             self.cv.notify_all();
         }
     }
 
-    /// Waits until the context lane finished every op up to ticket `seq`, then takes its
-    /// notices up to there, in order: `(seq, rebuilding, notices)` each.
+    /// Waits until the context lane finished every op up to `seq`, then takes its notices up
+    /// to there, in order.
     fn wait_take(
         &self,
         seq: u64,
@@ -320,8 +303,7 @@ impl Progress {
         }
         let mut out = Vec::new();
         while q.front().is_some_and(|n| n.0 <= seq) {
-            let (_, s, rebuilding, n) = q.pop_front().expect("checked");
-            out.push((s, rebuilding, n));
+            out.push(q.pop_front().expect("checked"));
         }
         out
     }
@@ -339,13 +321,13 @@ impl Drop for AliveGuard {
 /// The two lanes, their queues and the state they own (module docs).
 pub(crate) struct Lanes {
     board_tx: SyncSender<Msg<(BoardOp, u64)>>,
-    context_tx: SyncSender<Msg<(ContextOp, u64)>>,
+    context_tx: SyncSender<Msg<ContextOp>>,
     board: Arc<Mutex<BoardState>>,
     context: Arc<Mutex<ContextState>>,
     board_alive: Arc<AtomicBool>,
     context_alive: Arc<AtomicBool>,
-    /// The ticket of the last op sent to the context lane (`Progress`: the board lane waits for
-    /// it before its next op). Written under the core lock.
+    /// The `seq` of the last op sent to the context lane (the board lane waits for it before
+    /// its next op). Written under the core lock.
     context_sent: AtomicU64,
     /// Whether the context board exists (the ingest reads it without the state).
     pub(crate) context_present: AtomicBool,
@@ -370,27 +352,6 @@ pub(crate) struct Lanes {
     /// The hold now waiting for the lanes to park, if any: where it was taken, on which thread,
     /// since when (the watchdog's and the hold's own diagnostics).
     waiter: Mutex<Option<Waiter>>,
-    /// The outermost hold in force: where it was taken, when, and how long it waited for the
-    /// lanes to park (for [`Lanes::sites`]). Only touched under the core lock.
-    holder: Mutex<Option<(&'static Location<'static>, Instant, u64)>>,
-    /// Time the ingest spent blocked in `send_*` on a full lane queue since the last
-    /// [`Lanes::take_send_wait`] (the ingest's slow-event diagnostics).
-    send_wait_ns: AtomicU64,
-    /// Per call site, since the last [`Lanes::take_sites`]: what each place that holds the lanes
-    /// costs. A hold stops the ingest for its whole length (it is under the core lock), so
-    /// `held` is what the site cost the ingest, and `wait` the part spent draining the lanes.
-    sites: Mutex<std::collections::HashMap<&'static Location<'static>, SiteStat>>,
-}
-
-/// One call site's holds ([`Lanes::take_sites`]).
-#[derive(Clone, Copy, Default, Debug)]
-pub(crate) struct SiteStat {
-    pub(crate) holds: u64,
-    /// Waiting for the lanes to park, ns.
-    pub(crate) wait_ns: u64,
-    /// From the hold to its release (wait included), ns.
-    pub(crate) held_ns: u64,
-    pub(crate) max_held_ns: u64,
 }
 
 /// A hold in progress (see [`Lanes::diagnostics`]).
@@ -406,11 +367,11 @@ impl Lanes {
     pub(crate) fn start(market: &Market, core: &mut Core) -> Lanes {
         let weak = Arc::downgrade(&market.0);
         let (btx, brx) = sync_channel::<Msg<(BoardOp, u64)>>(QUEUE);
-        let (ctx, crx) = sync_channel::<Msg<(ContextOp, u64)>>(QUEUE);
+        let (ctx, crx) = sync_channel::<Msg<ContextOp>>(QUEUE);
         let board = Arc::new(Mutex::new(BoardState::placeholder()));
         let context = Arc::new(Mutex::new(ContextState { context: None }));
         let progress = Arc::new(Progress {
-            done: AtomicU64::new(0),
+            done: AtomicU64::new(core.seq),
             waiting: AtomicUsize::new(0),
             m: Mutex::new(VecDeque::new()),
             cv: Condvar::new(),
@@ -425,7 +386,7 @@ impl Lanes {
             context: context.clone(),
             board_alive: board_alive.clone(),
             context_alive: context_alive.clone(),
-            context_sent: AtomicU64::new(0),
+            context_sent: AtomicU64::new(core.seq),
             context_present: AtomicBool::new(false),
             capture_due: AtomicBool::new(false),
             load_requests: Mutex::new(Vec::new()),
@@ -437,9 +398,6 @@ impl Lanes {
             board_done: board_done.clone(),
             board_sent: AtomicU64::new(core.seq),
             waiter: Mutex::new(None),
-            holder: Mutex::new(None),
-            send_wait_ns: AtomicU64::new(0),
-            sites: Mutex::new(std::collections::HashMap::new()),
         };
         lanes.check_out(core);
         {
@@ -489,10 +447,9 @@ impl Lanes {
             self.context.lock().expect("context lane").swap(core);
             // The park stays in its slot (set above) for `release` to resume.
             drop(park);
-            let waited = started.elapsed().as_nanos() as u64;
             self.holds.fetch_add(1, Ordering::Relaxed);
-            self.hold_wait_ns.fetch_add(waited, Ordering::Relaxed);
-            *self.holder.lock().expect("hold holder") = Some((at, started, waited));
+            self.hold_wait_ns
+                .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
         }
         self.depth.fetch_add(1, Ordering::Relaxed);
     }
@@ -501,15 +458,6 @@ impl Lanes {
     /// caller holds the core lock.
     pub(crate) fn release(&self, core: &mut Core) {
         if self.depth.fetch_sub(1, Ordering::Relaxed) == 1 {
-            if let Some((at, since, waited)) = self.holder.lock().expect("hold holder").take() {
-                let held = since.elapsed().as_nanos() as u64;
-                let mut sites = self.sites.lock().expect("hold sites");
-                let st = sites.entry(at).or_default();
-                st.holds += 1;
-                st.wait_ns += waited;
-                st.held_ns += held;
-                st.max_held_ns = st.max_held_ns.max(held);
-            }
             self.check_out(core);
             self.capture_due.store(true, Ordering::Relaxed);
             if let Some(p) = self.park.lock().expect("park slot").take() {
@@ -523,40 +471,24 @@ impl Lanes {
         // The notices of every context op sent before this one must be applied first.
         let before = self.context_sent.load(Ordering::Relaxed);
         let seq = op.seq();
-        if !self.send_timed(&self.board_tx, Msg::Op((op, before))) {
+        if self.board_tx.send(Msg::Op((op, before))).is_err() {
             panic!("the board lane died (see its panic above)");
         }
         self.board_sent.store(seq, Ordering::Relaxed);
     }
 
-    /// Sends a context op. Under the core lock (which also makes the ticket count race-free).
+    /// Sends a context op. Under the core lock.
     pub(crate) fn send_context(&self, op: ContextOp) {
-        let ticket = self.context_sent.load(Ordering::Relaxed) + 1;
+        let seq = match &op {
+            ContextOp::Trade { seq, .. }
+            | ContextOp::Pending { seq, .. }
+            | ContextOp::Capture { seq, .. } => *seq,
+        };
         self.capture_due.store(false, Ordering::Relaxed);
-        if !self.send_timed(&self.context_tx, Msg::Op((op, ticket))) {
+        if self.context_tx.send(Msg::Op(op)).is_err() {
             panic!("the context lane died (see its panic above)");
         }
-        self.context_sent.store(ticket, Ordering::Relaxed);
-    }
-
-    /// Sends, timing the wait when the queue is full. False when the lane is gone.
-    fn send_timed<T>(&self, tx: &SyncSender<T>, m: T) -> bool {
-        match tx.try_send(m) {
-            Ok(()) => true,
-            Err(std::sync::mpsc::TrySendError::Full(m)) => {
-                let started = Instant::now();
-                let ok = tx.send(m).is_ok();
-                self.send_wait_ns
-                    .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                ok
-            }
-            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => false,
-        }
-    }
-
-    /// The ingest's wait on full lane queues since the last call.
-    pub(crate) fn take_send_wait(&self) -> Duration {
-        Duration::from_nanos(self.send_wait_ns.swap(0, Ordering::Relaxed))
+        self.context_sent.store(seq, Ordering::Relaxed);
     }
 
     /// The minute's holds (`ingest lanes holds`): how many readers parked the lanes and how
@@ -564,26 +496,14 @@ impl Lanes {
     pub(crate) fn log_minute(&self) {
         let n = self.holds.swap(0, Ordering::Relaxed);
         let ns = self.hold_wait_ns.swap(0, Ordering::Relaxed);
-        let sites = self.take_sites();
         if n > 0 {
             tracing::info!(
                 holds = n,
                 wait_ms = ns as f64 / 1e6,
                 mean_wait_ms = ns as f64 / 1e6 / n as f64,
-                // The costliest call sites (by time held, i.e. time the ingest stood still).
-                sites = %site_summary(&sites, 6),
                 "ingest lanes holds (last minute)"
             );
         }
-    }
-
-    /// Every call site's holds since the last call, costliest (time held) first.
-    pub(crate) fn take_sites(&self) -> Vec<(&'static Location<'static>, SiteStat)> {
-        let mut v: Vec<_> = std::mem::take(&mut *self.sites.lock().expect("hold sites"))
-            .into_iter()
-            .collect();
-        v.sort_by_key(|(_, s)| std::cmp::Reverse(s.held_ns));
-        v
     }
 
     /// What the lanes are doing, for a stall report (`crate::watchdog`, a hold's own warning):
@@ -640,26 +560,6 @@ impl Lanes {
             std::mem::take(&mut *g)
         }
     }
-}
-
-/// `file:line n=.. held=..ms max=..ms wait=..ms; ...` for the first `top` sites.
-pub(crate) fn site_summary(sites: &[(&'static Location<'static>, SiteStat)], top: usize) -> String {
-    sites
-        .iter()
-        .take(top)
-        .map(|(at, s)| {
-            let file = at.file().rsplit(['/', '\\']).next().unwrap_or(at.file());
-            format!(
-                "{file}:{} n={} held={:.0}ms max={:.1}ms wait={:.0}ms",
-                at.line(),
-                s.holds,
-                s.held_ns as f64 / 1e6,
-                s.max_held_ns as f64 / 1e6,
-                s.wait_ns as f64 / 1e6
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("; ")
 }
 
 /// Runs a lane: applies ops in order, in batches under one hold of its state lock, and parks
@@ -791,7 +691,7 @@ fn board_lane(
 }
 
 fn context_lane(
-    rx: Receiver<Msg<(ContextOp, u64)>>,
+    rx: Receiver<Msg<ContextOp>>,
     state: Arc<Mutex<ContextState>>,
     market: Weak<Inner>,
     progress: Arc<Progress>,
@@ -801,7 +701,7 @@ fn context_lane(
     run_lane(
         rx,
         state,
-        |st, (op, ticket)| {
+        |st, op| {
             let (seq, rebuilding, at) = match &op {
                 ContextOp::Trade {
                     seq,
@@ -812,21 +712,11 @@ fn context_lane(
                 ContextOp::Pending {
                     seq, rebuilding, ..
                 }
-                | ContextOp::Capture { seq, rebuilding }
-                | ContextOp::Advance {
-                    seq, rebuilding, ..
-                } => (*seq, *rebuilding, None),
+                | ContextOp::Capture { seq, rebuilding } => (*seq, *rebuilding, None),
             };
             let Some(cx) = st.context.as_mut() else {
-                progress.advance(ticket, None);
+                progress.advance(seq, None);
                 return;
-            };
-            let op_started = Instant::now();
-            let kind = match &op {
-                ContextOp::Trade { .. } => "trade",
-                ContextOp::Pending { .. } => "pending",
-                ContextOp::Capture { .. } => "capture",
-                ContextOp::Advance { .. } => "advance",
             };
             match op {
                 ContextOp::Trade {
@@ -845,22 +735,12 @@ fn context_lane(
                 }
                 ContextOp::Pending { symbol, .. } => cx.set_history_pending(&symbol, true),
                 ContextOp::Capture { .. } => {}
-                ContextOp::Advance { now, .. } => cx.advance(now),
             }
             // What `refresh_detection(false)` took after this item on the single-threaded ingest.
             let notices = market
                 .upgrade()
                 .and_then(|inner| Market(inner).capture_on_lane(cx, seq, rebuilding));
-            progress.advance(ticket, notices.map(|n| (seq, rebuilding, n)));
-            let took = op_started.elapsed();
-            if took >= crate::market::SLOW_HOLD {
-                tracing::warn!(
-                    kind,
-                    seq,
-                    took_ms = took.as_millis() as u64,
-                    "slow context lane op (a hold waits for it, the core lock held)"
-                );
-            }
+            progress.advance(seq, notices.map(|n| (rebuilding, n)));
             if let (Some(at), Some(inner)) = (at, market.upgrade()) {
                 inner
                     .latency

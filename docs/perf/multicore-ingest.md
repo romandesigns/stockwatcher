@@ -62,17 +62,12 @@ Three groups of about the same size, and they hardly talk to each other.
 - **Two lanes**, each a thread owning its state outright. A lane applies its ops strictly in
   `seq` order: the board lane gets `BoardOp::{Trade, Lulds, Held}` (the calls the ingest used to
   make on those boards, with the chart engine's verdict `Counted` and the band points it moved);
-  the context lane gets `ContextOp::{Trade, Pending, Capture, Advance}`.
-- **The two clock items take the lanes' path too** (since 2026-12-08, §4.1): a clock mark
-  (`FeedItem::Advance`) finalizes the chart engine's bars on the ingest and sends the band points
-  it moved to the board lane and the context board's clock call (`ContextOp::Advance`) to the
-  context lane; the provider clock (`FeedItem::Clock`) sends only that clock call. Each runs once
-  a second and a mark is the costliest item of the day at a 5-minute boundary, so holding the
-  lanes for them is what made the marks stall (§4.1).
+  the context lane gets `ContextOp::{Trade, Pending, Capture}`.
 - **Unusual items run on the single-threaded code with the lanes held** (§4): statuses (halts,
-  resumptions), corrections, cancels, replay control items, link changes, a provider clock that
-  ends a replay's rebuild, and the first print after a provider error. They are rare, and running
-  them through the very code that runs today is what keeps them trivially identical.
+  resumptions), corrections, cancels, clock marks, the provider clock, replay control items,
+  link changes, and the first print after a provider error. They are rare (about a dozen a
+  second including the once-a-second clock items), and running them through the very code that
+  runs today is what keeps them trivially identical.
 - Queues: `std::sync::mpsc::sync_channel`, 65,536 ops per lane. Events are shared by `Arc`, not
   cloned. No new dependency.
 
@@ -109,8 +104,7 @@ Why:
    Runners board's b-good (`record_alert` uses b-good's own clock, so *when* matters) and
    offered to the alerts task. The board lane, before it applies any op, waits until the context
    lane has finished every context op sent before it and applies their notices first (each op
-   carries the ticket of the last context op sent before it: a per-op count, because the
-   provider clock's op shares the previous item's `seq`). That is exactly the single-threaded
+   carries the `seq` of the last context op sent before it). That is exactly the single-threaded
    order: event *k*'s notices after all of *k*'s board work and before any of *k+1*'s.
 3. **Readers see a consistent cut.** A reader (`Inner::core`) takes the core lock (so the
    ingest can send nothing more), posts a park marker on both lanes behind the last op sent,
@@ -159,76 +153,6 @@ recorded windows, single vs lanes.
   (`lanes_tests::a_forced_capture_with_cue_notices_never_deadlocks_the_lanes`), and the ingest
   watchdog (`crates/server/src/watchdog.rs`, `INGEST_WATCHDOG_SECS`) reports any hold or item
   stuck past its limit, naming the source line that took the core.
-- **A reader of the ingest's own state takes no hold** (`Inner::core_ingest`): the quotes
-  publish and snapshot, the chart-zone and daily-chart flushes. They read only what the ingest
-  alone writes (engine, quote board, chart context, `seq`), so the plain lock gives them the same
-  cut a hold would, without parking the lanes or waiting for their queue. Under that guard the
-  lanes' boards are placeholders: never read one through it.
-- **Where the holds go** (`ingest lanes holds`, every minute): the line now names the six
-  costliest call sites (`file:line n= held= max= wait=`), `held` being the time the ingest stood
-  still for that site. The bench prints the whole table.
-
-### 4.1 Clock items on the lanes (2026-12-08)
-
-The first live session on lanes (12-08, `INGEST_LANES=1` from 13:55Z) logged socket -> done
-spikes at round times: 8.6 s p50 / 12.2 s max over the open minute, 2.4-4.1 s at the hours,
-0.6-1.5 s at the 5-minute marks, ~100 `slow event apply` and ~97 `slow clock advance` WARNs.
-What the log shows:
-
-- **Lanes did not make the marks worse than single-core; the marks were already the worst
-  minutes single-threaded, and worse.** Same per-minute lines, 12-07 and 12-04 (single) vs 12-08
-  (lanes), socket -> apply max per minute, median over the day's minutes of each kind: 5-minute
-  marks 1.36 s / 3.29 s vs **0.64 s**; half hours 3.5 s / 11.0 s vs **0.87 s**; hours 4.9 s /
-  11.9 s vs **3.1 s**; the open minute 52.7 s / 50.6 s vs **12.2 s**; other minutes 0.40 s /
-  0.74 s vs **0.28 s**. The WARN counts are not comparable: single-threaded, an event waiting for
-  a reader is mostly a `socket_to_apply` lag, not a `slow event apply`.
-- **What stalls at the marks is the same work in both modes**: the clock mark finalizing every
-  symbol's bars (`engine_ms` 370-650 at a 5-minute/hour boundary, 18-28k updates), the Runners
-  pass of that second (`decide` max 0.44-0.8 s), and at second :02 of a minute the context
-  board's barrier (`context_ms` 260-370). Their costs are the same single and laned (`latency
-  budget` lines of both days).
-- **What lanes added**: the clock mark and the provider clock ran with both lanes held. Held, the
-  lanes stood idle through the engine's half second while the reader queue filled, the context
-  board's barrier ran on the ingest thread instead of its lane, and every hold after it (the
-  Runners pass, the 1 Hz publishes, 4 a second for detection) then waited, core lock held, for
-  the lanes to work through the burst: one stall became several back to back.
-
-So both clock items now take the lanes' path (§2) and the ingest-state readers take no hold
-(§4). Bench (`market_ingest_bench`, `BENCH_PACE_FROM`, the 12-07 original recording, 04:00-09:25
-played fast so the engines hold the day as production's did, then 09:25-10:16 paced 1x, the
-runs side by side on this PC; per-event latency from `BENCH_EVENTS`, windows by receive time):
-
-socket -> ingest done, ms, p50 / p95 / p99 / max (lanes off: round 1; before / after: round 2,
-the two side by side; round 1's before and after matched these within noise):
-
-| Window (12-07, ET) | Events | Lanes off | Lanes, before | Lanes, after |
-|---|---:|---|---|---|
-| all, 09:25-10:16 | 20.4 M | 0.31 / 83 / 2,792 / 3,055 | 0.09 / 1.05 / 9.3 / 250 | 0.09 / 1.07 / 9.4 / 240 |
-| the open, 09:30:00-09:31:00 | 1.52 M | 904 / 3,012 / 3,040 / 3,055 | 0.38 / 5.7 / 24.1 / 80 | 0.39 / 5.2 / 24.8 / 84 |
-| 10:00:00-10:00:10 (hour) | 114 k | 1.02 / 131 / 150 / 207 | 0.28 / 49.5 / 133 / 250 | 0.28 / 45.4 / 124 / 240 |
-| 5-minute marks, :00-:10 s | 775 k | 0.50 / 24.1 / 109 / 213 | 0.17 / 8.4 / 85.8 / 197 | 0.17 / 8.2 / 88.8 / 222 |
-| minute marks, :01-:05 s | 1.12 M | 0.30 / 2.4 / 10.1 / 35.5 | 0.09 / 0.59 / 8.9 / 36.2 | 0.10 / 0.61 / 8.2 / 37.8 |
-| the rest | 16.9 M | 0.28 / 2.5 / 12.5 / 1,253 | 0.08 / 0.52 / 6.2 / 72.6 | 0.09 / 0.53 / 6.4 / 72.4 |
-
-Holds: 33,419 before, 21,179 after (the clock items and the four ingest-state readers no longer
-park the lanes). Read honestly: on this PC the fix is within noise, because here the marks are
-cheap (clock advance max 0.22 s, context barrier small, the context lane never behind) and what
-is left at a mark is the same work single-threaded too: the engine finalizing bars on the ingest
-and the Runners pass in that second. The VPS pays several times more for each (§4.1 above); there
-the context barrier's 0.26-0.37 s at second :02, which every minute stopped the ingest under the
-Advance hold (most of the 100 `slow event apply` WARNs fell on second :02), now runs on the
-context lane. What the bench does settle: lanes beat the single-threaded ingest at every window,
-by 2-3 orders of magnitude at the open and at p99, and the fix costs nothing.
-
-Determinism with the clock items on the lanes: `lanes_tests` (every run), and the recorded digest
-of 12-07 09:55-10:02 (2.60 M events, with 12-04's history; `BENCH_UNTIMED_BUDGET=1`), lanes off vs
-on: 5.05 M chart frames, 990 k alert inputs, 29 Runners notices and tags, every panel's frames
-and the 70 final snapshots **identical** (wall-time keys ignored as in §6.1).
-
-What would cut the marks further, single or laned (not done): the chart engine's boundary
-finalization (`ChartEngine::advance_clock`, every symbol's due bars in one call) spread over
-several calls, and the Runners pass's boundary work; both change *when* frames go out by
-milliseconds, so each needs its own digest proof.
 
 ## 5. Memory and failure modes
 
