@@ -343,7 +343,8 @@ impl Archive {
 
     /// Seals a day the recorder has left (module docs): every file truncated to its last whole
     /// frame, recounted by decoding it, hashed; the manifest rewritten with `sealed: true`.
-    /// Decodes the whole day once, so callers run it off any hot path.
+    /// Decodes the whole day twice (count, then compact; `seal_read` says why), so callers run it
+    /// off any hot path.
     pub fn seal_live(&self, day: NaiveDate) -> Result<DayManifest, ArchiveError> {
         self.seal_dir(day, &self.live_dir(day))
     }
@@ -372,7 +373,7 @@ impl Archive {
                 .file_stem()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let (symbol, header, events, entry) = match self.seal_read(day, &path) {
+            let (symbol, header, entry) = match self.seal_read(day, &path) {
                 Ok(x) => x,
                 // The file's data is bad: set it aside untouched and seal the rest (module docs).
                 // An I/O error is not a verdict on the data: it aborts, and the seal is retried.
@@ -383,7 +384,7 @@ impl Archive {
                 Err(e) => return Err(e),
             };
             let mut entry = entry;
-            compact(&path, &header, &events);
+            compact(&path, &header);
             let (sha, bytes) = crate::archive::sha256_file(&path)?;
             entry.bytes = bytes;
             entry.sha256 = sha;
@@ -397,11 +398,17 @@ impl Archive {
 
     /// One file of [`Archive::seal_dir`]: its torn tail cut (only a genuine one, [`repair_tail`]),
     /// then every record decoded and counted. Changes nothing but the tail.
+    ///
+    /// Nothing is kept: [`compact`] reads the file a second time. Holding a symbol's day as
+    /// events cost hundreds of bytes an event, which was fine for trades but not for the quote
+    /// recording (`market_providers::alpaca_stream::quotes`, 2026-12-10): an in-band name can
+    /// take ~0.8M quotes a day (SOFI, 2026-12-09), several million on a runner, and sealing
+    /// must not need a gigabyte for one file. Decoding twice costs CPU after the close only.
     fn seal_read(
         &self,
         day: NaiveDate,
         path: &Path,
-    ) -> Result<(String, FileHeader, Vec<MarketEvent>, SymbolEntry), ArchiveError> {
+    ) -> Result<(String, FileHeader, SymbolEntry), ArchiveError> {
         let before = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
         let kept = repair_tail(path, 0)?;
         let reader = SymbolReader::open(path)?;
@@ -418,13 +425,10 @@ impl Archive {
                 .unwrap_or_default(),
             ..SymbolEntry::default()
         };
-        let mut events = Vec::new();
         for r in reader {
-            let e = r?.event;
-            count_event(&mut entry, &e);
-            events.push(e);
+            count_event(&mut entry, &r?.event);
         }
-        Ok((symbol, header, events, entry))
+        Ok((symbol, header, entry))
     }
 
     /// Renames a damaged recorded file aside in place, byte for byte (module docs, "Damaged files
@@ -518,17 +522,23 @@ fn merge_counts(into: &mut SymbolEntry, d: &SymbolEntry) {
 /// `docs/architecture/simulator-and-chart.md`, "Live recording"); a sealed day is never appended
 /// to again, so it can take the archive's own shape. Best effort: on any failure (a reader holding
 /// the file on Windows) the frames stay as they are, which reads the same.
-fn compact(path: &Path, header: &FileHeader, events: &[MarketEvent]) {
+fn compact(path: &Path, header: &FileHeader) {
     let tmp = path.with_extension(format!("{EXT}.tmp"));
     let res = (|| -> std::io::Result<()> {
         let file = File::create(&tmp)?;
         let mut w = std::io::BufWriter::with_capacity(256 * 1024, file);
         w.write_all(&encode_header(header))?;
         let mut enc = zstd::stream::write::Encoder::new(w, 6)?;
-        for e in events {
-            let rec = encode_record(e).map_err(std::io::Error::other)?;
-            enc.write_all(&(rec.len() as u32).to_le_bytes())?;
-            enc.write_all(&rec)?;
+        {
+            // Streamed from the file itself (`seal_read` says why), and closed before the
+            // rename: Windows refuses to replace a file that is open.
+            let reader = SymbolReader::open(path).map_err(std::io::Error::other)?;
+            for r in reader {
+                let e = r.map_err(std::io::Error::other)?.event;
+                let rec = encode_record(&e).map_err(std::io::Error::other)?;
+                enc.write_all(&(rec.len() as u32).to_le_bytes())?;
+                enc.write_all(&rec)?;
+            }
         }
         let mut w = enc.finish()?;
         w.flush()?;
