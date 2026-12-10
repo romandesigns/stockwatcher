@@ -1,4 +1,4 @@
-use crate::alpaca_stream::{AlpacaStreamConfig, LiveSymbols, StreamFeed};
+use crate::alpaca_stream::{AlpacaStreamConfig, LiveSymbols, QuoteRecording, StreamFeed};
 use crate::import::alpaca::AlpacaCredentials;
 use crate::recorder::RecorderConfig;
 use chrono::{NaiveDate, NaiveTime};
@@ -32,6 +32,15 @@ pub enum MarketDataMode {
 /// | `LIVE_ORIGINAL_DAYS` | `5` | completed **trading dates** of preserved originals kept locally (`ARCHIVE_ROOT/live-original/<day>/`, ~0.8 GB a sealed whole-market day), at least 5; older ones go only once pinned-free and durably copied (`market_archive::retention`) |
 /// | `LIVE_ORIGINAL_DURABLE_DIR` | unset | durable research store: sealed originals are copied and verified there; unset, nothing past the window is ever released |
 /// | `LIVE_ORIGINAL_MIN_HEADROOM_MB` | `10240` | free space under this reports `retention_at_risk` (never deletes) |
+/// | `LIVE_QUOTES` | `0` | live only, with `LIVE_RECORD` on: `1` records quotes for the in-band symbols that are trading (`alpaca_stream::quotes`), into their own archive root. Off by default |
+/// | `LIVE_QUOTES_ROOT` | `$ARCHIVE_ROOT/quotes` | the quote recording's archive root (`<day>/live/<SYMBOL>.swa`, `Quote` events) |
+/// | `LIVE_QUOTES_MIN_FREE_MB` | `ARCHIVE_MIN_FREE_MB` + 10240 | the quote recording stops below this free space, well before the trade recording's floor |
+/// | `LIVE_QUOTES_DURABLE_DIR` | `$LIVE_ORIGINAL_DURABLE_DIR/quotes` | durable copy of sealed quote days; unset with no `LIVE_ORIGINAL_DURABLE_DIR`, nothing past the window is released |
+/// | `LIVE_QUOTES_IDLE_SECS` | `600` | a symbol stays subscribed this long after its last in-band OHLC print |
+/// | `LIVE_QUOTES_MIN_RANGE_PCT` | `0` | only symbols whose in-band range today reached this percentage (movers only); 0 = the whole b-good-2 scope |
+/// | `LIVE_QUOTES_MAX_SYMBOLS` | `5000` | most symbols subscribed at once |
+/// | `LIVE_QUOTES_QUEUE_MB` | `128` | frame text the quote thread's queue holds before it drops (at least 16) |
+/// | `PRICE_BAND_MIN` / `PRICE_BAND_MAX` | `0.10` / `25.00` | the band (the server's own variables, read here too so both agree) |
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProviderConfig {
     pub mode: MarketDataMode,
@@ -58,6 +67,16 @@ pub struct LiveConfig {
     pub record: Option<RecorderConfig>,
     /// `ALPACA_READER_QUEUE_MB`, in bytes.
     pub reader_queue_bytes: usize,
+    /// `LIVE_QUOTES=1`: the quote recording (`alpaca_stream::quotes`). `None` by default.
+    pub quotes: Option<QuotesConfig>,
+}
+
+/// The quote recording's configuration: where it records, and what it subscribes. The excluded
+/// security types are read from `assets.json` when the provider is built, not here.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuotesConfig {
+    pub record: RecorderConfig,
+    pub subscribe: QuoteRecording,
 }
 
 impl Default for LiveConfig {
@@ -70,6 +89,7 @@ impl Default for LiveConfig {
             credentials: None,
             record: Some(RecorderConfig::new(ArchiveConfig::default())),
             reader_queue_bytes: crate::alpaca_stream::client::READER_QUEUE_BYTES,
+            quotes: None,
         }
     }
 }
@@ -207,8 +227,105 @@ impl ProviderConfig {
             }
             Some(r)
         };
+        c.live.quotes = quotes_config(&c, &var)?;
         Ok(c)
     }
+}
+
+/// `LIVE_QUOTES*` (the table on [`ProviderConfig`]). `None` unless `LIVE_QUOTES` is truthy.
+fn quotes_config(
+    c: &ProviderConfig,
+    var: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<QuotesConfig>, String> {
+    if !var("LIVE_QUOTES").is_some_and(|v| truthy(&v)) {
+        return Ok(None);
+    }
+    let Some(trades) = &c.live.record else {
+        return Err(
+            "LIVE_QUOTES=1 needs LIVE_RECORD on: the quote set follows the recorded trades".into(),
+        );
+    };
+    let price = |k: &str, d: market_events::Price| -> Result<market_events::Price, String> {
+        match var(k) {
+            None => Ok(d),
+            Some(v) => v
+                .parse::<market_events::Price>()
+                .map_err(|e| format!("{k} is not a price: {v:?} ({e})")),
+        }
+    };
+    let band = market_events::PriceBand::DEFAULT;
+    let mut q = QuoteRecording::new(
+        price("PRICE_BAND_MIN", band.min)?,
+        price("PRICE_BAND_MAX", band.max)?,
+    );
+    let whole = |k: &str| -> Result<Option<u64>, String> {
+        var(k)
+            .map(|v| {
+                v.parse::<u64>()
+                    .map_err(|_| format!("{k} must be a whole number, got {v:?}"))
+            })
+            .transpose()
+    };
+    if let Some(s) = whole("LIVE_QUOTES_IDLE_SECS")? {
+        if s < 60 {
+            return Err(format!(
+                "LIVE_QUOTES_IDLE_SECS must be at least 60, got {s}"
+            ));
+        }
+        q.idle = std::time::Duration::from_secs(s);
+    }
+    if let Some(v) = var("LIVE_QUOTES_MIN_RANGE_PCT") {
+        let p: f64 = v
+            .parse()
+            .ok()
+            .filter(|p: &f64| p.is_finite() && *p >= 0.0)
+            .ok_or_else(|| {
+                format!("LIVE_QUOTES_MIN_RANGE_PCT must be a percentage >= 0, got {v:?}")
+            })?;
+        q.min_range = p / 100.0;
+    }
+    if let Some(n) = whole("LIVE_QUOTES_MAX_SYMBOLS")? {
+        if n == 0 {
+            return Err("LIVE_QUOTES_MAX_SYMBOLS must be at least 1".into());
+        }
+        q.max_symbols = n as usize;
+    }
+    if let Some(mb) = whole("LIVE_QUOTES_QUEUE_MB")? {
+        if mb < 16 {
+            return Err(format!(
+                "LIVE_QUOTES_QUEUE_MB must be at least 16, got {mb}"
+            ));
+        }
+        q.queue_bytes = (mb as usize).saturating_mul(1 << 20);
+    }
+    let mut archive = c.archive.clone();
+    archive.root = var("LIVE_QUOTES_ROOT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| c.archive.root.join("quotes"));
+    archive.min_free_bytes = match whole("LIVE_QUOTES_MIN_FREE_MB")? {
+        Some(mb) => mb.saturating_mul(1 << 20),
+        None => c.archive.min_free_bytes.saturating_add(10 << 30),
+    };
+    // Never pruned by age: retention is the recorder's (live days, then originals).
+    archive.retention_days = 0;
+    let mut record = RecorderConfig::new(archive);
+    record.keep_days = trades.keep_days;
+    record.original = trades.original.clone();
+    // Its own durable directory: the originals' layout is one directory per date, and the trade
+    // recording's originals already use those names under LIVE_ORIGINAL_DURABLE_DIR.
+    record.original.durable_dir = var("LIVE_QUOTES_DURABLE_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            trades
+                .original
+                .durable_dir
+                .as_ref()
+                .map(|d| d.join("quotes"))
+        });
+    Ok(Some(QuotesConfig {
+        record,
+        subscribe: q,
+    }))
 }
 
 #[cfg(test)]
@@ -229,6 +346,59 @@ mod tests {
             })
             .unwrap_err();
             assert!(e.contains("ALPACA_READER_QUEUE_MB"), "{e}");
+        }
+    }
+
+    #[test]
+    fn quotes_are_off_by_default_and_configured_beside_the_archive() {
+        let c = ProviderConfig::from_lookup(|_| None).unwrap();
+        assert_eq!(c.live.quotes, None);
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        let c = ProviderConfig::from_lookup(env(&[
+            ("LIVE_QUOTES", "1"),
+            ("ARCHIVE_ROOT", "/data/archive"),
+            ("LIVE_ORIGINAL_DURABLE_DIR", "/durable"),
+            ("PRICE_BAND_MAX", "20"),
+            ("LIVE_QUOTES_MIN_RANGE_PCT", "10"),
+        ]))
+        .unwrap();
+        let q = c.live.quotes.expect("on");
+        assert_eq!(
+            q.record.archive.root,
+            std::path::Path::new("/data/archive").join("quotes")
+        );
+        assert_eq!(
+            q.record.archive.min_free_bytes,
+            c.archive.min_free_bytes + (10 << 30)
+        );
+        assert_eq!(
+            q.record.original.durable_dir,
+            Some(std::path::Path::new("/durable").join("quotes"))
+        );
+        assert_eq!(q.subscribe.band_hi, market_events::Price::from_cents(2000));
+        assert_eq!(q.subscribe.band_lo, market_events::Price::from_cents(10));
+        assert!((q.subscribe.min_range - 0.10).abs() < 1e-12);
+        assert_eq!(q.subscribe.max_symbols, QuoteRecording::DEFAULT_MAX_SYMBOLS);
+        // Quotes follow the recorded trades: without the recording they cannot run.
+        let e = ProviderConfig::from_lookup(env(&[("LIVE_QUOTES", "1"), ("LIVE_RECORD", "0")]))
+            .unwrap_err();
+        assert!(e.contains("LIVE_RECORD"), "{e}");
+        for bad in [
+            &[("LIVE_QUOTES", "1"), ("LIVE_QUOTES_IDLE_SECS", "5")][..],
+            &[("LIVE_QUOTES", "1"), ("LIVE_QUOTES_QUEUE_MB", "1")][..],
+            &[("LIVE_QUOTES", "1"), ("LIVE_QUOTES_MAX_SYMBOLS", "0")][..],
+            &[("LIVE_QUOTES", "1"), ("LIVE_QUOTES_MIN_RANGE_PCT", "-3")][..],
+        ] {
+            let bad: &'static [(&'static str, &'static str)] =
+                Box::leak(bad.to_vec().into_boxed_slice());
+            assert!(ProviderConfig::from_lookup(env(bad)).is_err(), "{bad:?}");
         }
     }
 

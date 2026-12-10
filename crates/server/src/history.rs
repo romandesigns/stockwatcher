@@ -825,6 +825,7 @@ impl Market {
         let rows = self.0.core().quotes.export();
         let archive = h.archive.clone();
         let recorder = h.recorder.clone();
+        let quotes = self.0.quote_recorder.get().cloned();
         // One deadline for the whole shutdown. The journal is waited for only within what is
         // left of it, and the recorder gets the remainder: joining the writer outright would
         // ignore the grace entirely, and giving the recorder a fresh `grace` afterwards would
@@ -845,7 +846,16 @@ impl Market {
                 None => true,
             };
             let left = deadline.saturating_duration_since(Instant::now());
-            (journal_done, recorder.is_none_or(|r| r.close(left)))
+            let recorder_done = recorder.is_none_or(|r| r.close(left));
+            // The quote recording last, in what is left: the trades come first.
+            if let Some(q) = quotes
+                && !q.close(deadline.saturating_duration_since(Instant::now()))
+            {
+                tracing::warn!(
+                    "quote recorder: not finished within the shutdown grace; the last seconds of quotes may be missing"
+                );
+            }
+            (journal_done, recorder_done)
         })
         .await
         .unwrap_or((false, false));

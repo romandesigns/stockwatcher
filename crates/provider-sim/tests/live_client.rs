@@ -1222,3 +1222,194 @@ async fn closing_rush_bench() {
     let r = burst_run(n, rate, LiveOptions::default().channel, queue << 20).await;
     assert_eq!(r.recorded, n, "the recording is complete either way");
 }
+
+/// A recorded live session with the quote recording on (`alpaca_stream::quotes`): trades into
+/// `root`, quotes into `qroot`, the set republished every 50 ms.
+async fn quote_session(
+    sim: &Sim,
+    root: &std::path::Path,
+    qroot: &std::path::Path,
+) -> (
+    ProviderSession,
+    Arc<market_providers::alpaca_stream::QuoteStats>,
+) {
+    let upstream = serve(sim).await;
+    let mut c = AlpacaStreamConfig::new(
+        format!("ws://{upstream}"),
+        StreamFeed::Sip,
+        LiveSymbols::All,
+        sim_creds(),
+    );
+    c.backoff = fast_backoff();
+    let mut q = market_providers::alpaca_stream::QuoteRecording::new(
+        Price::from_cents(10),
+        Price::from_cents(2500),
+    );
+    q.update_every = Duration::from_millis(50);
+    c.quotes = Some(q);
+    let feed = AlpacaStream::new(c);
+    let qstats = feed.quote_stats();
+    let arch = |r: &std::path::Path| ArchiveConfig {
+        root: r.to_path_buf(),
+        retention_days: 0,
+        min_free_bytes: 0,
+    };
+    let mut session = Box::new(LiveProvider::with_feed(
+        Box::new(feed),
+        LiveOptions {
+            idle_tick: None,
+            record: Some(market_providers::RecorderConfig::new(arch(root))),
+            quotes_record: Some(market_providers::RecorderConfig::new(arch(qroot))),
+            ..LiveOptions::default()
+        },
+    ))
+    .start()
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let FeedItem::Link(l) = next(&mut session).await
+                && l.state == LinkState::Up
+                && l.detail
+                    .as_deref()
+                    .is_some_and(|d| d.contains("subscribed"))
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("subscribed");
+    (session, qstats)
+}
+
+fn sim_quote(sym: &str, t: UnixNanos, bid_cents: i64) -> MarketEvent {
+    MarketEvent::Quote(market_events::Quote {
+        symbol: sym.into(),
+        event_ts: t,
+        receive_ts: None,
+        bid_price: Price::from_cents(bid_cents),
+        bid_size: 3,
+        bid_exchange: "Q".into(),
+        ask_price: Price::from_cents(bid_cents + 1),
+        ask_size: 5,
+        ask_exchange: "V".into(),
+        conditions: vec!["R".into()],
+        tape: Tape::C,
+        source: Source::Fixture,
+    })
+}
+
+fn sim_trade(sym: &str, t: UnixNanos, cents: i64, seq: u64) -> MarketEvent {
+    Trade::new(sym, t, Price::from_cents(cents), 100, seq)
+        .with_exchange("V")
+        .with_tape(Tape::C)
+        .with_source(Source::Fixture)
+        .with_conditions(["@"])
+        .into()
+}
+
+/// Waits until `cond` holds (polling), or fails naming `what`.
+async fn until(what: &str, mut cond: impl FnMut() -> bool) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !cond() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+}
+
+/// The quote recording end to end (AI panel P0, 2026-12-10): the set follows the in-band prints
+/// (subscribe on the first, unsubscribe once idle), quotes land in their own archive root and
+/// nowhere else, and the market's ingest never receives one, quote-only frame or mixed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quotes_are_recorded_for_in_band_symbols_only_and_never_reach_the_market() {
+    let (tmp, sim, _clock) = small_sim();
+    let (root, qroot) = (tmp.path().join("recording"), tmp.path().join("quotes"));
+    let (mut session, q) = quote_session(&sim, &root, &qroot).await;
+    let g = |a: &AtomicU64| a.load(Ordering::Relaxed);
+    // SMPL trades in the band, BIGC above it: only SMPL is subscribed.
+    sim.ingest(&FeedItem::Event(sim_trade("SMPL", at(10, 0, 0), 300, 1)));
+    sim.ingest(&FeedItem::Event(sim_trade("BIGC", at(10, 0, 0), 30_000, 2)));
+    until("SMPL subscribed", || g(&q.subscribed) == 1).await;
+    // Quotes: three of SMPL (one in a frame with a trade), two of BIGC (not subscribed, so the
+    // provider never sends them).
+    sim.ingest(&FeedItem::Event(sim_quote("SMPL", at(10, 0, 1), 300)));
+    sim.ingest(&FeedItem::Event(sim_quote("BIGC", at(10, 0, 1), 30_000)));
+    sim.ingest(&FeedItem::Event(sim_quote("SMPL", at(10, 0, 2), 301)));
+    sim.ingest(&FeedItem::Event(sim_trade("SMPL", at(10, 0, 3), 302, 3)));
+    sim.ingest(&FeedItem::Event(sim_quote("SMPL", at(10, 0, 3), 302)));
+    sim.ingest(&FeedItem::Event(sim_quote("BIGC", at(10, 0, 3), 30_001)));
+    until("SMPL's quotes recorded", || g(&q.recorded) == 3).await;
+    // Eleven minutes of market time later NEWS trades and SMPL has gone idle: the set swaps.
+    sim.ingest(&FeedItem::Event(sim_trade("NEWS", at(10, 11, 4), 150, 4)));
+    until("the set swapped", || {
+        g(&q.actions) >= 3 && g(&q.subscribed) == 1
+    })
+    .await;
+    sim.ingest(&FeedItem::Event(sim_quote("SMPL", at(10, 11, 5), 303)));
+    sim.ingest(&FeedItem::Event(sim_quote("NEWS", at(10, 11, 5), 150)));
+    until("NEWS's quote recorded", || g(&q.recorded) == 4).await;
+    assert_eq!((g(&q.dropped), g(&q.malformed)), (0, 0));
+    assert!(!q.disabled.load(Ordering::Relaxed));
+    // The market saw four trades and no quote.
+    let mut trades = 0;
+    while let Ok(Some(item)) =
+        tokio::time::timeout(Duration::from_millis(300), session.items.recv()).await
+    {
+        match item {
+            FeedItem::Event(MarketEvent::Quote(x)) => panic!("a quote reached the market: {x:?}"),
+            FeedItem::Event(MarketEvent::Trade(_)) => trades += 1,
+            _ => {}
+        }
+    }
+    assert_eq!(trades, 4);
+    assert!(
+        session
+            .recorder
+            .take()
+            .unwrap()
+            .close(Duration::from_secs(30))
+    );
+    assert!(
+        session
+            .quote_recorder
+            .take()
+            .unwrap()
+            .close(Duration::from_secs(30))
+    );
+    // The trade recording holds no quote; the quote recording holds exactly the subscribed ones.
+    let events = |r: &std::path::Path, sym: &str| -> Vec<MarketEvent> {
+        let a = recording(r);
+        let day = a.live_days().unwrap()[0];
+        match a.live_reader(day, sym, None) {
+            Ok(rd) => rd.map(|r| r.unwrap().event).collect(),
+            Err(_) => Vec::new(),
+        }
+    };
+    for sym in ["SMPL", "BIGC", "NEWS"] {
+        assert!(
+            events(&root, sym)
+                .iter()
+                .all(|e| matches!(e, MarketEvent::Trade(_))),
+            "{sym}: trades only in the trade recording"
+        );
+    }
+    let smpl: Vec<i64> = events(&qroot, "SMPL")
+        .into_iter()
+        .map(|e| match e {
+            MarketEvent::Quote(x) => {
+                assert!(x.receive_ts.is_some(), "stamped");
+                x.bid_price.micros() / 10_000
+            }
+            other => panic!("quotes only: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        smpl,
+        vec![300, 301, 302],
+        "SMPL's quotes while subscribed, in order"
+    );
+    assert_eq!(events(&qroot, "NEWS").len(), 1);
+    assert!(events(&qroot, "BIGC").is_empty(), "never subscribed");
+}

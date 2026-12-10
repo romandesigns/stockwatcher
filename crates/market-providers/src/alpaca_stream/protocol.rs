@@ -16,15 +16,20 @@
 //! - `s` trading status → [`Status`] with the code (`sc`) and reason (`rc`, else `rm`) kept
 //!   verbatim and the kind derived from the tape's status-code table (see [`status_kind`]).
 //! - `success` / `subscription` / `error` are control messages for the session state machine.
-//! - Anything else (`q`, `b`, `u`, `d`, `l`, imbalances) is counted and ignored: we never
-//!   subscribe to it, so it can only appear if the provider adds messages.
+//! - `q` quote → [`Quote`], but **only** through [`parse_quotes`], which the quote recorder's
+//!   own thread calls (`client`, "Quote recording"). [`parse_frame`] still counts a `q` as
+//!   ignored: the market's ingest must never see a quote (it is not built for their rate, and the
+//!   ingest lanes' latency trial is measured without them), so the path that feeds it keeps
+//!   refusing them even when a frame mixes quotes with trades.
+//! - Anything else (`b`, `u`, `d`, `l`, imbalances) is counted and ignored: we never subscribe to
+//!   it, so it can only appear if the provider adds messages.
 //!
 //! One bad message never discards its neighbours: each element of a frame is normalized on its
 //! own, and a failure becomes [`Inbound::Malformed`].
 
 use crate::import::alpaca::{RawTrade, parse_price, parse_time, to_trade};
 use market_events::{
-    Cancel, CancelAction, Correction, MarketEvent, Source, Status, StatusKind, Tape,
+    Cancel, CancelAction, Correction, MarketEvent, Quote, Source, Status, StatusKind, Tape,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -99,6 +104,10 @@ pub struct Subscription {
     pub corrections: Vec<String>,
     #[serde(default)]
     pub cancel_errors: Vec<String>,
+    /// Quote symbols (the quote recorder's dynamic list; empty unless it runs). Alpaca echoes the
+    /// whole list after every subscribe and unsubscribe, so this is always the full current set.
+    #[serde(default)]
+    pub quotes: Vec<String>,
 }
 
 /// One element of a frame.
@@ -261,6 +270,69 @@ fn cancel(m: &Value, source: Source) -> Result<MarketEvent, String> {
         size: r.s,
         action,
     }))
+}
+
+#[derive(Deserialize)]
+struct RawQuote {
+    t: String,
+    #[serde(default)]
+    bx: String,
+    bp: serde_json::Number,
+    #[serde(default)]
+    bs: u64,
+    #[serde(default)]
+    ax: String,
+    ap: serde_json::Number,
+    #[serde(default)]
+    r#as: u64,
+    #[serde(default)]
+    c: Option<Vec<String>>,
+}
+
+/// One `q` message → [`Quote`]. Alpaca's SIP quote is a venue's top of book as the SIP
+/// published it (`bx`/`ax` name the venues), not only NBBO changes; it is kept as received, and
+/// whoever needs the NBBO derives it (the same shape the historical quotes endpoint returns).
+fn quote(m: &Value, source: Source) -> Result<Quote, String> {
+    let sym = symbol(m)?;
+    let r = RawQuote::deserialize(m).map_err(|e| e.to_string())?;
+    Ok(Quote {
+        symbol: sym.to_string(),
+        event_ts: parse_time(&r.t)?,
+        receive_ts: None,
+        bid_price: price(&r.bp, "bp")?,
+        bid_size: r.bs,
+        bid_exchange: r.bx,
+        ask_price: price(&r.ap, "ap")?,
+        ask_size: r.r#as,
+        ask_exchange: r.ax,
+        conditions: r.c.unwrap_or_default(),
+        tape: tape(m),
+        source,
+    })
+}
+
+/// The quotes of one text frame, for the quote recorder only (module docs). Every other message
+/// in the frame is skipped without being normalized: the trade path parses the same frame on its
+/// own. Returns the quotes and how many `q` messages could not be read. `Err` only when the frame
+/// itself is not a JSON array/object.
+pub fn parse_quotes(text: &str, source: Source) -> Result<(Vec<Quote>, u64), String> {
+    let v: Value = serde_json::from_str(text).map_err(|e| format!("frame is not JSON: {e}"))?;
+    let items = match v {
+        Value::Array(items) => items,
+        obj @ Value::Object(_) => vec![obj],
+        _ => return Err("frame is neither an array nor an object".into()),
+    };
+    let (mut out, mut bad) = (Vec::new(), 0u64);
+    for m in &items {
+        if str_field(m, "T") != Some("q") {
+            continue;
+        }
+        match quote(m, source) {
+            Ok(q) => out.push(q),
+            Err(_) => bad += 1,
+        }
+    }
+    Ok((out, bad))
 }
 
 #[derive(Deserialize)]
@@ -469,6 +541,7 @@ mod tests {
                 statuses: vec!["*".into()],
                 corrections: vec!["*".into()],
                 cancel_errors: vec!["*".into()],
+                quotes: vec![],
             })
         );
         for (code, msg) in [
@@ -512,6 +585,55 @@ mod tests {
             parse_frame(r#"{"T":"success","msg":"connected"}"#, SIP).unwrap(),
             vec![Inbound::Connected]
         );
+    }
+
+    #[test]
+    fn quotes_parse_only_on_the_recorder_path() {
+        let frame = json!([
+            {"T":"q","S":"SMPL","bx":"Q","bp":3.18,"bs":3,"ax":"V","ap":3.19,"as":5,
+             "t":"2026-10-15T14:00:00.000000123Z","c":["R"],"z":"C"},
+            {"T":"t","S":"SMPL","i":2,"x":"V","p":3.1,"s":1,"t":"2026-10-15T14:00:00Z","z":"C"},
+            {"T":"q","S":"SMPL","bp":"bad","ap":3.19,"t":"2026-10-15T14:00:00Z"},
+            {"T":"q","S":"OTHR","bp":0.5,"ap":0.51,"t":"2026-10-15T14:00:01Z"}
+        ])
+        .to_string();
+        // The market's path: a quote stays ignored, the trade next to it still counts.
+        let items = parse_frame(&frame, SIP).unwrap();
+        assert_eq!(items[0], Inbound::Ignored("q".into()));
+        assert!(matches!(&items[1], Inbound::Event(MarketEvent::Trade(_))));
+        // The recorder's path: only quotes, a bad one counted, never the trade.
+        let (quotes, bad) = parse_quotes(&frame, SIP).unwrap();
+        assert_eq!(bad, 1);
+        assert_eq!(quotes.len(), 2);
+        let q = &quotes[0];
+        assert_eq!(q.symbol, "SMPL");
+        assert_eq!(q.event_ts, ts("2026-10-15T14:00:00.000000123Z"));
+        assert_eq!(
+            (q.bid_price, q.bid_size, q.bid_exchange.as_str()),
+            (Price::from_cents(318), 3, "Q")
+        );
+        assert_eq!(
+            (q.ask_price, q.ask_size, q.ask_exchange.as_str()),
+            (Price::from_cents(319), 5, "V")
+        );
+        assert_eq!(
+            (q.conditions.clone(), q.tape),
+            (vec!["R".to_string()], Tape::C)
+        );
+        // Sizes, venues and conditions may be absent; the tape is then unknown.
+        assert_eq!(quotes[1].tape, Tape::Unknown);
+        assert_eq!(quotes[1].bid_size, 0);
+        assert!(parse_quotes("nope", SIP).is_err());
+    }
+
+    #[test]
+    fn subscription_echo_keeps_the_quote_list() {
+        let Inbound::Subscription(s) = one(json!({"T":"subscription","trades":["*"],
+            "quotes":["AAA","BBB"],"statuses":["*"]}))
+        else {
+            panic!("not a subscription")
+        };
+        assert_eq!(s.quotes, vec!["AAA".to_string(), "BBB".to_string()]);
     }
 
     #[test]

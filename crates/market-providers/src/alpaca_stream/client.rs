@@ -105,12 +105,23 @@
 //! rather than silently wrong. Dropping beats disconnecting: a reconnect loses the same events
 //! plus the handshake time, and risks the 406 race.
 //!
+//! # Quote recording (2026-12-10, off by default)
+//!
+//! With [`AlpacaStreamConfig::quotes`] and a quote recorder ([`LiveFeed::record_quotes_into`]),
+//! the stream also subscribes to quotes for the in-band symbols the trade tap sees trading, and
+//! records them through a thread and recorder of their own. The reader sends a frame naming a
+//! quote to that thread; a frame of quotes only goes nowhere else, so neither the parser, the
+//! trade recording nor the market's ingest ever handles one. Everything is in [`super::quotes`].
+//!
 //! # Credentials
 //!
 //! Only the auth message carries them. They are never logged, never part of a URL or an error
 //! string, and [`AlpacaCredentials`]' `Debug` redacts them.
 
 use super::protocol::{Inbound, StreamFeed, Subscription, parse_frame};
+use super::quotes::{
+    BandTracker, QuoteFrame, QuoteLink, QuoteRecording, QuoteStats, names_quote, quote_only,
+};
 use crate::ProviderError;
 use crate::import::alpaca::AlpacaCredentials;
 use crate::live::LiveFeed;
@@ -226,6 +237,10 @@ pub struct AlpacaStreamConfig {
     /// "Recording tap"). Only used once [`LiveFeed::record_into`] gave the stream a recorder.
     pub record_queue_bytes: usize,
     pub receive_time: ReceiveTime,
+    /// Record quotes for the in-band symbols (module docs, "Quote recording"). `None` (the
+    /// default, `LIVE_QUOTES=0`): no quote is ever subscribed. Needs the trade tap
+    /// ([`LiveFeed::record_into`]) and a quote recorder ([`LiveFeed::record_quotes_into`]).
+    pub quotes: Option<QuoteRecording>,
 }
 
 /// [`AlpacaStreamConfig::reader_queue`]'s default: 2^19 frames, ten seconds of single-message
@@ -281,6 +296,7 @@ impl AlpacaStreamConfig {
             reader_queue_bytes: READER_QUEUE_BYTES,
             record_queue_bytes: RECORD_QUEUE_BYTES,
             receive_time: ReceiveTime::Wall,
+            quotes: None,
         }
     }
 
@@ -407,6 +423,9 @@ pub struct AlpacaStream {
     lane: Option<mpsc::Sender<MarketEvent>>,
     /// The recorder, once [`LiveFeed::record_into`] gave it (module docs, "Recording tap").
     record: Option<Recorder>,
+    /// The quote recorder, once [`LiveFeed::record_quotes_into`] gave it.
+    quote_record: Option<Recorder>,
+    quote_stats: Arc<QuoteStats>,
 }
 
 impl AlpacaStream {
@@ -424,11 +443,18 @@ impl AlpacaStream {
             stats: Arc::default(),
             lane: None,
             record: None,
+            quote_record: None,
+            quote_stats: Arc::default(),
         }
     }
 
     pub fn stats(&self) -> Arc<StreamStats> {
         self.stats.clone()
+    }
+
+    /// The quote recording's counters (zero while it is off).
+    pub fn quote_stats(&self) -> Arc<QuoteStats> {
+        self.quote_stats.clone()
     }
 }
 
@@ -472,6 +498,23 @@ impl LiveFeed for AlpacaStream {
         true
     }
 
+    /// Takes the quote recorder only when quotes are configured; without it no quote is ever
+    /// subscribed.
+    fn record_quotes_into(&mut self, rec: &Recorder) -> bool {
+        if self.cfg.quotes.is_none() {
+            return false;
+        }
+        self.quote_record = Some(rec.clone());
+        true
+    }
+
+    fn quote_drop_counter(&self) -> Option<crate::recorder::DropCounter> {
+        let stats = self.quote_stats.clone();
+        self.quote_record
+            .as_ref()
+            .map(|_| Arc::new(move || stats.dropped.load(Ordering::Relaxed)) as _)
+    }
+
     fn status_lane(&mut self) -> Option<mpsc::Receiver<MarketEvent>> {
         let (tx, rx) = mpsc::channel(STATUS_LANE);
         self.lane = Some(tx);
@@ -490,8 +533,54 @@ impl LiveFeed for AlpacaStream {
             stats,
             lane,
             record,
+            quote_record,
+            quote_stats,
         } = *self;
         let cfg = Arc::new(cfg);
+        // Quotes need the trade tap (whose trades decide the set) and their own recorder.
+        let mut tracker = None;
+        let quotes = match (&cfg.quotes, &record, quote_record) {
+            (Some(q), Some(_), Some(qrec)) => {
+                let (tr, wanted) = BandTracker::new(q.clone(), quote_stats.clone());
+                tracker = Some(tr);
+                let (tx, rx) =
+                    std::sync::mpsc::sync_channel::<QuoteFrame>(cfg.reader_queue.max(16));
+                let (event_time, st) = (
+                    cfg.receive_time == ReceiveTime::EventTime,
+                    quote_stats.clone(),
+                );
+                std::thread::Builder::new()
+                    .name("alpaca-quotes".into())
+                    .spawn(move || super::quotes::quote_thread(rx, qrec, event_time, st))
+                    .map_err(|e| {
+                        ProviderError::Failed(format!(
+                            "the live stream's quote thread did not start: {e}"
+                        ))
+                    })?;
+                tracing::info!(
+                    band_lo = q.band_lo.to_f64(),
+                    band_hi = q.band_hi.to_f64(),
+                    idle_s = q.idle.as_secs(),
+                    min_range = q.min_range,
+                    max_symbols = q.max_symbols,
+                    excluded = q.excluded.len(),
+                    "alpaca quotes: recording quotes for in-band symbols"
+                );
+                Some(QuoteLink {
+                    tap: tx,
+                    wanted,
+                    stats: quote_stats,
+                    queue_bytes: q.queue_bytes,
+                })
+            }
+            (Some(_), _, _) => {
+                tracing::warn!(
+                    "alpaca quotes: configured but the stream is not recorded; no quotes are subscribed"
+                );
+                None
+            }
+            _ => None,
+        };
         // The tap's thread before the reader's: frames must have somewhere to go from the first.
         let tap = match record {
             None => None,
@@ -500,7 +589,7 @@ impl LiveFeed for AlpacaStream {
                 let (mode, st) = (cfg.receive_time, stats.clone());
                 std::thread::Builder::new()
                     .name("alpaca-record".into())
-                    .spawn(move || record_tap(rx, rec, mode, st))
+                    .spawn(move || record_tap(rx, rec, mode, st, tracker))
                     .map_err(|e| {
                         ProviderError::Failed(format!(
                             "the live stream's recording thread did not start: {e}"
@@ -511,9 +600,10 @@ impl LiveFeed for AlpacaStream {
         };
         let tapped = tap.is_some();
         // The reader first: if its thread cannot start there is nothing for the parser to do.
-        let reader = {
-            let (cfg, link, stats) = (cfg.clone(), link.clone(), stats.clone());
-            std::thread::Builder::new()
+        let reader =
+            {
+                let (cfg, link, stats) = (cfg.clone(), link.clone(), stats.clone());
+                std::thread::Builder::new()
                 .name("alpaca-reader".into())
                 .spawn(move || {
                     let rt = match tokio::runtime::Builder::new_current_thread()
@@ -526,9 +616,9 @@ impl LiveFeed for AlpacaStream {
                             return;
                         }
                     };
-                    rt.block_on(run(cfg, connector, frames_tx, link, stats, lane, tap));
+                    rt.block_on(run(cfg, connector, frames_tx, link, stats, lane, tap, quotes));
                 })
-        };
+            };
         if let Err(e) = reader {
             return Err(ProviderError::Failed(format!(
                 "the live stream's reader thread did not start: {e}"
@@ -727,9 +817,26 @@ fn record_tap(
     rec: Recorder,
     mode: ReceiveTime,
     stats: Arc<StreamStats>,
+    mut tracker: Option<BandTracker>,
 ) {
     let mut last = i64::MIN;
-    while let Ok(f) = rx.recv() {
+    loop {
+        // With the quote set to keep, never sleep past its next publish: a change must reach
+        // the subscription even while no frame arrives (a quiet pre-market).
+        let f = match tracker.as_mut() {
+            None => match rx.recv() {
+                Ok(f) => f,
+                Err(_) => return,
+            },
+            Some(tr) => match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(f) => f,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    tr.maybe_publish();
+                    continue;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+            },
+        };
         stats
             .record_queue_bytes
             .fetch_sub(f.text.len() as u64, Ordering::Relaxed);
@@ -742,12 +849,20 @@ fn record_tap(
                     last = crate::live::stamp_delivery(&mut e, f.at, last);
                     rec.append(&e);
                     n += 1;
+                    // The quote set follows these prints (`super::quotes`); after the append,
+                    // so the recording never waits on it.
+                    if let (Some(tr), MarketEvent::Trade(t)) = (tracker.as_mut(), &e) {
+                        tr.see(t);
+                    }
                 }
             }
             stats.recorded.fetch_add(n, Ordering::Relaxed);
         }
         stats.recorded_through.store(f.seq, Ordering::Release);
         stats.recorded_moved.notify_waiters();
+        if let Some(tr) = tracker.as_mut() {
+            tr.maybe_publish();
+        }
     }
 }
 
@@ -923,6 +1038,7 @@ enum SessionEnd {
 
 /// The reader: sessions and reconnects, on the `alpaca-reader` thread. `tx` is the parser's
 /// queue.
+#[allow(clippy::too_many_arguments)]
 async fn run(
     cfg: Arc<AlpacaStreamConfig>,
     connector: Connector,
@@ -931,6 +1047,7 @@ async fn run(
     stats: Arc<StreamStats>,
     lane: Option<mpsc::Sender<MarketEvent>>,
     tap: Option<TapSender>,
+    quotes: Option<QuoteLink>,
 ) {
     let cfg = &*cfg;
     let link = &*link;
@@ -954,6 +1071,7 @@ async fn run(
             &stats,
             lane.as_ref(),
             tap.as_ref(),
+            quotes.as_ref(),
         )
         .await
         {
@@ -1175,6 +1293,7 @@ async fn session(
     stats: &StreamStats,
     lane: Option<&mpsc::Sender<MarketEvent>>,
     tap: Option<&TapSender>,
+    quotes: Option<&QuoteLink>,
 ) -> SessionEnd {
     let mut subscribed = false;
     let end = |reason: String, subscribed: bool, wait_max: bool| SessionEnd::Ended {
@@ -1216,6 +1335,14 @@ async fn session(
     let (mut window_peak, mut window_dropped) =
         (0u64, stats.queue_dropped_frames.load(Ordering::Relaxed));
     let symbols = cfg.symbols.wire();
+    // Quotes by day only (the day feed; overnight BOATS is not recorded), and never again once
+    // an error disabled them. `quote_subs` is what we last asked for; `quote_asked` whether this
+    // session sent any quote action (an error then gets the treatment in the module docs).
+    let quotes_on =
+        quotes.filter(|q| feed == cfg.feed && !q.stats.disabled.load(Ordering::Relaxed));
+    let mut wanted_rx = quotes_on.map(|q| q.wanted.clone());
+    let mut quote_subs: std::collections::BTreeSet<String> = Default::default();
+    let mut quote_asked = false;
 
     macro_rules! send_text {
         ($v:expr) => {
@@ -1261,6 +1388,24 @@ async fn session(
                 if let Err(e) = sink.send(Message::Ping(Default::default())).await {
                     return end(format!("ping failed: {e}"), subscribed, false);
                 }
+                continue;
+            }
+            changed = async { wanted_rx.as_mut().expect("guarded").changed().await },
+                if wanted_rx.is_some() && phase == Phase::Streaming =>
+            {
+                if changed.is_err() {
+                    // The trade tap is gone; nothing will change the set again.
+                    wanted_rx = None;
+                    continue;
+                }
+                let wanted = wanted_rx.as_mut().expect("guarded").borrow_and_update().clone();
+                let q = quotes_on.expect("guarded");
+                for a in super::quotes::actions(&quote_subs, &wanted) {
+                    quote_asked = true;
+                    q.stats.actions.fetch_add(1, Ordering::Relaxed);
+                    send_text!(a);
+                }
+                quote_subs = wanted.iter().cloned().collect();
                 continue;
             }
             _ = queue_log.tick() => {
@@ -1331,6 +1476,18 @@ async fn session(
                 copy_statuses(lane, &parsed, cfg.receive_time, now);
             }
         }
+        // Quotes go to their own thread; a frame of nothing but quotes goes nowhere else
+        // (module docs, "Quote recording"). Only scanned for while quotes are configured.
+        if let Some(q) = quotes
+            && !control
+            && names_quote(text.as_str())
+        {
+            super::quotes::offer(q, &text, now, source);
+            if quote_only(text.as_str()) {
+                q.stats.quote_only_frames.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+        }
         // The recording first (module docs, "Recording tap"): it shares the text, nothing is
         // copied, and nothing about the consumer's queue can make it lose the frame.
         if let Some(tap) = tap {
@@ -1368,9 +1525,24 @@ async fn session(
                     if cfg.statuses {
                         sub["statuses"] = json!(symbols);
                     }
+                    // A reconnect resubscribes the quote set as it is now; later changes come
+                    // as actions once streaming.
+                    if let Some(rx) = wanted_rx.as_mut() {
+                        let wanted = rx.borrow_and_update().clone();
+                        if !wanted.is_empty() {
+                            sub["quotes"] = json!(*wanted);
+                            quote_asked = true;
+                        }
+                        quote_subs = wanted.iter().cloned().collect();
+                    }
                     send_text!(sub);
                 }
                 Inbound::Subscription(s) => {
+                    if let Some(q) = quotes {
+                        q.stats
+                            .subscribed
+                            .store(s.quotes.len() as u64, Ordering::Relaxed);
+                    }
                     let first = phase == Phase::Subscribed;
                     phase = Phase::Streaming;
                     if first {
@@ -1378,6 +1550,12 @@ async fn session(
                         bump(&stats.subscribed);
                     }
                     let detail = describe_subscription(cfg, feed, &s);
+                    if !first {
+                        // The echo of a quote action (every few seconds while the set moves):
+                        // not news for the link, its coverage record or the market.
+                        tracing::debug!(detail = %detail, "alpaca stream subscription changed");
+                        continue;
+                    }
                     tracing::info!(detail = %detail, "alpaca stream subscribed");
                     link.send_replace(Link {
                         state: LinkState::Up,
@@ -1386,7 +1564,22 @@ async fn session(
                 }
                 Inbound::Error { code, msg } => {
                     bump(&stats.errors);
-                    let (reason, wait_max) = explain(code, &msg, feed);
+                    let (mut reason, mut wait_max) = explain(code, &msg, feed);
+                    // Possibly our quote actions' fault (module docs, "Quote recording"): quotes
+                    // stay off from now on, and the trades come back after the usual backoff
+                    // rather than the full maximum.
+                    if quote_asked && let Some(q) = quotes {
+                        q.stats.disabled.store(true, Ordering::Relaxed);
+                        q.stats.subscribed.store(0, Ordering::Relaxed);
+                        tracing::error!(
+                            code,
+                            msg = %msg,
+                            "alpaca quotes: the stream ended on an error after quote subscriptions; \
+                             quote recording is off until the server restarts"
+                        );
+                        reason.push_str(" (quote recording turned off)");
+                        wait_max = false;
+                    }
                     let _ = sink.send(Message::Close(None)).await;
                     return end(reason, subscribed, wait_max);
                 }
@@ -1412,6 +1605,9 @@ fn describe_subscription(cfg: &AlpacaStreamConfig, feed: StreamFeed, s: &Subscri
     );
     if cfg.statuses {
         d.push_str(&format!(" statuses={}", summarize(&s.statuses)));
+    }
+    if !s.quotes.is_empty() {
+        d.push_str(&format!(" quotes={}", summarize(&s.quotes)));
     }
     // The server echoes what it accepted; say so when it is less than we asked for.
     let wanted = cfg.symbols.wire();

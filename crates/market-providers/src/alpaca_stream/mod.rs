@@ -9,8 +9,10 @@
 
 pub mod client;
 pub mod protocol;
+pub mod quotes;
 
 pub use client::{
     AlpacaStream, AlpacaStreamConfig, Backoff, LiveSymbols, ReceiveTime, StatsSnapshot, StreamStats,
 };
-pub use protocol::{Inbound, StreamFeed, Subscription, parse_frame, status_kind};
+pub use protocol::{Inbound, StreamFeed, Subscription, parse_frame, parse_quotes, status_kind};
+pub use quotes::{QuoteRecording, QuoteStats};

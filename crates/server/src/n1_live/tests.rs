@@ -158,3 +158,49 @@ fn the_next_day_starts_clean_and_asks_for_its_own_facts() {
         "watched since before its 04:00"
     );
 }
+
+/// The quote recording (`market_providers::alpaca_stream::quotes`) skips the security types the
+/// models exclude with its own copy of [`logic::sec_type`]'s rule (that crate cannot depend on
+/// this one). Both over the same names, so a change to one that misses the other fails here.
+#[test]
+fn quote_recording_excludes_the_same_security_types() {
+    let cases: &[(&str, Option<&str>)] = &[
+        ("SOFI", Some("SoFi Technologies, Inc. Common Stock")),
+        ("SPY", Some("SPDR S&P 500 ETF Trust")),
+        ("QQQ", Some("Invesco QQQ Trust, Series 1")),
+        ("TQQQ", Some("ProShares UltraPro QQQ")),
+        ("ABCW", Some("ABC Acquisition Corp Warrants")),
+        ("ABCR", Some("ABC Acquisition Corp Rights")),
+        ("ABCU", Some("ABC Acquisition Corp Units")),
+        ("ABC.U", None),
+        ("ABC.WS", None),
+        ("ABC.WS.A", None),
+        ("ABC.RT", None),
+        ("ABC.R", None),
+        ("ABC.PRA", None),
+        ("ABC.WI", None),
+        ("BRK.B", Some("Berkshire Hathaway Inc. Class B")),
+        ("XYZ", Some("XYZ 6.25% Senior Notes due 2030")),
+        (
+            "DEP",
+            Some("Depositary Shares Representing 1/1000th of a Share"),
+        ),
+        ("TRU", Some("Royalty Trust Units")),
+        ("WHEN", Some("Some Corp When Issued")),
+        ("ETFX", Some("Netflix-ish ETFish Holdings")),
+        ("GOVT", Some("iShares U.S. Treasury Bond ETF")),
+        ("FUND", Some("Sprott Physical Gold Fund")),
+        ("DEB", Some("ABC Debentures")),
+        ("UNKNOWN", None),
+        ("PREF", Some("ABC Preferred Stock Series A")),
+        ("ETN", Some("iPath ETNs")),
+        ("EXCH", Some("Exchange Traded Concepts Trust")),
+    ];
+    for (sym, name) in cases {
+        assert_eq!(
+            market_providers::alpaca_stream::quotes::excluded_asset(sym, *name),
+            logic::sec_type(sym, *name) == logic::SecType::Excluded,
+            "{sym} {name:?}"
+        );
+    }
+}

@@ -60,6 +60,16 @@ pub trait LiveFeed: Send {
     fn record_into(&mut self, _rec: &Recorder) -> bool {
         false
     }
+    /// Offers the feed a second recorder for quotes (`alpaca_stream::quotes`). `true`: the feed
+    /// records quotes into it. Called once, after [`LiveFeed::record_into`] and before
+    /// [`LiveFeed::connect`].
+    fn record_quotes_into(&mut self, _rec: &Recorder) -> bool {
+        false
+    }
+    /// The quotes the feed dropped before recording them, for the quote recording's coverage.
+    fn quote_drop_counter(&self) -> Option<DropCounter> {
+        None
+    }
     fn connect(self: Box<Self>) -> Result<mpsc::Receiver<MarketEvent>, ProviderError>;
 }
 
@@ -108,6 +118,9 @@ pub struct LiveOptions {
     /// Record every event into the archive (`crate::recorder`). `None`: not recorded (tests,
     /// `LIVE_RECORD=0`).
     pub record: Option<RecorderConfig>,
+    /// The quote recording's own recorder (`LIVE_QUOTES=1`, `alpaca_stream::quotes`); used only
+    /// by a feed that takes it ([`LiveFeed::record_quotes_into`]).
+    pub quotes_record: Option<RecorderConfig>,
 }
 
 impl Default for LiveOptions {
@@ -117,6 +130,7 @@ impl Default for LiveOptions {
             mark_step_ns: market_replay::marks::DEFAULT_MARK_STEP_NS,
             channel: LIVE_CHANNEL,
             record: None,
+            quotes_record: None,
         }
     }
 }
@@ -138,6 +152,7 @@ impl LiveProvider {
     pub fn from_config(cfg: &ProviderConfig) -> Self {
         let opts = LiveOptions {
             record: cfg.live.record.clone(),
+            quotes_record: cfg.live.quotes.as_ref().map(|q| q.record.clone()),
             ..LiveOptions::default()
         };
         let feed = match (&cfg.mode, &cfg.live.credentials) {
@@ -155,6 +170,20 @@ impl LiveProvider {
                 if cfg.live.feed == StreamFeed::Sip {
                     c.night_feed = cfg.live.night_feed;
                 }
+                c.quotes = cfg.live.quotes.as_ref().map(|q| {
+                    let mut sub = q.subscribe.clone();
+                    // Read once at start (a file, off any hot path). Without it nothing is
+                    // excluded, as the server treats a symbol it has no name for.
+                    let assets = market_archive::Archive::new(cfg.archive.clone())
+                        .read_assets()
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default();
+                    sub.excluded = std::sync::Arc::new(
+                        crate::alpaca_stream::quotes::excluded_from_assets(&assets),
+                    );
+                    sub
+                });
                 Ok(Box::new(AlpacaStream::new(c)) as Box<dyn LiveFeed>)
             }
             (MarketDataMode::Live, None) => Err(NO_CREDENTIALS.to_string()),
@@ -238,6 +267,22 @@ impl MarketDataProvider for LiveProvider {
         let statuses = feed.status_lane();
         // Before the drop counter: which drops miss the recording depends on who records.
         let feed_records = recorder.as_ref().is_some_and(|r| feed.record_into(r));
+        // The quote recording, only if the feed takes it (and only after the trade recording:
+        // the quote set follows the recorded trades).
+        let quote_recorder = match &self.opts.quotes_record {
+            Some(cfg) if feed_records => {
+                let qr = Recorder::start(cfg);
+                if feed.record_quotes_into(&qr) {
+                    if let Some(c) = feed.quote_drop_counter() {
+                        qr.watch_stream_drops(c);
+                    }
+                    Some(qr)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
         if let Some(r) = &recorder {
             r.note_subscription(if info.symbols.is_empty() {
                 Subscription::All
@@ -257,6 +302,7 @@ impl MarketDataProvider for LiveProvider {
         let clock = state.subscribe();
         let opts = self.opts;
         let rec = recorder.clone();
+        let qrec = quote_recorder.clone();
         tokio::spawn(async move {
             let mut marks = MarkClock::new(opts.mark_step_ns);
             let mut events = 0u64;
@@ -266,6 +312,7 @@ impl MarketDataProvider for LiveProvider {
             if let Some(l) = link.as_mut() {
                 let first = l.borrow_and_update().clone();
                 note_link(&rec, &first);
+                note_link(&qrec, &first);
                 if out.send(FeedItem::Link(first)).await.is_err() {
                     return;
                 }
@@ -306,6 +353,7 @@ impl MarketDataProvider for LiveProvider {
                         }
                         let l = link.as_mut().expect("guarded").borrow_and_update().clone();
                         note_link(&rec, &l);
+                        note_link(&qrec, &l);
                         if out.send(FeedItem::Link(l)).await.is_err() {
                             break;
                         }
@@ -332,6 +380,7 @@ impl MarketDataProvider for LiveProvider {
             clock,
             control: None,
             recorder,
+            quote_recorder,
             statuses,
         })
     }

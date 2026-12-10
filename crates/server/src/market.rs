@@ -1026,6 +1026,10 @@ pub(crate) struct Inner {
     /// (`market_archive::admissions`). Filling it is one atomic and a bounded `try_send` under
     /// the core lock; a disk write never happens there.
     pub(crate) admissions: std::sync::OnceLock<Arc<crate::admit::AdmissionSink>>,
+    /// Live with `LIVE_QUOTES=1`: the quote recording's recorder
+    /// (`market_providers::alpaca_stream::quotes`), held only so a shutdown closes it cleanly.
+    /// The market never reads quotes; nothing else touches it.
+    pub(crate) quote_recorder: std::sync::OnceLock<market_providers::Recorder>,
     /// Live: the archive history this market loads from (`crate::history`); set once at start.
     pub(crate) history: std::sync::OnceLock<History>,
     /// With `STOCK_CONTEXT`: the archive evidence every context board is fed from
@@ -1423,6 +1427,7 @@ impl Market {
             notice_memory_root: std::sync::OnceLock::new(),
             observations: crate::observe::ObservationSink::new(crate::observe::QUEUE_CAPACITY),
             admissions: std::sync::OnceLock::new(),
+            quote_recorder: std::sync::OnceLock::new(),
             shadow: std::sync::OnceLock::new(),
             history: std::sync::OnceLock::new(),
             evidence: std::sync::OnceLock::new(),
@@ -2929,6 +2934,9 @@ impl Market {
             },
         );
         market.configure_features(cfg, mode, &archive, session.recorder.clone());
+        if let Some(q) = session.quote_recorder.clone() {
+            let _ = market.0.quote_recorder.set(q);
+        }
         if cfg.ingest_lanes && mode == ClockMode::Live {
             market.enable_ingest_lanes();
         }
