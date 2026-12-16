@@ -20,6 +20,9 @@ export interface Toast {
   ms?: number;
   /** Lines the text may take (default 2): a row's press-and-hold read-out of its marks needs more. */
   lines?: number;
+  /** The whole toast is the button for its action, not only the label (a phone notification
+   *  heard while the app is open, which is tapped like the system banner it replaces). */
+  tapAnywhere?: boolean;
 }
 
 /** The design's "Toast → Undo (5 s)". */

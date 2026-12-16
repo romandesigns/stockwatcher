@@ -2,7 +2,7 @@ import * as Application from "expo-application";
 import Constants from "expo-constants";
 import * as Device from "expo-device";
 import * as Notifications from "expo-notifications";
-import { Platform } from "react-native";
+import { AppState, Platform } from "react-native";
 
 import { colors } from "../theme";
 import { tonesSupportedOn } from "./toneSupport";
@@ -15,15 +15,30 @@ import { tonesSupportedOn } from "./toneSupport";
 /** Must match `defaultChannel` of the expo-notifications plugin (app.config.ts). */
 export const ALERTS_CHANNEL_ID = "alerts";
 
-/** How a notification behaves while the app is in the foreground. */
-export function configureForegroundPresentation(): void {
+/**
+ * How a notification behaves while the app is in the foreground. With `inApp`, a notification
+ * that arrives while the app is open is shown as the app's own tappable toast instead of the
+ * system banner (owner, 2026-12-16); it still sounds and still lands in the tray. Backgrounded
+ * or closed, the system banner shows as before.
+ */
+export function configureForegroundPresentation(inApp?: (n: Notifications.Notification) => boolean): void {
   Notifications.setNotificationHandler({
-    handleNotification: async () => ({
-      shouldShowBanner: true,
-      shouldShowList: true,
-      shouldPlaySound: true,
-      shouldSetBadge: false,
-    }),
+    handleNotification: async (n) => {
+      let shown = false;
+      if (inApp && AppState.currentState === "active") {
+        try {
+          shown = inApp(n);
+        } catch {
+          shown = false;
+        }
+      }
+      return {
+        shouldShowBanner: !shown,
+        shouldShowList: true,
+        shouldPlaySound: true,
+        shouldSetBadge: false,
+      };
+    },
   });
 }
 

@@ -4,9 +4,10 @@ import { AppState, Platform } from "react-native";
 
 import { navigateToAlerts, openTickerChart } from "../navigation/ref";
 import { getPreference, setPreference } from "../storage/preferences";
+import { showToast } from "../ui/toast";
 import { copyTicker } from "../ui/useTickerPress";
 import { handleCopyTickerResponse } from "./copyTickerAction";
-import { createResponseRouter, type NotificationTarget } from "./route";
+import { createResponseRouter, notificationTarget, type NotificationTarget } from "./route";
 import { configureForegroundPresentation, drawingTonesSupported, registerForPushNotifications } from "./setup";
 
 // Phone alerts (crates/server/src/alerts/push.rs): this phone's Expo push token, registered with
@@ -79,12 +80,43 @@ function openFrom(response: Notifications.NotificationResponse | null): void {
 }
 
 /**
+ * A notification that arrives while the app is open becomes a toast; tapping it goes exactly where
+ * tapping the push would (goToTarget, the same target and chart context from route.ts), so the
+ * open chart is replaced by that ticker the same way. The tray copy is removed on tap, since it
+ * has been acted on. Returns false (show the system banner) when there is nothing to show.
+ */
+function showInApp(n: Notifications.Notification): boolean {
+  // Only the server's pushes: the app's own local notifications (a drawing alert's tone) keep
+  // the system banner, and their fire already has its own in-app banner with "Got it".
+  if ((n.request.trigger as { type?: string } | null)?.type !== "push") return false;
+  const { title, body, data } = n.request.content;
+  const text = [title, body].filter((s): s is string => !!s && s.trim().length > 0).join(" · ");
+  if (!text) return false;
+  const target = notificationTarget(data);
+  const id = n.request.identifier;
+  showToast(text, {
+    icon: "bell",
+    ms: 8000,
+    lines: 3,
+    tapAnywhere: true,
+    action: {
+      label: target.to === "chart" ? "Chart" : "Alerts",
+      run: () => {
+        goToTarget(target);
+        void Notifications.dismissNotificationAsync(id).catch(() => {});
+      },
+    },
+  });
+  return true;
+}
+
+/**
  * At launch: the stored token at once, then a fresh one when permission is already granted (no
  * prompt). Also routes a tapped notification (src/notifications/route.ts), including the one
  * that opened the app from closed.
  */
 export async function initPush(): Promise<void> {
-  configureForegroundPresentation();
+  configureForegroundPresentation(showInApp);
   // Once: initPush runs again whenever the root remounts (an Activity recreated in the
   // background), and each extra listener would route every later tap again.
   if (!listening) {

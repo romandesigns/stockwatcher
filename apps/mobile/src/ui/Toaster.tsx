@@ -38,23 +38,44 @@ export function Toaster() {
           exiting={FadeOut.duration(FADE_MS).reduceMotion(ReduceMotion.System)}
           accessibilityLiveRegion="polite"
           accessibilityRole="alert"
-          style={[styles.pill, toast.action && styles.withAction]}
+          style={[styles.pill, toast.action && styles.withAction, toast.tapAnywhere && styles.card]}
         >
-          <Icon name={toast.icon ?? "check"} color={colors.accent} size={14} />
-          {toast.tag && (
-            // Quiet neutral for practice, the live market's own green for a real alert (the
-            // screens' source chips use the same two tones): never the accent.
-            <View style={[styles.tag, toast.tag === "live" && { backgroundColor: colors.goodBg }]}>
-              <Text style={[styles.tagText, toast.tag === "live" && { color: colors.good }]}>{toast.tag === "live" ? "Live" : "Practice"}</Text>
-            </View>
-          )}
-          <Text style={styles.text} numberOfLines={toast.lines ?? 2}>
-            {toast.text}
-          </Text>
-          {toast.action && (
-            <Pressable accessibilityRole="button" onPress={() => runToastAction()} hitSlop={8} style={({ pressed }) => [styles.action, pressed && { backgroundColor: UI.row }]}>
-              <Text style={styles.actionText}>{toast.action.label}</Text>
+          {toast.tapAnywhere && toast.action ? (
+            // A notification heard in the foreground: the whole card is one button, so a tap
+            // anywhere on it opens what the system banner's tap would have opened.
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`${toast.text}. ${toast.action.label}`}
+              onPress={() => runToastAction()}
+              style={({ pressed }) => [styles.cardInner, pressed && { opacity: 0.7 }]}
+            >
+              <Icon name={toast.icon ?? "bell"} color={colors.accent} size={16} />
+              <Text style={styles.text} numberOfLines={toast.lines ?? 3}>
+                {toast.text}
+              </Text>
+              <View style={styles.action}>
+                <Text style={styles.actionText}>{toast.action.label}</Text>
+              </View>
             </Pressable>
+          ) : (
+            <>
+              <Icon name={toast.icon ?? "check"} color={colors.accent} size={14} />
+              {toast.tag && (
+                // Quiet neutral for practice, the live market's own green for a real alert (the
+                // screens' source chips use the same two tones): never the accent.
+                <View style={[styles.tag, toast.tag === "live" && { backgroundColor: colors.goodBg }]}>
+                  <Text style={[styles.tagText, toast.tag === "live" && { color: colors.good }]}>{toast.tag === "live" ? "Live" : "Practice"}</Text>
+                </View>
+              )}
+              <Text style={styles.text} numberOfLines={toast.lines ?? 2}>
+                {toast.text}
+              </Text>
+              {toast.action && (
+                <Pressable accessibilityRole="button" onPress={() => runToastAction()} hitSlop={8} style={({ pressed }) => [styles.action, pressed && { backgroundColor: UI.row }]}>
+                  <Text style={styles.actionText}>{toast.action.label}</Text>
+                </Pressable>
+              )}
+            </>
           )}
         </Animated.View>
       )}
@@ -68,6 +89,9 @@ const styles = themed(() => StyleSheet.create({
   withAction: { paddingVertical: 5, paddingRight: 5 },
   tag: { borderRadius: 999, paddingHorizontal: 8, paddingVertical: 2, backgroundColor: UI.row },
   tagText: { color: colors.textDim, fontFamily: fonts.semibold, fontSize: 11 },
+  // Wider and squarer than the pill: it carries a notification's title and body.
+  card: { alignSelf: "stretch", borderRadius: 16, paddingHorizontal: 0, paddingVertical: 0, paddingRight: 0 },
+  cardInner: { flex: 1, flexDirection: "row", alignItems: "center", gap: 10, minHeight: 56, paddingLeft: 14, paddingRight: 6, paddingVertical: 8 },
   text: { flexShrink: 1, color: colors.text, fontFamily: fonts.semibold, fontSize: 14 },
   // 36 pt tall inside the pill, 44+ with its hit slop.
   action: { height: 36, paddingHorizontal: 12, borderRadius: 18, alignItems: "center", justifyContent: "center" },

@@ -34,7 +34,10 @@ export function useFiredBanner(): void {
         if (tone && (e.phone !== "sent" || !pushToken())) void playDrawingTone(tone, e.symbol, e.text, { alertId: e.alertId, symbol: e.symbol, eventId: e.id, url: "stockwatcher://alerts" });
         if (!e.app) return;
         if (e.tone) showDrawingFired(e.symbol, e.text, e.alertId);
-        else showFired(e.symbol, e.text);
+        // A plain fire whose push reached this registered phone is already shown: in the
+        // foreground the push becomes the tappable notification toast (push.ts showInApp), and a
+        // second toast for the same fire would replace it.
+        else if (!(e.phone === "sent" && pushToken())) showFired(e.symbol, e.text);
       });
     });
     return () => {
