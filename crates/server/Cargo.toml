@@ -37,6 +37,9 @@ rustls-platform-verifier = "0.7.1"
 # RSS/Atom parsing for the press-release wires (src/wires/parse.rs): already in Cargo.lock (MIT,
 # maintained), default features only (memchr), so no new crate enters the build.
 quick-xml = "0.42.0"
+# The AI loop's training rows are compacted with zstd (src/ai/rows.rs): the version market-archive
+# already uses, so no new crate enters the build.
+zstd = "0.14.3"
 # The process allocator (src/main.rs): MIT, Microsoft's, widely deployed. Pinned to the v2 line
 # (the long-standing stable one; the crate defaults to v3 now). Statically linked C, built by
 # `cc` with the gcc already in the Docker build stage; nothing changes in the distroless runtime.

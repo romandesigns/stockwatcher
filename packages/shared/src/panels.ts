@@ -67,10 +67,10 @@ export function detectionView(pickedRecent: boolean, c: { active: number; recent
  * under both with **Ross Panel, Runners, Halt watcher, Hot stocks** side by side. Each group keeps
  * this fixed order; a panel shows only while it has items, and a group with none closes.
  */
-export type SidePanel = "favorites" | "signals" | "gainers";
+export type SidePanel = "ai" | "favorites" | "signals" | "gainers";
 export type BottomPanel = "pending" | "watch" | "ross" | "hod" | "rocket" | "halt" | "hot";
 export type DashboardPanel = SidePanel | BottomPanel;
-export const SIDE_PANELS: readonly SidePanel[] = ["favorites", "signals", "gainers"];
+export const SIDE_PANELS: readonly SidePanel[] = ["ai", "favorites", "signals", "gainers"];
 export const BOTTOM_PANELS: readonly BottomPanel[] = ["pending", "watch", "ross", "hod", "rocket", "halt", "hot"];
 
 /** The panels of one group that have items, in the group's fixed order. */

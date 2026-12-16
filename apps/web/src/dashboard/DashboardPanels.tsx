@@ -24,6 +24,7 @@ import {
   type RocketChannel,
   type RossChannel,
   type SidePanel,
+  type AiChannel,
 } from "@stockwatcher/shared";
 import {
   memo,
@@ -38,6 +39,8 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { AiPicksPanelView as AiPicksPanelViewRaw, aiItemCount } from "./AiPicksPanel.tsx";
+import { useAi } from "../feed/useAi.ts";
 import { FavoritesPanelView as FavoritesPanelViewRaw } from "../favorites/FavoritesPanel.tsx";
 import { useFavoriteList } from "../favorites/useFavoriteList.ts";
 import { useDetection } from "../feed/useDetection.ts";
@@ -66,6 +69,7 @@ import { RossPanelView as RossPanelViewRaw } from "./RossPanel.tsx";
 // this layout re-renders on every channel's frame and, on the practice page, on every chart
 // tick, and before this every panel's rows were rebuilt each time. Their props are channel
 // states (a new object only when that channel changed) and the page's stable callbacks.
+const AiPicksPanelM = memo(AiPicksPanelViewRaw);
 const FavoritesPanelView = memo(FavoritesPanelViewRaw);
 const DetectionPanelView = memo(DetectionPanelViewRaw);
 const HaltWatcherView = memo(HaltWatcherViewRaw);
@@ -166,6 +170,8 @@ export interface DashboardPanelsProps {
   movers?: MoversChannel;
   /** The HOD Momentum scanner (bottom row, beside the Ross Panel). */
   hod?: HodChannel;
+  /** AI picks (right column, first): live market only, so the page passes it only there. */
+  ai?: AiChannel;
   /** The News pending card (bottom row, first: a halt for news is the most time-sensitive item). */
   pending?: PendingChannel;
   /** The pre-open Watch card (bottom row, after News pending; only 04:00–09:45 ET with a match). */
@@ -221,6 +227,7 @@ export function DashboardPanels({
   pressure,
   movers,
   hod,
+  ai,
   pending,
   prewatch,
   onPick,
@@ -239,6 +246,7 @@ export function DashboardPanels({
   const pressureStatus = usePressureStatus(pressure);
   const moversState = useMovers(movers);
   const hodState = useHod(hod);
+  const aiState = useAi(ai);
   const pendingState = usePending(pending);
   const prewatchState = usePrewatch(prewatch);
   // No wall-clock tick: the ages are market ages, and useRocket re-renders on each of the
@@ -246,6 +254,7 @@ export function DashboardPanels({
   const runners = rocket ? rocketState : undefined;
 
   const counts: Record<DashboardPanel, number> = {
+    ai: ai ? aiItemCount(aiState) : 0,
     favorites: favorites ? favoriteList.length : 0,
     signals: detection ? detectionItemCount(detected) : 0,
     gainers: movers ? moversCount(moversState, "gainers") : 0,
@@ -268,6 +277,7 @@ export function DashboardPanels({
     movers && (moversState.rows !== null ? true : null),
     // An older server without the scanner never answers: it is off, not pending.
     hod && (!hodState.available ? true : hodState.policy !== null ? true : null),
+    ai && (!aiState.available ? true : aiState.panel ? true : null),
     pending && (!pendingState.available ? true : pendingState.snapshot ? true : null),
     prewatch && (!prewatchState.available ? true : prewatchState.snapshot ? true : null),
   ]);
@@ -288,7 +298,9 @@ export function DashboardPanels({
   const bottomOpen = bottom.length > 0;
 
   const content = (p: DashboardPanel): ReactNode =>
-    p === "favorites" ? (
+    p === "ai" ? (
+      <AiPicksPanelM state={aiState} onPick={onPick} />
+    ) : p === "favorites" ? (
       <FavoritesPanelM
         list={favoriteList}
         state={favoritesState}
@@ -477,6 +489,7 @@ export function DashboardPanels({
 }
 
 const SIDE_LABEL: Record<SidePanel, string> = {
+  ai: "AI picks",
   favorites: "Favorites",
   signals: "Signals",
   gainers: "Top Gainers",

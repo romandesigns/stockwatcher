@@ -132,6 +132,12 @@
 //!   With `notices.rows.v1` also listed, every item carries `status`/`reason`/`reason_text` and
 //!   every body a `summary` (crate::notices::FEATURE_ROWS); additive.
 //!
+//! AI panel (`ai.panel.v1` in `welcome.features`; crate::ai::panel): client `ai.subscribe` ->
+//! server `ai.panel {…}`, the whole state (top picks with reasons and sparklines, today's
+//! picks and outcomes, the track record, the model line), then a new whole `ai.panel` whenever
+//! it changes. Live market only: on a replay connection the frame says `live: false`.
+//! `ai.unsubscribe` stops it.
+//!
 //! Insights ticker page (`insights.ticker.v1` in `welcome.features`; crate::insights):
 //! - client `insights.ticker.subscribe {symbol, day?}` (day absent = today's trading date) ->
 //!   server `insights.ticker.snapshot {symbol, day, …}` (the body of `GET /api/insights/ticker`);
@@ -553,6 +559,12 @@ enum ClientMessage {
     HodSubscribe,
     #[serde(rename = "hod.unsubscribe")]
     HodUnsubscribe,
+    /// The AI panel (`ai.panel.v1`, crate::ai::panel): the whole `ai.panel` frame now and on
+    /// every change; live market only (a replay connection gets `live: false`).
+    #[serde(rename = "ai.subscribe")]
+    AiSubscribe,
+    #[serde(rename = "ai.unsubscribe")]
+    AiUnsubscribe,
     #[serde(rename = "pending.subscribe")]
     PendingSubscribe,
     #[serde(rename = "pending.unsubscribe")]
@@ -1585,6 +1597,7 @@ async fn session(mut socket: WebSocket, state: AppState) {
             crate::time_marks::NS_FEATURE,
             crate::pressure::ETA_FEATURE,
             crate::hod::FEATURE,
+            crate::ai::panel::FEATURE,
             crate::pending::FEATURE,
             crate::prewatch::FEATURE,
             crate::practice::FEATURE,
@@ -1644,6 +1657,8 @@ async fn session(mut socket: WebSocket, state: AppState) {
     let mut detection: Option<DetectionSub> = None;
     // The HOD Momentum scanner (crate::hod): its snapshot, then every `hod.update`.
     let mut hod: Option<crate::market::HodGuard> = None;
+    // The AI panel (crate::ai::panel): its whole frame, then every change.
+    let mut ai: Option<crate::market::AiGuard> = None;
     // The News pending cards (crate::pending): their snapshot, then every `pending.update`.
     let mut pending: Option<crate::market::PendingGuard> = None;
     // The pre-open Watch cards (crate::prewatch): their snapshot, then every change's snapshot.
@@ -1737,6 +1752,10 @@ async fn session(mut socket: WebSocket, state: AppState) {
                             _ => true,
                         },
                         OutKind::Hod(frame) => match hod.as_ref() {
+                            Some(_) => send_text(&mut socket, frame.clone()).await,
+                            None => true,
+                        },
+                        OutKind::Ai(frame) => match ai.as_ref() {
                             Some(_) => send_text(&mut socket, frame.clone()).await,
                             None => true,
                         },
@@ -2601,6 +2620,19 @@ async fn session(mut socket: WebSocket, state: AppState) {
                     }
                     Ok(ClientMessage::HodUnsubscribe) => {
                         hod = None;
+                        None
+                    }
+                    Ok(ClientMessage::AiSubscribe) => {
+                        if ai.is_none() {
+                            ai = Some(market.ai_subscribe());
+                        }
+                        if !send_text(&mut socket, market.ai_snapshot()).await {
+                            break;
+                        }
+                        None
+                    }
+                    Ok(ClientMessage::AiUnsubscribe) => {
+                        ai = None;
                         None
                     }
                     Ok(ClientMessage::PendingSubscribe) => {

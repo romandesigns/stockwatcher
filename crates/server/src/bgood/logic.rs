@@ -786,6 +786,12 @@ impl SymFeat {
         f
     }
 
+    /// The close-forward-filled price at slot `u` (NaN past the 64-slot ring or before the first
+    /// price): the AI panel's sparkline lead-in (`crate::ai::panel`). Read only.
+    pub fn px_back(&self, u: i64) -> f32 {
+        self.px_at(u)
+    }
+
     /// The current close-forward-filled price (`px`), NaN before the first price.
     pub fn px(&self) -> f32 {
         self.px_at(self.s)

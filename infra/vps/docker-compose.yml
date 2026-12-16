@@ -145,6 +145,55 @@ services:
         max-size: "10m"
         max-file: "5"
 
+  # The AI picks panel's self-updating loop (crates/server/src/ai/nightly.rs):
+  # weekdays after 20:40 ET it compacts the day's logged training rows, checks
+  # the live model's calibration (automatic rollback after 5 drifted
+  # sessions), retrains on CPU, tests on the latest 20 unseen sessions and
+  # promotes only when precision's lower bound improves and recall does not
+  # drop. Promotion is a new model file plus a pointer under
+  # archive/ai/models/ on the shared volume; the server hot-swaps it outside
+  # the session on its own. Same image and tag as the server. Status:
+  # archive/ai/loop/status.json and reports/<date>.md on the volume, one log
+  # line per run (`docker compose --env-file image.env logs --tail 20 ai-loop`).
+  ai-loop:
+    image: ghcr.io/romandesigns/stockwatcher-server:${STOCKWATCHER_IMAGE_TAG:?run via deploy.sh or pass --env-file image.env}
+    restart: unless-stopped
+    entrypoint: ["/app/swai"]
+    command: ["loop"]
+    environment:
+      ARCHIVE_ROOT: /app/data/archive
+      # Two of the box's cores, at night only; the server keeps the rest.
+      AI_THREADS: "2"
+      # Every whole day of rows, the picks, models and reports are mirrored to
+      # the Pi before the VPS thins old days (nightly.rs mirror_to_durable).
+      AI_DURABLE_DIR: /durable
+    volumes:
+      - stockwatcher_data:/app/data
+      # The Pi's NFS share, as the server mounts it (durable-mount.sh).
+      - /mnt/stockwatcher-durable:/durable:rslave
+    # No ports, no network use, no secrets: it reads and writes the volume and
+    # the host's NFS mount only.
+    network_mode: none
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      disable: true
+    # A training run holds sampled rows for up to 250 sessions plus the test
+    # window's top rows: well under 2 GB. The limit only protects the server.
+    mem_limit: 2g
+    cpus: 2
+    # Killed mid-run it loses only that night's run (pointer swaps are atomic
+    # renames); the next start runs it again.
+    stop_grace_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
 volumes:
   stockwatcher_data:
     # Fixed name (not project-prefixed) so publish-updates.sh and backups

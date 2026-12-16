@@ -4,6 +4,7 @@ import type { SettingsSync } from "./settingsSync.ts";
 import { applyDetectionDelta, DETECTION_DELTA_FEATURE, isDetectionMessage, type DetectionMessage } from "./detection.ts";
 import type { RocketMessage } from "./rocket.ts";
 import { HOD_FEATURE, type HodMessage } from "./hod.ts";
+import { AI_FEATURE, isAiPanelMessage, type AiPanelMessage } from "./ai.ts";
 import { PENDING_FEATURE, type PendingMessage } from "./pending.ts";
 import { PREWATCH_FEATURE, type PrewatchMessage } from "./prewatch.ts";
 import type { RunnersNoticeMessage, RunnersNotifyMessage } from "./runnersNotify.ts";
@@ -56,6 +57,8 @@ export interface WsClientOptions {
   onDetection?: (message: DetectionMessage) => void;
   /** `hod.snapshot` / `hod.update` frames, while subscribed (see `subscribeHod`). */
   onHod?: (message: HodMessage) => void;
+  /** `ai.panel` frames (the AI panel's whole state), while subscribed (see `subscribeAi`). */
+  onAi?: (message: AiPanelMessage) => void;
   /** `pending.snapshot` / `pending.update` frames (the News pending card), while subscribed (see `subscribePending`). */
   onPending?: (message: PendingMessage) => void;
   /** `prewatch.snapshot` frames (the pre-open Watch card), while subscribed (see `subscribePrewatch`). */
@@ -181,6 +184,9 @@ export interface WsClient {
   /** The HOD Momentum scanner (`hod.*`), gated on `hod.v1` like `subscribeSymbols` and sent again after every reconnect. */
   subscribeHod(): void;
   unsubscribeHod(): void;
+  /** The AI panel (`ai.*`), gated on `ai.panel.v1` and sent again after every reconnect. */
+  subscribeAi(): void;
+  unsubscribeAi(): void;
   /** The News pending card (`pending.*`), gated on `pending.v1` and sent again after every reconnect. */
   subscribePending(): void;
   unsubscribePending(): void;
@@ -276,6 +282,7 @@ export function createWsClient(opts: WsClientOptions): WsClient {
     return v;
   };
   let hodWanted = false;
+  let aiWanted = false;
   let pendingWanted = false;
   let prewatchWanted = false;
 
@@ -388,6 +395,7 @@ export function createWsClient(opts: WsClientOptions): WsClient {
         if (tickerWanted) tickerSubscribe(tickerWanted);
         if (detectionWanted) detectionSubscribe();
         if (hodWanted && features.includes(HOD_FEATURE)) send({ type: "hod.subscribe" });
+        if (aiWanted && features.includes(AI_FEATURE)) send({ type: "ai.subscribe" });
         if (pendingWanted && features.includes(PENDING_FEATURE)) send({ type: "pending.subscribe" });
         if (prewatchWanted && features.includes(PREWATCH_FEATURE)) send({ type: "prewatch.subscribe" });
         const notify = opts.runnersNotify?.();
@@ -422,6 +430,8 @@ export function createWsClient(opts: WsClientOptions): WsClient {
         opts.onDetection?.(msg);
       } else if ((msg.type === "hod.snapshot" || msg.type === "hod.update") && hodWanted) {
         opts.onHod?.(msg);
+      } else if (msg.type === "ai.panel" && aiWanted) {
+        if (isAiPanelMessage(msg)) opts.onAi?.(msg);
       } else if ((msg.type === "pending.snapshot" || msg.type === "pending.update") && pendingWanted) {
         opts.onPending?.(msg);
       } else if (msg.type === "prewatch.snapshot" && prewatchWanted) {
@@ -579,6 +589,14 @@ export function createWsClient(opts: WsClientOptions): WsClient {
     unsubscribeHod() {
       hodWanted = false;
       if (features.includes(HOD_FEATURE)) send({ type: "hod.unsubscribe" });
+    },
+    subscribeAi() {
+      aiWanted = true;
+      if (features.includes(AI_FEATURE)) send({ type: "ai.subscribe" });
+    },
+    unsubscribeAi() {
+      aiWanted = false;
+      if (features.includes(AI_FEATURE)) send({ type: "ai.unsubscribe" });
     },
     subscribePending() {
       pendingWanted = true;

@@ -622,6 +622,9 @@ pub enum OutKind {
     /// A pre-serialized `hod.update` (the HOD Momentum scanner's new rows, `crate::hod`) for the
     /// connections that sent `hod.subscribe`. `Outbound::seq` is the scanner's row generation.
     Hod(String),
+    /// A pre-serialized `ai.panel` (the AI panel's whole state, `crate::ai::panel`) for the
+    /// connections that sent `ai.subscribe`. Live market only.
+    Ai(String),
     /// A pre-serialized `pending.update` (the News pending cards, `crate::pending`) for the
     /// connections that sent `pending.subscribe`.
     Pending(String),
@@ -931,6 +934,10 @@ pub(crate) struct Inner {
     rocket_subs: AtomicUsize,
     /// Connections subscribed to the HOD scanner (`hod.subscribe`).
     hod_subs: AtomicUsize,
+    /// `ai.subscribe` connections (`crate::ai::panel`).
+    ai_subs: AtomicUsize,
+    /// The AI loop's training-row writer (`crate::ai::rows`), live b-good only.
+    ai_rows: std::sync::OnceLock<crate::ai::rows::Writer>,
     /// The synced switch "Ross Panel: require a news catalyst" (`detectors."ross-require-news"`,
     /// default on; `crate::context::follow_news_switch`): which panel policy every context board
     /// runs, ross-panel-v1 (on) or ross-panel-v2 (news optional). Held here so a board built later
@@ -1382,6 +1389,8 @@ impl Market {
             rocket_policy: Mutex::new(crate::rocket::Policy::default()),
             rocket_subs: AtomicUsize::new(0),
             hod_subs: AtomicUsize::new(0),
+            ai_subs: AtomicUsize::new(0),
+            ai_rows: std::sync::OnceLock::new(),
             ross_news_required: AtomicBool::new(true),
             pending_subs: AtomicUsize::new(0),
             prewatch_subs: AtomicUsize::new(0),
@@ -1817,6 +1826,66 @@ impl Market {
         self.0.core().hod.snapshot_frame()
     }
 
+    /// The AI panel's whole frame now (`ai.panel`): live b-good's, or why there is none.
+    pub fn ai_snapshot(&self) -> String {
+        if self.0.mode != ClockMode::Live {
+            return crate::ai::panel::unavailable("the AI panel is live only");
+        }
+        let core = self.0.core();
+        match core.rocket.bgood() {
+            Some(b) => b.panel_frame(),
+            None => crate::ai::panel::unavailable("b-good is off on this server"),
+        }
+    }
+
+    pub fn ai_subscribe(&self) -> AiGuard {
+        self.0.ai_subs.fetch_add(1, Ordering::Relaxed);
+        AiGuard(self.0.clone())
+    }
+
+    /// The AI panel's work after a tick (never under the core lock): rows to the writer, a
+    /// finished day's picks file and the track record on blocking threads, the frame broadcast.
+    fn ai_work(&self, w: crate::bgood::AiWork) {
+        if let Some(f) = w.frame
+            && self.0.ai_subs.load(Ordering::Relaxed) > 0
+        {
+            let _ = self.0.tx.send(Arc::new(Outbound {
+                seq: 0,
+                kind: OutKind::Ai(f),
+            }));
+        }
+        if let Some(wr) = self.0.ai_rows.get() {
+            for (date, buf) in w.rows {
+                wr.send(date, buf);
+            }
+        }
+        let Some(archive) = self.0.bgood_archive.get().cloned() else {
+            return;
+        };
+        let root = archive.root().to_path_buf();
+        if w.day_picks.is_none() && w.history_wanted.is_none() {
+            return;
+        }
+        let market = self.clone();
+        std::thread::spawn(move || {
+            if let Some((date, cards)) = w.day_picks {
+                match crate::ai::panel::write_day(&root, &date, &cards) {
+                    Ok(()) => {
+                        tracing::info!(day = %date, picks = cards.len(), "ai: day's picks written")
+                    }
+                    Err(e) => {
+                        tracing::warn!(day = %date, error = %e, "ai: day's picks NOT written")
+                    }
+                }
+            }
+            if let Some(before) = w.history_wanted {
+                let h = crate::ai::panel::load_history(&root, &before);
+                tracing::info!(sessions = h.days.len(), "ai: track record read");
+                market.0.core().rocket.set_ai_history(h);
+            }
+        });
+    }
+
     pub fn hod_subscribe(&self) -> HodGuard {
         self.0.hod_subs.fetch_add(1, Ordering::Relaxed);
         HodGuard(self.0.clone())
@@ -2009,11 +2078,18 @@ impl Market {
             return;
         }
         if let Some(a) = archive {
+            let root = a.root().to_path_buf();
             let _ = self.0.bgood_archive.set(a);
+            // The AI panel (crate::ai): the hot-swappable model and the loop's training rows.
+            crate::ai::registry::spawn_poller(root.clone());
+            let _ = self.0.ai_rows.set(crate::ai::rows::Writer::spawn(
+                root,
+                crate::bgood::logic::NF,
+            ));
         }
         tracing::info!(
             tag = crate::bgood::version(crate::bgood::model1()),
-            pick = crate::bgood::version(crate::bgood::model2()),
+            pick = crate::bgood::version(&crate::bgood::model2()),
             "b-good: on (research v2 b-good-1 confidence tag, b-good-2 model picks; BGOOD_LIVE=0 turns it off, the `detectors` settings switch each at runtime)"
         );
         self.0.core().rocket.enable_bgood();
@@ -5615,6 +5691,9 @@ impl Market {
                 (None, Vec::new(), None)
             };
             let bgood = core.rocket.take_bgood_work();
+            let ai = core
+                .rocket
+                .take_ai_work(self.0.ai_subs.load(Ordering::Relaxed) > 0);
             let readiness = core.rocket.detector_readiness();
             {
                 let mut r = self.0.detector_readiness.lock().expect("readiness lock");
@@ -5639,7 +5718,7 @@ impl Market {
             } else {
                 None
             };
-            let bgood = (bgood, pending, prewatch);
+            let bgood = (bgood, pending, prewatch, ai);
             (
                 log,
                 notices,
@@ -5696,10 +5775,11 @@ impl Market {
         if let Some(f) = mp5.1 {
             self.write_mp5_day(f);
         }
-        let (bgood, pending, prewatch) = bgood;
+        let (bgood, pending, prewatch, ai) = bgood;
         self.pending_publish(pending);
         self.prewatch_publish(prewatch);
         self.bgood_work(bgood.0, bgood.1, bgood.2);
+        self.ai_work(ai);
         if let Some(l) = self.0.rocket_log.get() {
             let mut by_date: Vec<(NaiveDate, Vec<String>)> = Vec::new();
             for (d, line) in log {
@@ -7214,6 +7294,15 @@ impl Drop for QuotesGuard {
 /// Decrements the Rocket watch subscriber count when dropped.
 /// Decrements the HOD scanner subscriber count when dropped.
 pub struct HodGuard(Arc<Inner>);
+
+/// One `ai.subscribe` connection; dropping it unsubscribes.
+pub struct AiGuard(Arc<Inner>);
+
+impl Drop for AiGuard {
+    fn drop(&mut self) {
+        self.0.ai_subs.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 /// Decrements the News pending subscriber count when dropped.
 pub struct PendingGuard(Arc<Inner>);

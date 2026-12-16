@@ -1608,6 +1608,21 @@ impl RocketBoard {
         }
     }
 
+    /// The AI panel's work after a tick (`crate::bgood::BGoodLive::take_ai_work`).
+    pub fn take_ai_work(&mut self, want_frame: bool) -> crate::bgood::AiWork {
+        match self.bgood.as_mut() {
+            Some(b) => b.take_ai_work(want_frame),
+            None => crate::bgood::AiWork::default(),
+        }
+    }
+
+    /// The AI panel's track record, read off the lock.
+    pub fn set_ai_history(&mut self, h: crate::ai::panel::History) {
+        if let Some(b) = self.bgood.as_mut() {
+            b.set_ai_history(h);
+        }
+    }
+
     pub fn set_bgood_inputs(&mut self, inputs: crate::bgood::Inputs) {
         if let Some(b) = self.bgood.as_mut() {
             b.set_inputs(inputs);

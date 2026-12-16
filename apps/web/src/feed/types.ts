@@ -61,6 +61,8 @@ export interface ChartFeed {
   readonly detection?: DetectionChannel;
   /** The HOD Momentum scanner (server feed with `hod.v1`); subscribing opts the connection in. */
   readonly hod?: HodChannel;
+  /** The AI panel (server feed with `ai.panel.v1`, live only); subscribing opts the connection in. */
+  readonly ai?: import("@stockwatcher/shared").AiChannel;
   /** The News pending card (server feed with `pending.v1`): halted-for-news stocks through to the reopen. */
   readonly pending?: PendingChannel;
   /** The pre-open Watch card (server feed with `prewatch.v1`): AKAN-like stocks 04:00–09:30 ET. */

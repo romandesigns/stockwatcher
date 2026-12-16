@@ -60,6 +60,7 @@ fn frame_text(k: &OutKind) -> String {
         | OutKind::Movers(f)
         | OutKind::Symbols(f)
         | OutKind::Hod(f)
+        | OutKind::Ai(f)
         | OutKind::Pending(f)
         | OutKind::Prewatch(f) => f.clone(),
         OutKind::MoversSession { kind, frame } => format!("{kind:?} {frame}"),

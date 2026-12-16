@@ -97,16 +97,17 @@ const MAX_NOTICES: usize = 256;
 const MAX_PENDING: usize = 4096;
 
 static M1: OnceLock<XgbModel> = OnceLock::new();
-static M2: OnceLock<XgbModel> = OnceLock::new();
 
 /// The frozen b-good-1 booster (embedded `b-good-1.xgb.txt`).
 pub fn model1() -> &'static XgbModel {
     M1.get_or_init(|| XgbModel::parse(include_str!("b-good-1.xgb.txt")).expect("b-good-1.xgb.txt"))
 }
 
-/// The frozen b-good-2 booster (embedded `b-good-2.xgb.txt`).
-pub fn model2() -> &'static XgbModel {
-    M2.get_or_init(|| XgbModel::parse(include_str!("b-good-2.xgb.txt")).expect("b-good-2.xgb.txt"))
+/// The b-good-2 booster deciding now: the frozen finalist (embedded `b-good-2.xgb.txt`) unless the
+/// AI loop promoted a challenger ([`crate::ai::registry`]: verified, hot-swapped outside the
+/// sessions, never mid-day). Read once per decided slot, so a slot is never split between two.
+pub fn model2() -> Arc<XgbModel> {
+    crate::ai::registry::active().model.clone()
 }
 
 /// The version every ledger line carries: the finalist record's sha256 (`b-good-N.json`, sealed in
@@ -449,6 +450,66 @@ struct SymLive {
     last_ohlc: Option<(i64, i64)>,
     /// Per 5-minute bucket of the day: prints, shares, dollars (the time-of-day file).
     buckets: Vec<(u8, u64, u64, f64)>,
+    /// The AI loop's open candidate outcomes ([`crate::ai::outcome`]), oldest first.
+    tracks: Vec<Track>,
+}
+
+/// One screened b-good-2 candidate waiting for its 30-minute outcome (the AI loop's training
+/// row, [`crate::ai::rows`]). Side data only: nothing b-good decides reads it.
+struct Track {
+    ns: i64,
+    px: f32,
+    margin: f32,
+    b0: bool,
+    x: [f32; NF],
+    out: crate::ai::outcome::Outcome,
+    /// Index into the day's pick cards when the picker took it.
+    card: Option<usize>,
+}
+
+impl Track {
+    fn row(&self, sym: &str) -> crate::ai::rows::Row {
+        use crate::ai::outcome::State;
+        use crate::ai::rows as r;
+        let mut flags = 0;
+        if self.b0 {
+            flags |= r::F_B0_RECENT;
+        }
+        match self.out.state {
+            State::Hit => flags |= r::F_GOOD,
+            State::Miss => flags |= r::F_MISS,
+            State::NoEntry => flags |= r::F_NO_ENTRY,
+            _ => {}
+        }
+        if self.card.is_some() {
+            flags |= r::F_PICKED;
+        }
+        r::Row {
+            symbol: sym.to_string(),
+            ns: self.ns,
+            px: self.px,
+            margin: self.margin,
+            entry: self.out.entry,
+            ret: self.out.ret,
+            mfe: self.out.mfe,
+            mae: self.out.mae,
+            flags,
+            x: self.x.to_vec(),
+        }
+    }
+}
+
+/// What the AI panel left for the market after a tick ([`BGoodLive::take_ai_work`]).
+#[derive(Default)]
+pub struct AiWork {
+    /// Encoded training rows by date ([`crate::ai::rows::Writer`]).
+    pub rows: Vec<(String, Vec<u8>)>,
+    /// A day's picks file to write ([`crate::ai::panel::write_day`]).
+    pub day_picks: Option<(String, Vec<crate::ai::panel::PickCard>)>,
+    /// The track record to (re)load, before this date.
+    pub history_wanted: Option<String>,
+    /// A changed `ai.panel` frame.
+    pub frame: Option<String>,
 }
 
 impl SymLive {
@@ -458,6 +519,7 @@ impl SymLive {
             open: Vec::new(),
             last_ohlc: None,
             buckets: Vec::new(),
+            tracks: Vec::new(),
         }
     }
 }
@@ -528,6 +590,32 @@ pub struct BGoodLive {
     /// When a due slot first waited for the asked-for inputs (`crate::gap_ctx::INPUTS_WAIT_NS`).
     wait_since: Option<i64>,
     readiness: crate::readiness::Tracker,
+    /// The AI panel's side state (`crate::ai`): today's pick cards, rows waiting for the writer,
+    /// the track record, and whether the frame changed. Nothing above reads it.
+    ai: AiSide,
+}
+
+#[derive(Default)]
+struct AiSide {
+    cards: Vec<crate::ai::panel::PickCard>,
+    rows: Vec<(String, Vec<u8>)>,
+    day_picks: Option<(String, Vec<crate::ai::panel::PickCard>)>,
+    picks_written: Option<NaiveDate>,
+    history: Arc<crate::ai::panel::History>,
+    history_for: Option<NaiveDate>,
+    history_wanted: Option<String>,
+    dirty: bool,
+    generation: u64,
+}
+
+impl AiSide {
+    fn push_row(&mut self, date: NaiveDate, row: &crate::ai::rows::Row) {
+        let d = date.to_string();
+        if self.rows.last().is_none_or(|(x, _)| *x != d) {
+            self.rows.push((d, Vec::new()));
+        }
+        row.encode(&mut self.rows.last_mut().expect("pushed").1);
+    }
 }
 
 impl BGoodLive {
@@ -633,11 +721,18 @@ impl BGoodLive {
         self.counts = Counts::default();
         self.inputs_late = false;
         self.wait_since = None;
+        self.ai.cards.clear();
+        self.ai.dirty = true;
+        if self.ai.history_for != Some(date) {
+            self.ai.history_for = Some(date);
+            self.ai.history_wanted = Some(date.to_string());
+        }
         true
     }
 
     /// The day summary, and its time-of-day file when the day was watched whole.
     fn finish(&mut self, prev: Day) {
+        self.ai_close_day(prev.date);
         let c = self.counts;
         tracing::info!(
             day = %prev.date,
@@ -804,6 +899,9 @@ impl BGoodLive {
             self.decide_slot(s, d);
             self.decided = s;
         }
+        if self.decided >= NSLOT - 1 && self.ai.picks_written != Some(d.date) {
+            self.ai_close_day(d.date);
+        }
         let may = self.may_send();
         if !may
             && self.warned_missing != Some(d.date)
@@ -854,6 +952,9 @@ impl BGoodLive {
         let m2 = model2();
         let nan_facts = DayFacts::default();
         let mut cands: Vec<(Arc<str>, f32, f64)> = Vec::new();
+        // The AI panel's side updates (`crate::ai`): card outcomes and per-minute sparkline points.
+        let mut card_out: Vec<(usize, crate::ai::outcome::Outcome, f32)> = Vec::new();
+        let mut card_px: Vec<(usize, f32)> = Vec::new();
         for (k, sym) in self.syms.iter_mut() {
             let bar = match sym.open.first() {
                 Some((bs, _)) if *bs == s => Some(sym.open.remove(0).1),
@@ -872,7 +973,28 @@ impl BGoodLive {
                     _ => sym.buckets.push((bk, b.n as u64, b.vol, b.dollars)),
                 }
             }
-            sym.feat.advance(s, bar.map(|b| b.bar()).as_ref());
+            let bb = bar.map(|b| b.bar());
+            sym.feat.advance(s, bb.as_ref());
+            if !sym.tracks.is_empty() {
+                let px_now = sym.feat.px();
+                let mut i = 0;
+                while i < sym.tracks.len() {
+                    let t = &mut sym.tracks[i];
+                    let done = t.out.step(s, bb.as_ref(), px_now) || t.out.resolved();
+                    if let Some(c) = t.card {
+                        card_out.push((c, t.out, px_now));
+                        if s % 4 == 3 && !done {
+                            card_px.push((c, px_now));
+                        }
+                    }
+                    if done {
+                        let t = sym.tracks.remove(i);
+                        self.ai.push_row(d.date, &t.row(k));
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
             if !minute || !logic::screen(&sym.feat, last_bar) {
                 continue;
             }
@@ -885,8 +1007,40 @@ impl BGoodLive {
                 Some(inp.tod.get(&**k)),
             );
             let m = m2.margin(&f);
+            let ns = logic::cand_ns(d.t0, s);
+            let b0 = self
+                .ctx
+                .alerts_of(k)
+                .iter()
+                .any(|&t| ns - t >= 0 && ns - t < logic::PICK_B0_SKIP_NS);
+            sym.tracks.push(Track {
+                ns,
+                px: sym.feat.px(),
+                margin: m,
+                b0,
+                x: f,
+                out: crate::ai::outcome::Outcome::new(s, d.t0),
+                card: None,
+            });
             if m2.passes(m) {
                 cands.push((k.clone(), m, sym.feat.px() as f64));
+            }
+        }
+        for (c, o, px) in card_out {
+            if let Some(card) = self.ai.cards.get_mut(c) {
+                if o.state != card.outcome.state {
+                    self.ai.dirty = true;
+                }
+                card.outcome = o;
+                if px.is_finite() {
+                    card.last = px;
+                }
+            }
+        }
+        for (c, px) in card_px {
+            if let Some(card) = self.ai.cards.get_mut(c) {
+                card.post.push(px);
+                self.ai.dirty = true;
             }
         }
         // Tags due at this slot take its features now (the state is exactly at `s`).
@@ -922,10 +1076,12 @@ impl BGoodLive {
                 margin: m,
                 prob: XgbModel::prob(m),
                 nth: self.picker.taken() as u32,
-                version: version(m2),
+                version: version(&m2),
                 emitted_ns: self.now,
             };
             tracing::info!(symbol = %k, t_ns = ns, price = px, margin = m, nth = detail.nth, sent = may, "b-good-2: pick");
+            let sent = may && self.notices.len() < MAX_NOTICES;
+            self.ai_card(&k, ns, m, px, detail.nth, sent, &m2, s);
             if !may || self.notices.len() >= MAX_NOTICES {
                 continue;
             }
@@ -945,6 +1101,121 @@ impl BGoodLive {
                 detail: Some(NoticeDetail::BGood(detail)),
             });
         }
+    }
+
+    /// A pick's card for the AI panel (`crate::ai::panel`): its candidate's track, the model's
+    /// own reasons and the sparkline lead-in. Side data only.
+    #[allow(clippy::too_many_arguments)]
+    fn ai_card(
+        &mut self,
+        k: &Arc<str>,
+        ns: i64,
+        m: f32,
+        px: f64,
+        nth: u32,
+        sent: bool,
+        m2: &XgbModel,
+        s: i64,
+    ) {
+        let idx = self.ai.cards.len();
+        let prev_close = self
+            .inputs_today()
+            .and_then(|i| i.facts.get(&**k))
+            .map(|f| f.c1 as f32)
+            .unwrap_or(f32::NAN);
+        let Some(sym) = self.syms.get_mut(k) else {
+            return;
+        };
+        let Some(t) = sym.tracks.iter_mut().rev().find(|t| t.ns == ns) else {
+            return;
+        };
+        t.card = Some(idx);
+        let reasons = crate::ai::panel::reasons(m2, &t.x);
+        let pre = (0..=crate::ai::panel::SPARK_PRE as i64)
+            .rev()
+            .map(|j| sym.feat.px_back(s - 4 * j))
+            .collect();
+        self.ai.cards.push(crate::ai::panel::PickCard {
+            symbol: k.clone(),
+            ns,
+            px: px as f32,
+            last: px as f32,
+            prev_close,
+            facts: crate::ai::panel::facts(&t.x),
+            margin: m,
+            prob: XgbModel::prob(m),
+            nth,
+            sent,
+            version: version(m2),
+            reasons,
+            pre,
+            post: Vec::new(),
+            outcome: t.out,
+        });
+        self.ai.dirty = true;
+    }
+
+    /// The day's end (its last slot decided, or the roll): every open outcome closed out and
+    /// logged, and the day's picks file handed over once.
+    fn ai_close_day(&mut self, date: NaiveDate) {
+        for (k, sym) in self.syms.iter_mut() {
+            for mut t in std::mem::take(&mut sym.tracks) {
+                t.out.close_out();
+                if let Some(c) = t.card
+                    && let Some(card) = self.ai.cards.get_mut(c)
+                {
+                    card.outcome = t.out;
+                }
+                self.ai.push_row(date, &t.row(k));
+            }
+        }
+        if self.ai.picks_written != Some(date) {
+            self.ai.picks_written = Some(date);
+            self.ai.day_picks = Some((date.to_string(), self.ai.cards.clone()));
+        }
+        self.ai.dirty = true;
+    }
+
+    /// The AI panel's whole frame ([`crate::ai::panel::frame`]).
+    pub fn panel_frame(&self) -> String {
+        crate::ai::panel::frame(
+            &self.ai.cards,
+            &crate::ai::panel::FrameCtx {
+                day: self.day.map(|d| d.date.to_string()),
+                now_ns: self.now,
+                readiness: self.readiness().to_json(),
+                may_send: self.may_send(),
+                history: &self.ai.history,
+            },
+        )
+    }
+
+    /// The AI panel's work for the market after a tick: rows for the writer, a finished day's
+    /// picks, the track record to load, and the frame when it changed and someone listens.
+    pub fn take_ai_work(&mut self, want_frame: bool) -> AiWork {
+        let g = crate::ai::registry::generation();
+        if g != self.ai.generation {
+            self.ai.generation = g;
+            self.ai.dirty = true;
+        }
+        let frame = if self.ai.dirty && want_frame {
+            Some(self.panel_frame())
+        } else {
+            None
+        };
+        self.ai.dirty = false;
+        AiWork {
+            rows: std::mem::take(&mut self.ai.rows),
+            day_picks: self.ai.day_picks.take(),
+            history_wanted: self.ai.history_wanted.take(),
+            frame,
+        }
+    }
+
+    /// The track record, read off the ingest path ([`crate::ai::panel::load_history`]).
+    pub fn set_ai_history(&mut self, h: crate::ai::panel::History) {
+        self.ai.history = Arc::new(h);
+        self.ai.dirty = true;
     }
 
     /// The picks decided since the last call.

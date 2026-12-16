@@ -1,9 +1,13 @@
-import { themed, Icon, useThemeVersion } from "@stockwatcher/chart-native";
+import { themed, Icon, Segmented, useThemeVersion } from "@stockwatcher/chart-native";
 import { lastSessionLabel } from "@stockwatcher/shared";
 import { useCallback, useEffect, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { AiPickSheet } from "../ai/AiPickSheet";
+import { AiPicksCard } from "../ai/AiPicksCard";
+import { AiPicksView } from "../ai/AiPicksView";
+import { useAi } from "../ai/parts";
 import { HaltWatcher } from "../dashboard/HaltWatcher";
 import { HodPanel } from "../dashboard/HodPanel";
 import { PendingPanel } from "../dashboard/PendingPanel";
@@ -45,6 +49,8 @@ export function DashboardScreen() {
   return <DashboardView feed={ready.feed} token={ready.token} />;
 }
 
+type DashboardViewKind = "scanners" | "ai";
+
 /** The dashboard's one market: live, never replay (no setting picks another). */
 const DASHBOARD_SOURCE = "live" as const;
 
@@ -58,6 +64,11 @@ function DashboardView({ feed, token }: { feed: MobileFeed; token: string | null
   // A closed market shows its last session from the archive (owner, 2026-10-18): say which day.
   const sessionLabel = source === "live" ? lastSessionLabel(session) : null;
   const [searchOpen, setSearchOpen] = useState(false);
+  // The AI picks segment (owner, 2026-12-16, design phone-list-*.png): the dashboard's one scroll of
+  // scanner cards, or the full AI picks view. Offered only by a server with the panel (ai.panel.v1).
+  const [view, setView] = useState<DashboardViewKind>("scanners");
+  const aiAvailable = useAi(feed.ai).available;
+  const shown: DashboardViewKind = aiAvailable ? view : "scanners";
   useEffect(() => {
     setDashboardFeed(feed);
     return () => setDashboardFeed(null);
@@ -78,10 +89,28 @@ function DashboardView({ feed, token }: { feed: MobileFeed; token: string | null
         </Pressable>
       </View>
 
+      {aiAvailable && (
+        <Segmented
+          fill
+          value={shown}
+          onChange={setView}
+          options={[
+            { value: "scanners", label: "Scanners", a11y: "Scanner cards" },
+            { value: "ai", label: "AI picks", a11y: "AI picks (beta)" },
+          ]}
+        />
+      )}
       {/* One row of six mini gauges, all in view (owner, 2026-10-19); a tap opens the ticker's chart. */}
       <HaltWatcher channel={feed.pressure} onPick={open} reducedMotion={reducedMotion} gap={GAP} />
       {/* The cards, one scroll under the gauges. */}
-      <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 8, gap: GAP }}>
+      {shown === "ai" ? (
+        <ScrollView key="ai" style={{ flex: 1 }} showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 8, gap: GAP }}>
+          <AiPicksView channel={feed.ai} />
+        </ScrollView>
+      ) : (
+      <ScrollView key="scanners" style={{ flex: 1 }} showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 8, gap: GAP }}>
+        {/* AI picks (owner, 2026-12-16): the minimized card first; "See all" opens the segment. */}
+        <AiPicksCard channel={feed.ai} onSeeAll={() => setView("ai")} reducedMotion={reducedMotion} gap={GAP} />
         {/* The phone's own order (owner, 2026-11-03: "Ross and the runners panel first after the
             halts row"): Ross, Runners, then Favorites, Signals, Top Gainers, Hot stocks. The web
             keeps its wireframe order (shared panels.ts). The Halt watcher keeps its row of gauges
@@ -107,6 +136,7 @@ function DashboardView({ feed, token }: { feed: MobileFeed; token: string | null
         {/* Hot stocks, Bull and Bear (owner, 2026-10-30): the movers channel too. */}
         <MoversPanel kind="hot" channel={feed.movers} runners={feed.rocket} onPick={open} reducedMotion={reducedMotion} gap={GAP} />
       </ScrollView>
+      )}
       {candidates.length === 0 && !fixture && (
         // The dashboard reads the LIVE market: an empty list means nothing has traded yet this
         // session (or it is the weekend), not a slow server.
@@ -128,6 +158,7 @@ function DashboardView({ feed, token }: { feed: MobileFeed; token: string | null
         }}
         reducedMotion={reducedMotion}
       />
+      <AiPickSheet channel={feed.ai} reducedMotion={reducedMotion} />
       <SettingsHost />
     </View>
   );

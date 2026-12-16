@@ -69,6 +69,7 @@ ARG GIT_SHA=unknown
 RUN GIT_SHA="${GIT_SHA}" cargo build --release --locked -p stockwatcher-server \
  && cargo build --release --locked -p market-providers --features import --bin swimport \
  && cp target/release/stockwatcher-server /stockwatcher-server \
+ && cp target/release/swai /swai \
  && cp target/release/swimport /swimport
 
 # --- runtime -----------------------------------------------------------------
@@ -82,6 +83,9 @@ LABEL org.opencontainers.image.source="https://github.com/romandesigns/stockwatc
 WORKDIR /app
 COPY --from=server /stockwatcher-server /app/stockwatcher-server
 COPY --from=server /swimport /app/swimport
+# The AI picks panel's nightly loop (`ai-loop`: `swai loop`, crates/server/src/bin/swai.rs),
+# built by the server's own cargo build (a bin of the same package, no extra dependencies).
+COPY --from=server /swai /app/swai
 COPY --from=web /src/apps/web/dist /app/web
 # Pre-created and owned by nonroot: an empty named volume mounted here
 # copies this ownership, so the server can write without running as root.

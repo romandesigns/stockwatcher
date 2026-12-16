@@ -28,7 +28,7 @@ fn models_load_with_the_finalists_columns() {
         .collect();
     assert_eq!(model1().features, f56);
     assert_eq!(version(model1()), "d8a1f8ff993e");
-    assert_eq!(version(model2()), "e4273799d70e");
+    assert_eq!(version(&model2()), "e4273799d70e");
 }
 
 /// `kind_code` is the index in the B0 table's sorted kinds, and every B0 kind is a live kind.
@@ -300,7 +300,7 @@ fn detector_switches_parse() {
     assert_eq!(B_GOOD_1.id, TAG_ID);
     assert!(of(NoticeKind::Fast).is_none());
     assert_eq!(B_GOOD_1.version, version(model1()));
-    assert_eq!(B_GOOD_2.version, version(model2()));
+    assert_eq!(B_GOOD_2.version, version(&model2()));
 }
 
 fn conf(tagged: bool) -> Confidence {

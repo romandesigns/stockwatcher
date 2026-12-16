@@ -6,6 +6,7 @@
 static BENCH_ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 pub mod admit;
+pub mod ai;
 pub mod alerts;
 pub mod api;
 pub mod auth;
