@@ -1,6 +1,6 @@
 import { ICON_SECONDARY_OPACITY } from "@stockwatcher/chart-core";
 import { liveTheme, themed } from "@stockwatcher/chart-native";
-import { paletteFor, type Palette } from "@stockwatcher/shared";
+import { paletteFor, SYSTEM_NAV_BAR, type Palette } from "@stockwatcher/shared";
 import { Platform } from "react-native";
 
 // Design tokens, mirroring apps/web/src/index.css `:root`. Change both
@@ -19,6 +19,16 @@ import { Platform } from "react-native";
 // a theme change reaches every screen without a reload.
 
 export const colors: Palette = themed(() => paletteFor(liveTheme().dark ? "dark" : "light"));
+
+/**
+ * Android's system navigation bar under the app (ui/SystemNavBar.tsx): the accent's deepest shade,
+ * the same in both themes, with white buttons (owner, 2026-12-16). Not a 60/30/10 surface of the
+ * app itself: it is the base the app sits on, like the phone's own chrome.
+ */
+export const systemNavBar = SYSTEM_NAV_BAR;
+
+/** iOS draws its keyboard light or dark; it follows the app's theme, not only the OS setting. */
+export const keyboardAppearance = (): "dark" | "light" => (liveTheme().dark ? "dark" : "light");
 
 // Duotone icons (web: --icon-primary / --icon-secondary). Every icon is
 // chart-native's <Icon>, drawn from chart-core's shared definitions: primary

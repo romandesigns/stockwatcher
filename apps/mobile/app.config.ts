@@ -135,6 +135,17 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
         configureAndroidBackup: true,
       },
     ],
+    [
+      "expo-navigation-bar",
+      {
+        // Android 15 lays a translucent grey scrim over the 3-button navigation bar unless the
+        // app opts out; the app paints that inset itself in the accent's deepest shade
+        // (src/ui/SystemNavBar.tsx), so the scrim only greyed it. "light" = white buttons, the
+        // same at launch as after the JS applies it. Native: reaches phones with the next binary.
+        enforceContrast: false,
+        style: "light",
+      },
+    ],
     "expo-localization",
     "expo-dev-client",
     // Native builds one module at a time: Skia's C++ ran the EAS worker out of memory otherwise.

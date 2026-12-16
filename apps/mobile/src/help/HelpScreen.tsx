@@ -7,7 +7,7 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, type LayoutCh
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useReducedMotion } from "../motion/useReducedMotion";
-import { colors, fonts } from "../theme";
+import { colors, fonts, keyboardAppearance } from "../theme";
 import { HelpVisual } from "./HelpVisual";
 
 // Help on the phone (owner, 2026-12-07): the same registry as the web's #/help (packages/shared
@@ -56,7 +56,7 @@ export function HelpScreen() {
       </View>
       <View style={s.searchRow}>
         <Icon name="search" color={colors.textFaint} size={15} />
-        <TextInput
+        <TextInput keyboardAppearance={keyboardAppearance()}
           value={query}
           onChangeText={setQuery}
           placeholder="Search icons, colours, words…"

@@ -26,8 +26,9 @@ import { useQuoteBoard, useQuoteSearch, useQuoteSearchMeta } from "../feed/hooks
 
 /** Rows asked of a server-ranked search at a time; reaching the end of the list asks for more. */
 const PAGE = 200;
-import { colors, fonts } from "../theme";
+import { colors, fonts, keyboardAppearance } from "../theme";
 import { StarToggle } from "../ui/StarToggle";
+import { SystemNavBar } from "../ui/SystemNavBar";
 
 /** Text with the matched letters in the accent, as on the web. */
 function Highlight({ text, indices, style }: { text: string; indices: readonly number[]; style: object }) {
@@ -213,7 +214,7 @@ export function TickerSearchSheet({ open, onClose, symbols, quotes, search, mock
         <View style={s.inputRow}>
           <View style={s.field}>
             <Icon name="search" color={colors.textDim} />
-            <TextInput
+            <TextInput keyboardAppearance={keyboardAppearance()}
               value={query}
               onChangeText={setQuery}
               autoFocus
@@ -289,6 +290,8 @@ export function TickerSearchSheet({ open, onClose, symbols, quotes, search, mock
           renderItem={({ item: r }) => <Row row={r} current={r.item.symbol === current} onChoose={choose} onMore={more} />}
         />
       </View>
+      {/* A modal is its own window: it draws under the system bar, so it paints the bar too. */}
+      <SystemNavBar />
     </Modal>
   );
 }

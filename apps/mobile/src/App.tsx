@@ -14,6 +14,7 @@ import { flushNavigation, navigationRef } from "./navigation/ref";
 import { RootStack, type RootStackParamList } from "./navigation/RootStack";
 import { colors } from "./theme";
 import { useAppliedTheme, useThemeStore } from "./themeStore";
+import { SystemNavBar } from "./ui/SystemNavBar";
 import { Toaster } from "./ui/Toaster";
 import { useForegroundUpdates } from "./updates/useForegroundUpdates";
 
@@ -84,6 +85,8 @@ export default function App() {
         <ValuesSheet />
         {/* Over every screen and above the tab bar ("Copied AAL", an alert's Undo, a fired alert). */}
         <Toaster />
+        {/* Android's navigation bar in the accent's deepest shade, over every screen. */}
+        <SystemNavBar />
         <StatusBar style={theme === "dark" ? "light" : "dark"} />
       </SafeAreaProvider>
     </GestureHandlerRootView>

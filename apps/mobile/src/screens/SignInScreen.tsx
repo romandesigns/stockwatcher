@@ -3,7 +3,7 @@ import { useState } from "react";
 import { KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { colors, fonts } from "../theme";
+import { colors, fonts, keyboardAppearance } from "../theme";
 
 /**
  * Shown when the server refuses the connection for want of its access token (production sets
@@ -22,7 +22,7 @@ export function SignInScreen({ rejected, onSubmit }: { rejected: boolean; onSubm
           StockWatcher
         </Text>
         <Text style={s.body}>Enter your access token to connect to the server.</Text>
-        <TextInput
+        <TextInput keyboardAppearance={keyboardAppearance()}
           value={value}
           onChangeText={setValue}
           placeholder="Access token"

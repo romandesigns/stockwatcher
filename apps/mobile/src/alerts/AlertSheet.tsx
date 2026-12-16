@@ -21,7 +21,7 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-
 
 import { useReducedMotion } from "../motion/useReducedMotion";
 import { appActions } from "../state/store";
-import { fonts } from "../theme";
+import { fonts, keyboardAppearance } from "../theme";
 import { alertSheet, createAlert, type AlertSheetState } from "./actions";
 
 type Tab = "price" | "move" | "signal" | "drawing";
@@ -127,7 +127,7 @@ function Body({ s, d, close }: { s: AlertSheetState; d: AlertRule; close: () => 
     <ScrollView showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={{ gap: 14, paddingBottom: 12 }} keyboardShouldPersistTaps="handled">
       {(!d.symbol || (s.editId && tab !== "drawing")) && (
         <Field label="Ticker">
-          <TextInput value={symbol} onChangeText={(t) => setSymbol(t.toUpperCase())} autoCapitalize="characters" autoCorrect={false} placeholder="XLAB" placeholderTextColor={UI.textFaint} style={st.input} accessibilityLabel="Ticker" />
+          <TextInput keyboardAppearance={keyboardAppearance()} value={symbol} onChangeText={(t) => setSymbol(t.toUpperCase())} autoCapitalize="characters" autoCorrect={false} placeholder="XLAB" placeholderTextColor={UI.textFaint} style={st.input} accessibilityLabel="Ticker" />
         </Field>
       )}
       {tab !== "drawing" && <Seg value={tab} onChange={setTab} options={[{ value: "price", label: "Price" }, { value: "move", label: "% move" }, { value: "signal", label: "Signal" }]} />}
@@ -147,7 +147,7 @@ function Body({ s, d, close }: { s: AlertSheetState; d: AlertRule; close: () => 
               }}
               options={[{ value: "ticks", label: "Ticks" }, { value: "pct", label: "Percent" }]}
             />
-            <TextInput value={tolValue} onChangeText={setTolValue} keyboardType="decimal-pad" style={st.input} accessibilityLabel={tolUnit === "ticks" ? "Ticks" : "Percent"} />
+            <TextInput keyboardAppearance={keyboardAppearance()} value={tolValue} onChangeText={setTolValue} keyboardType="decimal-pad" style={st.input} accessibilityLabel={tolUnit === "ticks" ? "Ticks" : "Percent"} />
           </Field>
           <Text style={st.hint}>
             A tick is $0.0001 under $1, $0.01 above. A print that jumps clean through the {part === "line" ? "line" : part} counts too. Follows the drawing as drawn on the {r.tf} chart: move it and the alert moves with it.
@@ -158,7 +158,7 @@ function Body({ s, d, close }: { s: AlertSheetState; d: AlertRule; close: () => 
         <>
           <Seg value={dir} onChange={setDir} options={[{ value: "above", label: "Crosses above" }, { value: "below", label: "Crosses below" }]} />
           <Field label={s.last ? `Price · last ${formatPrice(s.last)}` : "Price"}>
-            <TextInput value={price} onChangeText={setPrice} keyboardType="decimal-pad" style={st.input} accessibilityLabel="Price" />
+            <TextInput keyboardAppearance={keyboardAppearance()} value={price} onChangeText={setPrice} keyboardType="decimal-pad" style={st.input} accessibilityLabel="Price" />
           </Field>
         </>
       )}
@@ -166,7 +166,7 @@ function Body({ s, d, close }: { s: AlertSheetState; d: AlertRule; close: () => 
         <>
           <Seg value={moveDir} onChange={setMoveDir} options={[{ value: "up", label: "Up" }, { value: "down", label: "Down" }, { value: "either", label: "Either way" }]} />
           <Field label="By (%)">
-            <TextInput value={pct} onChangeText={setPct} keyboardType="decimal-pad" style={st.input} accessibilityLabel="Percent" />
+            <TextInput keyboardAppearance={keyboardAppearance()} value={pct} onChangeText={setPct} keyboardType="decimal-pad" style={st.input} accessibilityLabel="Percent" />
           </Field>
           <Field label="Within">
             <View style={st.wrap}>
@@ -187,12 +187,12 @@ function Body({ s, d, close }: { s: AlertSheetState; d: AlertRule; close: () => 
           </View>
           {signal === "luld" && (
             <Field label="Within (%) of the band · modelled, not the exchange's numbers">
-              <TextInput value={bandPct} onChangeText={setBandPct} keyboardType="decimal-pad" style={st.input} accessibilityLabel="Within percent" />
+              <TextInput keyboardAppearance={keyboardAppearance()} value={bandPct} onChangeText={setBandPct} keyboardType="decimal-pad" style={st.input} accessibilityLabel="Within percent" />
             </Field>
           )}
           {signal === "pressure" && (
             <Field label="Halt watcher pressure reaches (0–100)">
-              <TextInput value={pMin} onChangeText={setPMin} keyboardType="number-pad" style={st.input} accessibilityLabel="Pressure" />
+              <TextInput keyboardAppearance={keyboardAppearance()} value={pMin} onChangeText={setPMin} keyboardType="number-pad" style={st.input} accessibilityLabel="Pressure" />
             </Field>
           )}
         </>

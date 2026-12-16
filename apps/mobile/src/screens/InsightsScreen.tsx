@@ -14,7 +14,7 @@ import { useReducedMotion } from "../motion/useReducedMotion";
 import { ConfidenceChip } from "../dashboard/ConfidenceChip";
 import { NoQuoteChip } from "../dashboard/NoQuoteChip";
 import { openInsightsTicker, openTickerChart } from "../navigation/ref";
-import { colors, fonts } from "../theme";
+import { colors, fonts, keyboardAppearance } from "../theme";
 
 type Tab = "notifications" | "scorecard";
 
@@ -144,7 +144,7 @@ function NotificationLog() {
       </View>
       <View style={styles.filterRow}>
         <Segmented value={status} onChange={setStatus} options={STATUS.map((s) => ({ value: s.value, icon: <Icon name={s.icon} color={status === s.value ? colors.text : colors.textDim} size={15} />, a11y: s.label }))} />
-        <TextInput
+        <TextInput keyboardAppearance={keyboardAppearance()}
           value={ticker}
           onChangeText={(t) => setTicker(t.toUpperCase())}
           placeholder="Ticker"

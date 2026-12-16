@@ -96,3 +96,38 @@ export function resolveTheme(pref: ThemePref, systemDark: boolean): ThemeName {
 }
 
 export const paletteFor = (theme: ThemeName): Palette => (theme === "light" ? LIGHT_PALETTE : DARK_PALETTE);
+
+/**
+ * A colour's deepest shade: the same hue and saturation at 30 % HSL lightness (a colour already
+ * darker than that is returned as it is). Derived in code rather than written down, so a change to
+ * the accent moves its deep shade with it.
+ */
+export function deepestShade(hex: string): string {
+  const n = parseInt(hex.slice(1, 7), 16);
+  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => v / 255) as [number, number, number];
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  const d = max - min;
+  let h = 0;
+  let s = 0;
+  if (d > 0) {
+    s = d / (1 - Math.abs(2 * l - 1));
+    h = 60 * (max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4);
+    if (h < 0) h += 360;
+  }
+  const L = Math.min(l, 0.3);
+  const c = (1 - Math.abs(2 * L - 1)) * s;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = L - c / 2;
+  const [r1, g1, b1] = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
+  return `#${[r1, g1, b1].map((v) => Math.round((v + m) * 255).toString(16).padStart(2, "0")).join("")}`;
+}
+
+/**
+ * The phone's system navigation bar (owner, 2026-12-16: "the strongest shade of the main color"):
+ * the accent's deepest shade, taken from the light accent (the deeper of the two), and the same in
+ * both themes so the bar is one fixed base under the app. Its buttons are drawn white on it.
+ * #1d287c today.
+ */
+export const SYSTEM_NAV_BAR = deepestShade(LIGHT_PALETTE.accent);
