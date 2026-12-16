@@ -167,6 +167,12 @@ services:
       # Every whole day of rows, the picks, models and reports are mirrored to
       # the Pi before the VPS thins old days (nightly.rs mirror_to_durable).
       AI_DURABLE_DIR: /durable
+      # Rebuild any missing b-good time-of-day file of the last 20 sessions
+      # from the archive each night (crate::bgood::rebuild), so a mid-day
+      # restart silences b-good for that one day, not the next 20. Approved by
+      # the owner 2026-12-16 knowing rebuilt files count the open/close crosses
+      # the live server drops as late (about 2x shares in those 3 buckets).
+      AI_TOD_BACKFILL: "1"
     volumes:
       - stockwatcher_data:/app/data
       # The Pi's NFS share, as the server mounts it (durable-mount.sh).
