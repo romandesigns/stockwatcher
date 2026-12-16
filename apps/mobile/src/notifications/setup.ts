@@ -18,8 +18,15 @@ export const ALERTS_CHANNEL_ID = "alerts";
 /**
  * How a notification behaves while the app is in the foreground. With `inApp`, a notification
  * that arrives while the app is open is shown as the app's own tappable toast instead of the
- * system banner (owner, 2026-12-16); it still sounds and still lands in the tray. Backgrounded
- * or closed, the system banner shows as before.
+ * system banner (owner, 2026-12-16): ONE alert, the toast. Backgrounded or closed, the system
+ * banner shows as before.
+ *
+ * Both flags must be off for the toast case: on Android expo-notifications presents the
+ * notification when `shouldShowBanner || shouldShowList` (NotificationBehaviorRecord.kt), and an
+ * alerts-channel notification posted to the list pops up as a heads-up anyway, so `list: true`
+ * alone brought the system banner back next to the toast (owner saw both, 2026-12-16). The
+ * cost: an alert seen as a toast is not left in the tray. Sound stays requested (iOS plays it
+ * without a banner; Android has nothing to sound from once nothing is presented).
  */
 export function configureForegroundPresentation(inApp?: (n: Notifications.Notification) => boolean): void {
   Notifications.setNotificationHandler({
@@ -34,7 +41,7 @@ export function configureForegroundPresentation(inApp?: (n: Notifications.Notifi
       }
       return {
         shouldShowBanner: !shown,
-        shouldShowList: true,
+        shouldShowList: !shown,
         shouldPlaySound: true,
         shouldSetBadge: false,
       };
