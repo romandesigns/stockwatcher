@@ -64,6 +64,7 @@
 //!   live takes them by ticker, which matters only when the day's 30th pick falls inside a tie.
 
 pub mod logic;
+pub mod rebuild;
 pub mod stage;
 pub mod xgb;
 
@@ -179,6 +180,12 @@ impl TodDay {
             s.push_str(&format!("{sym}\t{b}\t{n}\t{v}\t{d:?}\n"));
         }
         s
+    }
+
+    /// The file's order: present stocks sorted, rows by (stock, bucket).
+    fn sort(&mut self) {
+        self.present.sort();
+        self.rows.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
     }
 
     pub fn parse(txt: &str) -> TodDay {
@@ -326,7 +333,7 @@ pub fn load_inputs(
     // silent, never a reason to reach back to an older file: the newest 20 files would quietly
     // put a stale session inside the 5-session window.
     let dir = archive.root().join("bgood").join("tod");
-    let sessions = &dates[dates.len().saturating_sub(TOD_SESSIONS)..];
+    let sessions = tod_session_dates(&dates);
     let mut found = 0;
     let prior: Vec<TodDay> = sessions
         .iter()
@@ -348,6 +355,31 @@ pub fn load_inputs(
         tod: tod_baseline(&prior),
         raw_dates: read,
     }
+}
+
+/// The sessions a day's baseline reads: the [`TOD_SESSIONS`] newest raw daily-bar dates before
+/// it (`dates`: those dates, oldest first).
+pub fn tod_session_dates(dates: &[NaiveDate]) -> &[NaiveDate] {
+    &dates[dates.len().saturating_sub(TOD_SESSIONS)..]
+}
+
+/// [`load_inputs`]'s time-of-day sessions for `date` and whether each has a file, without the
+/// rest of the inputs (`swai tod-status`).
+pub fn tod_sessions_on_file(
+    archive: &market_archive::Archive,
+    date: NaiveDate,
+) -> Vec<(NaiveDate, bool)> {
+    let dates: Vec<NaiveDate> = archive
+        .raw_bar_dates()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|d| *d < date)
+        .collect();
+    let dir = archive.root().join("bgood").join("tod");
+    tod_session_dates(&dates)
+        .iter()
+        .map(|d| (*d, dir.join(format!("{d}.tsv")).is_file()))
+        .collect()
 }
 
 /// Writes a finished day's time-of-day file (module docs). Off the ingest path.
@@ -764,9 +796,18 @@ impl BGoodLive {
                 t.rows.push((k.to_string(), *b, *n, *v, *d as f32));
             }
         }
-        t.present.sort();
-        t.rows.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        t.sort();
         self.tod_done = Some(t);
+    }
+
+    /// Ends the current day now, as the next trading day's first tick would ([`rebuild`]: after
+    /// a Friday that tick is Monday's), and returns its time-of-day file when it was watched
+    /// whole.
+    fn finish_now(&mut self) -> Option<TodDay> {
+        if let Some(d) = self.day {
+            self.finish(d);
+        }
+        self.tod_done.take()
     }
 
     /// One print the Runners board counted. O(1).
