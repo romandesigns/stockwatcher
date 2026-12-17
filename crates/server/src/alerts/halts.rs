@@ -75,11 +75,16 @@ const PRINT_SKEW_MS: i64 = 5_000;
 /// The reason as the text says it. Alpaca's `rc` is the exchanges' reason code (Nasdaq Trader's
 /// halt codes; `Input::Status` falls back to the status code when there is none); a CTA halt may
 /// carry only `rm`, a phrase, which is matched by its words.
+///
+/// NYSE, NYSE American and Arca (CTA) use single letters: `M` is their LULD pause and `P` is news
+/// pending (Alpaca's reason table, read 2026-12-17). `P` is also Nasdaq's *status* code for a
+/// volatility pause, so the fallback to the status code must turn that one into `LUDP` before it
+/// gets here (`crate::market::status_input`); until 2026-12-17 NYSE news halts read "LULD pause".
 pub fn reason_label(reason: &str) -> String {
     let r = reason.trim();
     let known = match r.to_ascii_uppercase().as_str() {
-        "LUDP" | "LUDS" | "P" => Some("LULD pause"),
-        "T1" => Some("News pending"),
+        "LUDP" | "LUDS" | "M" => Some("LULD pause"),
+        "T1" | "P" => Some("News pending"),
         "T2" => Some("News released"),
         "T5" => Some("Single-stock pause"),
         "T6" => Some("Extraordinary activity"),
@@ -466,6 +471,9 @@ mod tests {
     fn reasons_read_as_words() {
         assert_eq!(reason_label("LUDP"), "LULD pause");
         assert_eq!(reason_label("T1"), "News pending");
+        // NYSE's letters.
+        assert_eq!(reason_label("M"), "LULD pause");
+        assert_eq!(reason_label("P"), "News pending");
         assert_eq!(reason_label("Volatility Trading Pause"), "LULD pause");
         assert_eq!(reason_label(""), "Trading halt");
         assert_eq!(reason_label("H"), "Trading halt");

@@ -139,3 +139,17 @@ fn untyped_below_the_halt_price_excluded_or_unwatched_sends_nothing() {
     assert!(day_with_halt(&mut x, "ABCD", "LUDP", 2_250_000).is_empty());
     assert_eq!(x.cost()["unwatched"], 1);
 }
+
+/// Correcting the NYSE codes' wording changed no halt the detector takes: it took news halts under
+/// the wrong name (`P`) and never took NYSE's LULD pause (`M`).
+#[test]
+fn nyse_codes_are_named_right_and_the_halts_taken_stay_the_same() {
+    let n = day_with_halt(&mut live(), "ABCD", "P", 2_250_000);
+    assert_eq!(n.len(), 1, "{n:?}");
+    let Some(NoticeDetail::ResumedUp(d)) = &n[0].detail else {
+        panic!("{n:?}")
+    };
+    assert_eq!(d.reason, "News pending");
+    let n = day_with_halt(&mut live(), "ABCD", "M", 2_250_000);
+    assert!(n.is_empty(), "{n:?}");
+}

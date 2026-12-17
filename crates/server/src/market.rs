@@ -7803,10 +7803,13 @@ pub(crate) fn status_input(s: &market_events::Status) -> Option<crate::alerts::e
         return None;
     }
     let symbol = s.symbol.as_ref()?;
-    let reason = if s.reason.trim().is_empty() {
-        s.code.clone()
-    } else {
+    let reason = if !s.reason.trim().is_empty() {
         s.reason.clone()
+    } else if s.code.trim() == "P" {
+        // Nasdaq's status code for a volatility pause; as a *reason*, `P` is NYSE's news pending.
+        "LUDP".to_owned()
+    } else {
+        s.code.clone()
     };
     Some(crate::alerts::eval::Input::Status {
         symbol: symbol.clone(),
@@ -7815,6 +7818,41 @@ pub(crate) fn status_input(s: &market_events::Status) -> Option<crate::alerts::e
         session: market_events::classify(s.event_ts).map(|x| (x.date, x.kind)),
         reason,
     })
+}
+
+#[cfg(test)]
+mod status_input_tests {
+    use super::status_input;
+    use crate::alerts::eval::Input;
+    use crate::alerts::halts::reason_label;
+    use market_events::{Source, Status, StatusKind, Tape, UnixNanos};
+
+    fn label(code: &str, reason: &str, tape: Tape) -> String {
+        let s = Status {
+            symbol: Some("ABCD".into()),
+            event_ts: UnixNanos::from_millis(1_766_000_000_000),
+            receive_ts: None,
+            source: Source::AlpacaSip,
+            kind: StatusKind::Halt,
+            code: code.into(),
+            reason: reason.into(),
+            tape,
+        };
+        let Some(Input::Status { reason, .. }) = status_input(&s) else {
+            panic!("not a halt")
+        };
+        reason_label(&reason)
+    }
+
+    /// `P` is news pending as NYSE's reason, and a volatility pause as Nasdaq's status code.
+    #[test]
+    fn p_is_read_by_the_field_it_came_in() {
+        assert_eq!(label("2", "P", Tape::A), "News pending");
+        assert_eq!(label("2", "M", Tape::A), "LULD pause");
+        assert_eq!(label("P", "", Tape::C), "LULD pause");
+        assert_eq!(label("H", "LUDP", Tape::C), "LULD pause");
+        assert_eq!(label("H", "", Tape::C), "Trading halt");
+    }
 }
 
 /// The status lane (`market_providers::alpaca_stream::client`, "Status lane"): each halt and
