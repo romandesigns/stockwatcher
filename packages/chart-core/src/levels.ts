@@ -428,8 +428,28 @@ export function layoutOpeningRanges(model: ChartModel, ranges: readonly OpeningR
   return out;
 }
 
-/** Halts (under the candles) and the HALTED badge. */
-export function layoutHalts(model: ChartModel, halts: readonly Halt[], now: number | null, theme: ChartTheme): DisplayList {
+const HALT_BADGE_H = 22;
+
+/**
+ * Where the HALTED badge goes (its top): under everything the top of the plot holds, whether or
+ * not it is showing, so the badge never jumps when one appears: the host's price readout and the
+ * indicator legend's rows, the halts' own labels, and the row of off-screen level tags. Then
+ * further down past any tag in its way. (YSXT, 2026-12-17: the badge sat on the open / high / low
+ * / close row and neither could be read.)
+ */
+function haltBadgeTop(model: ChartModel, x: number, w: number, avoid: readonly TagRect[]): number {
+  const { plot } = model.geometry;
+  const { legendTop, topRightInset, fontSize } = model.options;
+  let y = plot.y + Math.max(legendTop, model.legendHeight, topRightInset + HALT_LABEL_Y + fontSize + 2, topRightInset + EDGE_ROW_Y + TAG_H / 2) + 4;
+  // Top to bottom, so stepping past one tag meets the next.
+  for (const t of [...avoid].sort((a, b) => a.y - b.y)) {
+    if (t.x < x + w && x < t.x + t.w && t.y < y + HALT_BADGE_H && y < t.y + t.h) y = t.y + t.h + 2;
+  }
+  return Math.max(plot.y, Math.min(y, plot.y + plot.h - HALT_BADGE_H));
+}
+
+/** Halts (under the candles) and the HALTED badge, which keeps off `avoid` (the level tags). */
+export function layoutHalts(model: ChartModel, halts: readonly Halt[], now: number | null, theme: ChartTheme, avoid: readonly TagRect[] = []): DisplayList {
   const out: DisplayList = [];
   const g = model.geometry;
   const plot = g.plot;
@@ -445,18 +465,22 @@ export function layoutHalts(model: ChartModel, halts: readonly Halt[], now: numb
     const len = h.end === null ? (now !== null ? now - h.start : null) : h.end - h.start;
     const text = `HALT${h.reason ? ` ${h.reason}` : ""}${len !== null ? ` · ${duration(len)}` : ""}`;
     // A row down from the top edge, where an off-screen LULD band's tag is pinned.
-    out.push({ kind: "text", x: x0 + 5, y: plot.y + 24 + model.options.topRightInset, text, fill: theme.haltText, fontSize: fs, fontFamily: theme.fontMono, fontWeight: 600, align: "left", baseline: "top", layer: "overlay" });
+    out.push({ kind: "text", x: x0 + 5, y: plot.y + HALT_LABEL_Y + model.options.topRightInset, text, fill: theme.haltText, fontSize: fs, fontFamily: theme.fontMono, fontWeight: 600, align: "left", baseline: "top", layer: "overlay" });
   }
   const ongoing = halts.find((h) => h.end === null);
   if (ongoing) {
     // A LULD pause says when it should reopen, or that it was extended (no new time is known). The
     // server decides both (halts.reopen.v1); from an older one the badge is as it was.
     const next = ongoing.extended ? " · extended" : ongoing.reopenEst !== undefined ? ` · reopens ~${formatEtTime(ongoing.reopenEst, false)}` : "";
-    const text = `HALTED${now !== null ? ` · ${duration(now - ongoing.start)}` : ""}${next}`;
-    const w = Math.ceil(text.length * (fs + 1) * 0.62) + 20;
+    const badgeW = (text: string) => Math.ceil(text.length * (fs + 1) * 0.62) + 20;
+    let text = `HALTED${now !== null ? ` · ${duration(now - ongoing.start)}` : ""}${next}`;
+    // On a narrow chart the time so far is left to the halt's own label, not stretched across the candles.
+    if (next && badgeW(text) > plot.w * 0.75) text = `HALTED${next}`;
+    const w = badgeW(text);
     const cx = plot.x + plot.w / 2;
-    out.push({ kind: "rect", x: cx - w / 2, y: plot.y + 8, w, h: 22, radius: 11, fill: theme.haltText, layer: "crosshair" });
-    out.push({ kind: "text", x: cx, y: plot.y + 19, text, fill: theme.onTag, fontSize: fs + 1, fontFamily: theme.fontMono, fontWeight: 700, align: "center", baseline: "middle", layer: "crosshair" });
+    const y = haltBadgeTop(model, cx - w / 2, w, avoid);
+    out.push({ kind: "rect", x: cx - w / 2, y, w, h: HALT_BADGE_H, radius: 11, fill: theme.haltText, layer: "crosshair" });
+    out.push({ kind: "text", x: cx, y: y + HALT_BADGE_H / 2, text, fill: theme.onTag, fontSize: fs + 1, fontFamily: theme.fontMono, fontWeight: 700, align: "center", baseline: "middle", layer: "crosshair" });
   }
   return out;
 }
@@ -526,6 +550,10 @@ interface KeyLevelPlacement {
 const KEY_LEVEL_ODDS: Partial<Record<KeyLevelId, OddsLevelId>> = { pmHigh: "pmHigh", pmLow: "pmLow", open: "open", prevClose: "prevClose" };
 
 const TAG_H = 16;
+/** The middle of the row of off-screen level tags, from the plot's top. */
+const EDGE_ROW_Y = 30;
+/** The top of a halt's own label, from the plot's top. */
+const HALT_LABEL_Y = 24;
 const tagW = (text: string, fs: number) => Math.ceil(text.length * fs * 0.62) + 10;
 
 /**
@@ -570,7 +598,7 @@ function placeKeyLevels(model: ChartModel, levels: readonly KeyLevel[], luld: re
       edges.push(tag);
     }
   };
-  row([...above].reverse(), plot.y + 30 + model.options.topRightInset, "↑");
+  row([...above].reverse(), plot.y + EDGE_ROW_Y + model.options.topRightInset, "↑");
   row(below, plot.y + plot.h - 30, "↓");
   // Labels sit at the right end of their line (the left edge is where the drawing tools usually float).
   const placed: PlacedLevel[] = [];
@@ -700,12 +728,14 @@ export function layoutContext(model: ChartModel, ctx: ContextLayer, theme: Chart
   // Walls' tags step left past the key levels' and LULD tags, which keep their places.
   const walls = ctx.walls?.length && model.price ? ctx.walls : [];
   const wallTagList = placedWallTags(model, ctx);
+  const halted = model.price && ctx.halts.some((h) => h.end === null);
+  const tags = halted ? [...placeKeyLevels(model, ctx.levels, luldTags(model, ctx.luld, !!odds)).taken, ...wallTagList] : [];
   return [
     ...layoutOpeningRanges(model, ctx.openingRanges ?? [], theme, odds),
     ...layoutVolumeShelves(model, ctx.shelves ?? [], theme),
     ...layoutVolumeWalls(model, walls, wallTagList, theme),
     ...layoutAutoZones(model, ctx.autoZones ?? [], theme),
-    ...layoutHalts(model, ctx.halts, ctx.now, theme),
+    ...layoutHalts(model, ctx.halts, ctx.now, theme, tags),
     ...layoutKeyLevels(model, ctx.levels, theme, odds, ctx.luld),
     ...layoutLuld(model, ctx.luld, theme, odds),
     ...layoutFills(model, ctx.fills, theme),

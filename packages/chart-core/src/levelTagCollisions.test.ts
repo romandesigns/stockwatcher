@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { computeChartModel, type ChartOptions, type ChartState } from "./layout.ts";
 import { LEVEL_LABELS } from "./levelLabels.ts";
-import { layoutContext, type KeyLevel } from "./levels.ts";
+import { layoutContext, layoutHalts, type KeyLevel } from "./levels.ts";
 import { defaultViewport } from "./scale.ts";
 import { DEFAULT_CHART_THEME } from "./theme.ts";
 import { fixtureSnapshot } from "./testFixture.ts";
 import type { DisplayList, RectPrim } from "./displayList.ts";
-import type { LuldPoint, VolumeWall } from "./types.ts";
+import type { Halt, LuldPoint, VolumeWall } from "./types.ts";
 
 // Tags on the chart's right edge never overlap each other or the host's controls (owner's phone,
 // BZAI 5m, 2026-12-17: a pinned LULD tag covered the HOD tag beside it, and the PM L tag sat under
@@ -19,7 +19,7 @@ const state: ChartState = { timeframe: "5m", candles: snap.candles, gaps: snap.g
 const tagRects = (list: DisplayList) => list.filter((p): p is RectPrim => p.kind === "rect" && p.layer === "axes");
 const overlap = (a: { x: number; y: number; w: number; h: number }, b: typeof a) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 
-function scene(width: number, height: number, options: Partial<ChartOptions>) {
+function scene(width: number, height: number, options: Partial<ChartOptions>, halts: Halt[] = [], now: number | null = null) {
   const model = computeChartModel({ ...state, options }, defaultViewport(snap.candles.length), { width, height });
   const { lo, hi } = model.price!;
   const span = hi - lo;
@@ -40,7 +40,7 @@ function scene(width: number, height: number, options: Partial<ChartOptions>) {
     { kind: "hvn", lo: lo + span * 0.4, hi: lo + span * 0.5 },
     { kind: "poc", lo: lo + span * 0.44, hi: lo + span * 0.46 },
   ];
-  return { model, list: layoutContext(model, { levels, luld, walls, halts: [], fills: [], now: null }, DEFAULT_CHART_THEME) };
+  return { model, list: layoutContext(model, { levels, luld, walls, halts, fills: [], now }, DEFAULT_CHART_THEME) };
 }
 
 describe("level tags never collide", () => {
@@ -69,4 +69,39 @@ describe("level tags never collide", () => {
       expect(list.some((p) => p.kind === "text" && p.text.startsWith("↓ PML "))).toBe(true);
     });
   }
+});
+
+// The badge of an ongoing halt sat on the open / high / low / close row (YSXT, 2026-12-17).
+describe("the HALTED badge hides nothing", () => {
+  const start = snap.candles.at(-2)!.t;
+  const halt: Halt = { start, end: null, reason: "LUDP", code: "H", reopenEst: start + 300_000, extended: false };
+  for (const [width, height, options] of [
+    [240, 388, { legendTop: 26 }],
+    [320, 420, { legendTop: 18 }],
+    [390, 620, { legendTop: 18, bottomRightInset: 50 }],
+    [768, 520, { legendTop: 38, topRightInset: 34 }],
+    [1280, 640, { legendTop: 48 }],
+  ] as const) {
+    test(`${width} px wide: clear of the price readout, the halt's label and every level tag`, () => {
+      const { model, list } = scene(width, height, options, [halt], start + 272_000);
+      const plot = model.geometry.plot;
+      const badge = list.find((p): p is RectPrim => p.kind === "rect" && p.layer === "crosshair" && p.radius === 11)!;
+      expect(badge.y).toBeGreaterThanOrEqual(plot.y + options.legendTop);
+      expect(badge.x).toBeGreaterThanOrEqual(plot.x);
+      expect(badge.x + badge.w).toBeLessThanOrEqual(plot.x + plot.w);
+      expect(badge.y + badge.h).toBeLessThanOrEqual(plot.y + plot.h);
+      for (const r of tagRects(list)) expect(overlap(r, badge)).toBe(false);
+      const label = list.find((p) => p.kind === "text" && p.text.startsWith("HALT LUDP"))!;
+      expect(label.kind === "text" && label.y + model.options.fontSize <= badge.y).toBe(true);
+      const text = list.find((p) => p.kind === "text" && p.text.startsWith("HALTED"))!;
+      expect(text.kind === "text" && text.text).toContain("reopens ~");
+    });
+  }
+
+  test("a legend that wraps pushes the badge below its last row", () => {
+    const { model } = scene(390, 620, {});
+    const at = (legendHeight: number) => layoutHalts({ ...model, legendHeight }, [halt], null, DEFAULT_CHART_THEME).find((p): p is RectPrim => p.kind === "rect" && p.radius === 11)!.y;
+    expect(at(90)).toBeGreaterThanOrEqual(90);
+    expect(at(0)).toBeLessThan(90);
+  });
 });

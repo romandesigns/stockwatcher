@@ -184,6 +184,8 @@ export interface ChartModel {
   timeframeMs: number;
   inspected: number | null;
   chartType: ChartType;
+  /** Px from the plot's top that the overlay legend's rows take (with the host's readout above them); 0 without overlays. */
+  legendHeight: number;
 }
 
 /** The smallest an oscillator pane can be dragged to, and the share of the chart's height the panes may take together. */
@@ -370,7 +372,7 @@ export function computeChartModel(state: ChartState, viewport: Viewport, size: S
     const s = slots[i];
     if (s?.kind === "candle" && s.candle.v > volumeMax) volumeMax = s.candle.v;
   }
-  const model = { options, geometry, slots, index, price, priceTicks, volumeMax, timeframeMs: TIMEFRAME_MS[state.timeframe], inspected, chartType };
+  const model = { options, geometry, slots, index, price, priceTicks, volumeMax, timeframeMs: TIMEFRAME_MS[state.timeframe], inspected, chartType, legendHeight: headroom };
   // Second pass with the price column fitted to its labels (narrower than the maximum when it can be).
   if (!fitted) {
     const need = priceAxisNeed(model);
