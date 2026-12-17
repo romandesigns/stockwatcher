@@ -21,12 +21,26 @@ import { Platform } from "react-native";
 export const colors: Palette = themed(() => paletteFor(liveTheme().dark ? "dark" : "light"));
 
 /**
- * Android's system navigation bar under the app (ui/SystemNavBar.tsx): the tab bar's surface
- * (bgPanel) one step lighter, which is the row surface: #1c222a dark, #ffffff light (owner,
- * 2026-12-16: "the same colour as the tab bar but a little lighter"). Follows the theme; the bar's
- * buttons are drawn light on the dark band and dark on the light one.
+ * Android's system navigation bar under the app (ui/SystemNavBar.tsx): the screen's top surface
+ * (bg, behind the header) one tone darker, in both themes (owner, 2026-12-17: "the same color as
+ * the top part of the application, but a tone darker"; replaces the 12-16 "tab bar a little
+ * lighter", which he disliked on the phone). The palette has no surface below bg, so the tone is
+ * the bg -> bgPanel step taken once in the other direction: #090a0c dark, #dee4ea light. Derived,
+ * not literal, so it moves with the palette. Follows the theme; the buttons are drawn light on the
+ * dark band and dark on the light one.
  */
-export const systemNavBar = (): string => colors.bgRow;
+export const systemNavBar = (): string => stepDarker(colors.bg, colors.bgPanel);
+
+/** `base` moved away from `lighter` by the same distance, per channel (clamped). */
+function stepDarker(base: string, lighter: string): string {
+  const ch = (hex: string, i: number) => parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16);
+  let out = "#";
+  for (let i = 0; i < 3; i++) {
+    const v = Math.max(0, Math.min(255, 2 * ch(base, i) - ch(lighter, i)));
+    out += v.toString(16).padStart(2, "0");
+  }
+  return out;
+}
 
 /** iOS draws its keyboard light or dark; it follows the app's theme, not only the OS setting. */
 export const keyboardAppearance = (): "dark" | "light" => (liveTheme().dark ? "dark" : "light");

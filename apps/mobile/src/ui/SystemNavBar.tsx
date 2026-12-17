@@ -5,8 +5,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { systemNavBar } from "../theme";
 
-// Android's system navigation bar (the |||, ○, < buttons) in the tab bar's colour one step lighter,
-// following the theme (owner, 2026-12-16: "the same colour as the tab bar but a little lighter").
+// Android's system navigation bar (the |||, ○, < buttons) in the screen's top colour one tone
+// darker, following the theme (owner, 2026-12-17; theme.ts systemNavBar has the derivation).
 //
 // Since Android 15 every app draws edge to edge, so the system bar has no colour of its own: it is
 // whatever the app paints under it, and with 3-button navigation Android also laid a translucent
