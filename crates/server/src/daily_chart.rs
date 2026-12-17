@@ -602,7 +602,13 @@ pub fn candles(
 
 /// `chart.indicators` over daily candles: every bar is its date's regular session.
 pub fn indicators_frame(studies: &Studies, candles: &[CandleWire]) -> String {
-    crate::indicators::bars_snapshot(&studies.chart, candles, &studies.specs, studies.limit)
+    crate::indicators::bars_snapshot(
+        &studies.chart,
+        candles,
+        &studies.specs,
+        studies.limit,
+        studies.compact,
+    )
 }
 
 /// The union of the studies held on `key`, if any.

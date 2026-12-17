@@ -65,7 +65,7 @@ fn cost_and_size_over_the_fixture_day() {
         fed += d;
         worst = worst.max(d);
         frames += out.len();
-        bytes += out.iter().map(|(_, j)| j.len()).sum::<usize>();
+        bytes += out.iter().map(|m| m.json.len()).sum::<usize>();
     }
     engine.advance_clock(et(date, 20, 0, 0, 0).unwrap());
 

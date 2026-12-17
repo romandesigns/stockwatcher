@@ -566,6 +566,9 @@ pub enum OutKind {
         timeframe: Timeframe,
         rth: bool,
         json: String,
+        /// What `json` says, for a connection that merges increments (crate::chart_flow);
+        /// `None` for a whole `chart.indicators`.
+        increment: Option<crate::indicators::Increment>,
     },
     /// A `chart.levels` frame (crate::chart_context, `levels.v1`) for one chart (symbol,
     /// timeframe): the whole state, broadcast when it changed, after the chart frames of the apply
@@ -1254,6 +1257,15 @@ pub enum ControlError {
     /// The driver refused the command (e.g. the day's files could not be opened). Nothing changed.
     Rejected(String),
     Failed(String),
+}
+
+/// What a slot's `chart.snapshot` leaves out; the default is the frame every client used to get.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SnapshotShape {
+    /// `wire.compact.v1` (crate::wire_compact).
+    pub compact: bool,
+    /// The slot takes no trade rows (`tape: false`, crate::chart_flow).
+    pub no_tape: bool,
 }
 
 pub struct SnapshotOut {
@@ -4735,11 +4747,12 @@ impl Market {
             let mut out = Self::serialize(core, ups);
             // After the candle frames of the same apply, so a client has the bar before its
             // values (it joins them by `t`).
-            out.extend(indicators.into_iter().map(|(k, json)| OutKind::Indicator {
-                symbol: k.symbol,
-                timeframe: k.timeframe,
-                rth: k.rth,
-                json,
+            out.extend(indicators.into_iter().map(|m| OutKind::Indicator {
+                symbol: m.key.symbol,
+                timeframe: m.key.timeframe,
+                rth: m.key.rth,
+                json: m.json,
+                increment: m.increment,
             }));
             out.extend(context.into_iter().map(OutKind::from));
             return out;
@@ -4932,6 +4945,18 @@ impl Market {
         bin: Price,
         studies: Option<&Studies>,
     ) -> Result<SnapshotOut, SnapshotError> {
+        self.snapshot_as(symbol, tf, bin, studies, SnapshotShape::default())
+    }
+
+    /// [`Market::snapshot_with`] in the shape a slot asked for ([`SnapshotShape`]).
+    pub fn snapshot_as(
+        &self,
+        symbol: &str,
+        tf: Timeframe,
+        bin: Price,
+        studies: Option<&Studies>,
+        shape: SnapshotShape,
+    ) -> Result<SnapshotOut, SnapshotError> {
         let clock_state = self.clock();
         let clock = clock_state.as_ref().map(clock_info);
         let mut guard = self.0.core();
@@ -5003,16 +5028,34 @@ impl Market {
                 core.indicators.snapshot(&core.engine, s)
             }
         });
+        if shape.compact {
+            crate::wire_compact::compact(&mut snap);
+        }
         Ok(SnapshotOut {
             seq: core.seq,
             json: serde_json::to_string(&snap).expect("snapshot serializes"),
-            tape: core
-                .tape
-                .get(symbol)
-                .map(|r| r.iter().map(TapeEntry::json).collect())
-                .unwrap_or_default(),
+            tape: if shape.no_tape {
+                Vec::new()
+            } else {
+                Self::recent_tape(core, symbol)
+            },
             indicators,
         })
+    }
+
+    /// The symbol's latest trade rows (finished `tape.trade` frames, oldest first).
+    fn recent_tape(core: &Core, symbol: &str) -> Vec<String> {
+        core.tape
+            .get(symbol)
+            .map(|r| r.iter().map(TapeEntry::json).collect())
+            .unwrap_or_default()
+    }
+
+    /// The symbol's latest trade rows and the engine seq they are current to, for a slot that
+    /// turns its tape on (`chart.tape.set`, crate::chart_flow).
+    pub fn tape_snapshot(&self, symbol: &str) -> (u64, Vec<String>) {
+        let core = self.0.core();
+        (core.seq, Self::recent_tape(&core, symbol))
     }
 
     /// The daily history of this market's archive (crate::daily_chart), when it has one.
@@ -5132,6 +5175,7 @@ impl Market {
                     timeframe: tf,
                     rth,
                     json,
+                    increment: None,
                 },
             })
             .collect();
@@ -5294,6 +5338,17 @@ impl Market {
         let out = serde_json::to_string(&u).expect("wire types serialize");
         self.frames().put_frame(item, bin, out.clone());
         out
+    }
+
+    /// [`Market::chart_frame`] for a frame merged from several (crate::chart_flow), the newest at
+    /// `seq`: its rows name the bins touched, whose totals are read here.
+    pub fn chart_frame_at(&self, update: &ChartUpdate, seq: u64, bin: Price) -> String {
+        let read = crate::profile_frames::profile_of(update)
+            .filter(|(_, rows)| !rows.is_empty())
+            .and_then(|(session, _)| session.parse::<SessionId>().ok())
+            .and_then(|s| self.profile_read(update.symbol(), s, bin, seq));
+        let u = crate::profile_frames::build(update, bin, read.as_ref());
+        serde_json::to_string(&u).expect("wire types serialize")
     }
 
     fn frames(&self) -> std::sync::MutexGuard<'_, crate::profile_frames::FrameCache> {

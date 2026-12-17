@@ -95,6 +95,18 @@
 //!   the header of crate::indicators. A lag, a seek or a day switch resends `chart.indicators`
 //!   with the snapshot, as for the candles.
 //!
+//! Coalesced chart frames and the tape opt-in (`chart.coalesce.v1`, crate::chart_flow):
+//! - `chart.subscribe` takes `coalesce` (ms, 50–1000; absent or 0 = one frame per print): the
+//!   slot's candle, indicator and levels frames go out merged, at most once per interval, and
+//!   leave the client in the state the per-print frames would have. `tape: false` = no trade rows.
+//! - client `chart.tape.set {id?, tape}` turns a held slot's trade rows on (answered with the
+//!   recent rows) or off. A coalesced slot's rows come as `tape.batch {symbol, recent?, rows}`.
+//! - A chart two slots share is per print while either of them is.
+//!
+//! Compact snapshots (`wire.compact.v1`, crate::wire_compact): `compact: true` on
+//! `chart.subscribe` leaves derivable `tNs` twins out of the slot's `chart.snapshot` and
+//! `chart.indicators`, and rounds the latter's values to 7 significant digits.
+//!
 //! Session schedule (`sessions.v1`; chart_engine::wire::ChartSnapshot::sessions): every
 //! `chart.snapshot` carries `sessions`, the NYSE calendar's sessions for each trading date its
 //! candles span plus the next one (early closes: regular to 13:00, after-hours to 17:00),
@@ -468,6 +480,22 @@ enum ClientMessage {
         /// absent = every bar.
         #[serde(default)]
         limit: Option<u32>,
+        /// Merge the slot's frames over this many ms (`chart.coalesce.v1`); absent = per print.
+        #[serde(default)]
+        coalesce: Option<u32>,
+        /// `false` = no trade rows (`chart.coalesce.v1`); absent = rows.
+        #[serde(default)]
+        tape: Option<bool>,
+        /// Compact snapshots (`wire.compact.v1`); absent = full.
+        #[serde(default)]
+        compact: Option<bool>,
+    },
+    /// A held slot's trade rows on or off (`chart.coalesce.v1`).
+    #[serde(rename = "chart.tape.set")]
+    ChartTapeSet {
+        #[serde(default)]
+        id: Option<String>,
+        tape: bool,
     },
     #[serde(rename = "chart.indicators.set")]
     ChartIndicatorsSet {
@@ -1161,6 +1189,15 @@ struct Sub {
     /// another slot after it.
     lvl_seq: u64,
     zone_seq: u64,
+    /// How long the slot's frames may be held to be merged (crate::chart_flow); `None` = per
+    /// print, what every client that does not ask gets.
+    coalesce: Option<Duration>,
+    /// Whether the slot takes trade rows.
+    tape: bool,
+    /// Trade rows with `seq` <= this are already in the slot's last `tape.batch` of recent rows.
+    tape_seq: u64,
+    /// The slot takes compact snapshots (crate::wire_compact).
+    compact: bool,
     /// Keeps this symbol's chart increments broadcast while the slot exists
     /// ([`crate::market::Market::chart_watch`]). Taken before the snapshot.
     _watch: crate::market::ChartWatch,
@@ -1181,6 +1218,39 @@ impl Sub {
             Some(ContextKey::Zones(k)) => Some(k),
             _ => None,
         }
+    }
+}
+
+/// How long a frame for `slots` may be held: the shortest they ask for, and not at all when one
+/// of them takes its frames per print (or there is none).
+fn hold_for<'a>(slots: impl IntoIterator<Item = &'a Sub>) -> Option<Duration> {
+    slots
+        .into_iter()
+        .map(|s| s.coalesce)
+        .reduce(|a, b| a.zip(b).map(|(a, b)| a.min(b)))
+        .flatten()
+}
+
+/// Sends everything the connection holds back (crate::chart_flow). Before any snapshot other than
+/// a resync's: a held frame is older than the snapshot and must not follow it.
+async fn flush(
+    socket: &mut WebSocket,
+    market: &Market,
+    flow: &mut crate::chart_flow::Coalescer,
+) -> bool {
+    for frame in flow.take(market) {
+        if !send_text(socket, frame).await {
+            return false;
+        }
+    }
+    true
+}
+
+/// Every slot on `symbol` now has the trade rows up to `seq` (a `tape.batch` of recent rows goes
+/// to all of them: clients route rows by symbol).
+fn mark_tape(subs: &mut [Sub], symbol: &str, seq: u64) {
+    for s in subs.iter_mut().filter(|s| s.symbol == symbol) {
+        s.tape_seq = seq;
     }
 }
 
@@ -1338,12 +1408,14 @@ fn search_error(code: &str, message: &str, id: &str) -> String {
 /// Sends a snapshot and the recent tape for `sub`, and records its sequence. With `studies`
 /// (the union for the slot's chart key, `chart_studies`), their `chart.indicators` goes right
 /// after the candles at the same seq; the caller then marks the chart key's other slots
-/// (`mark_indicators`) with the slot's `ind_seq`.
+/// (`mark_indicators`) with the slot's `ind_seq`. `tape`: send the recent trade rows (the slot,
+/// or one sharing its chart, takes them).
 async fn send_snapshot(
     socket: &mut WebSocket,
     market: &Market,
     sub: &mut Sub,
     studies: Option<&Studies>,
+    tape: bool,
 ) -> bool {
     if sub.timeframe == Timeframe::H1 {
         // The 1h chart's earlier sessions are read from the archive on a blocking thread, once
@@ -1355,7 +1427,11 @@ async fn send_snapshot(
         let (m, symbol) = (market.clone(), sub.symbol.clone());
         let _ = tokio::task::spawn_blocking(move || m.daily_warm(&symbol)).await;
     }
-    match market.snapshot_with(&sub.symbol, sub.timeframe, sub.bin, studies) {
+    let shape = crate::market::SnapshotShape {
+        compact: sub.compact,
+        no_tape: !tape,
+    };
+    match market.snapshot_as(&sub.symbol, sub.timeframe, sub.bin, studies, shape) {
         Ok(s) => {
             sub.seq = s.seq;
             if s.indicators.is_some() {
@@ -1368,6 +1444,12 @@ async fn send_snapshot(
                 && !send_text(socket, json).await
             {
                 return false;
+            }
+            if tape && sub.coalesce.is_some() {
+                // One frame for the list, and the rows up to it are not sent again.
+                sub.tape_seq = s.seq;
+                let batch = crate::chart_flow::tape_batch(&sub.symbol, true, &s.tape);
+                return send_text(socket, batch).await;
             }
             for row in s.tape {
                 if !send_text(socket, row).await {
@@ -1442,8 +1524,13 @@ async fn resnapshot(
             continue;
         }
         let union = chart.as_ref().map(|c| chart_studies(subs.iter(), c));
-        if !send_snapshot(socket, market, &mut subs[i], union.as_ref()).await {
+        let tape = subs.iter().any(|s| s.tape && s.same_chart(&subs[i]));
+        if !send_snapshot(socket, market, &mut subs[i], union.as_ref(), tape).await {
             return false;
+        }
+        if tape && subs[i].coalesce.is_some() {
+            let (symbol, seq) = (subs[i].symbol.clone(), subs[i].tape_seq);
+            mark_tape(subs, &symbol, seq);
         }
         if let Some(c) = chart {
             let seq = subs[i].ind_seq;
@@ -1632,6 +1719,8 @@ async fn session(mut socket: WebSocket, state: AppState) {
             crate::detection::DELTA_FEATURE,
             crate::movers::SESSION_FEATURE,
             crate::market::SCOPE_FEATURE,
+            crate::chart_flow::FEATURE,
+            crate::wire_compact::FEATURE,
         ],
     };
     // Subscribed before the paper snapshot below, so no change can fall between the two (at
@@ -1664,6 +1753,8 @@ async fn session(mut socket: WebSocket, state: AppState) {
         return;
     }
     let mut subs: Vec<Sub> = Vec::new();
+    // Chart frames held to be merged (`chart.coalesce.v1`); stays empty unless a slot asks.
+    let mut flow = crate::chart_flow::Coalescer::default();
     let mut quotes: Option<QuotesSub> = None;
     // Ticker searches (`quotes.search.v1`), each pushed on the connection's own 1 Hz tick, which
     // only runs while one is open.
@@ -1711,6 +1802,11 @@ async fn session(mut socket: WebSocket, state: AppState) {
         tokio::select! {
             Some(frame) = direct_rx.recv() => {
                 if !send_text(&mut socket, frame).await {
+                    break;
+                }
+            }
+            _ = tokio::time::sleep_until(flow.due().unwrap_or_else(Instant::now)), if !flow.is_empty() => {
+                if !flush(&mut socket, &market, &mut flow).await {
                     break;
                 }
             }
@@ -1835,6 +1931,8 @@ async fn session(mut socket: WebSocket, state: AppState) {
                             _ => true,
                         },
                         OutKind::Resync => {
+                            // Every chart is resent below, rows and all.
+                            flow.clear();
                             (match quotes.as_mut() {
                                 Some(q) => send_quotes_snapshot(&mut socket, &market, q).await,
                                 None => true,
@@ -1865,20 +1963,32 @@ async fn session(mut socket: WebSocket, state: AppState) {
                         // Live: a symbol's archived history just went into the engine; a slot
                         // showing it had an empty chart (crate::history).
                         OutKind::Loaded(symbol) => {
+                            flow.drop_symbol(symbol);
                             send_snapshots_of(&mut socket, &market, &mut subs, symbol).await
                         }
                         // Indicator values: once per connection, if any slot on this chart key holds
                         // studies and has not already got them in its `chart.indicators`. Keys a
                         // slot did not ask for ride along; the client ignores them.
-                        OutKind::Indicator { symbol, timeframe, rth, json } => {
-                            if !subs.iter().any(|s| s.wants_indicators(symbol, *timeframe, *rth) && o.seq > s.ind_seq) {
+                        OutKind::Indicator { symbol, timeframe, rth, json, increment } => {
+                            let wanting = || subs.iter().filter(|s| s.wants_indicators(symbol, *timeframe, *rth));
+                            if !wanting().any(|s| o.seq > s.ind_seq) {
                                 true
+                            } else if let Some(inc) = increment
+                                && let Some(every) = hold_for(wanting())
+                            {
+                                flow.indicator(&ChartKey { symbol: symbol.clone(), timeframe: *timeframe, rth: *rth }, inc, every);
+                                true
+                            } else if !flush(&mut socket, &market, &mut flow).await {
+                                // A whole `chart.indicators` follows what is held, never precedes it.
+                                false
                             } else if json.starts_with(crate::indicators::SNAPSHOT_PREFIX)
                                 && let chart = (ChartKey { symbol: symbol.clone(), timeframe: *timeframe, rth: *rth })
-                                && chart_studies(subs.iter(), &chart).limit.is_some()
+                                && let union = chart_studies(subs.iter(), &chart)
+                                && (union.limit.is_some() || union.compact)
                             {
-                                // A deep revision's snapshot carries every bar; this socket asked
-                                // for fewer (`limit`), so it gets its own, as on a resync.
+                                // A deep revision's snapshot carries every bar in full; this
+                                // socket asked for fewer (`limit`) or for compact ones, so it
+                                // gets its own, as on a resync.
                                 send_indicators(&mut socket, &market, &mut subs, &chart).await
                             } else {
                                 send_text(&mut socket, json.clone()).await
@@ -1887,8 +1997,14 @@ async fn session(mut socket: WebSocket, state: AppState) {
                         // Levels and zones: once per connection, if a slot on that chart asked and
                         // has not already got this state in its own snapshot.
                         OutKind::Levels { key, json } => {
-                            if subs.iter().any(|s| s.levels_key() == Some(key) && o.seq > s.lvl_seq) {
-                                send_text(&mut socket, json.clone()).await
+                            let on = || subs.iter().filter(|s| s.levels_key() == Some(key));
+                            if on().any(|s| o.seq > s.lvl_seq) {
+                                if let Some(every) = hold_for(on()) {
+                                    flow.levels(key, json, every);
+                                    true
+                                } else {
+                                    send_text(&mut socket, json.clone()).await
+                                }
                             } else {
                                 true
                             }
@@ -1907,6 +2023,7 @@ async fn session(mut socket: WebSocket, state: AppState) {
                         OutKind::Chart { symbol, .. } if !market.is_candidate(symbol) => {
                             let gone: Vec<String> = subs.iter().filter(|s| s.symbol == *symbol).map(|s| s.id.clone()).collect();
                             subs.retain(|s| s.symbol != *symbol);
+                            flow.drop_symbol(symbol);
                             if let Some(g) = &charts {
                                 g.set(subs.iter().map(|s| s.symbol.as_str()));
                             }
@@ -1925,7 +2042,19 @@ async fn session(mut socket: WebSocket, state: AppState) {
                             }
                             ok
                         }
-                        // A tape, halt or LULD row: once per symbol, whatever the slots' timeframes.
+                        // A trade row: once per symbol, to the slots that take them.
+                        OutKind::Chart { symbol, timeframe: None, update, json } if update.as_tape().is_some() => {
+                            let taking = || subs.iter().filter(|s| s.symbol == *symbol && s.tape);
+                            if !taking().any(|s| o.seq > s.seq.max(s.tape_seq)) {
+                                true
+                            } else if let Some(every) = hold_for(taking()) {
+                                flow.tape(symbol, json, every);
+                                true
+                            } else {
+                                send_text(&mut socket, json.clone()).await
+                            }
+                        }
+                        // A halt or LULD row: once per symbol, whatever the slots' timeframes.
                         OutKind::Chart { symbol, timeframe: None, json, .. } => {
                             if subs.iter().any(|s| s.symbol == *symbol && o.seq > s.seq) {
                                 send_text(&mut socket, json.clone()).await
@@ -1945,6 +2074,11 @@ async fn session(mut socket: WebSocket, state: AppState) {
                             }
                             let mut ok = true;
                             for bin in bins {
+                                let on = subs.iter().filter(|s| s.symbol == *symbol && s.timeframe == *tf && s.bin == bin);
+                                if let Some(every) = hold_for(on) {
+                                    flow.chart(symbol, *tf, bin, o.seq, update, every);
+                                    continue;
+                                }
                                 if !send_text(&mut socket, market.chart_frame(&o, update, json, bin)).await {
                                     ok = false;
                                     break;
@@ -1962,6 +2096,8 @@ async fn session(mut socket: WebSocket, state: AppState) {
                         // the tape cleared by each chart snapshot). The snapshots are taken after
                         // this, so the increments they already hold are dropped by seq as usual.
                         feed = feed.resubscribe();
+                        // Every chart is resent below.
+                        flow.clear();
                         lags += 1;
                         if lags.is_power_of_two() {
                             tracing::info!(skipped = n, lags, "ws client lagged; resyncing with a snapshot");
@@ -2146,12 +2282,17 @@ async fn session(mut socket: WebSocket, state: AppState) {
                 let reply = match serde_json::from_str::<ClientMessage>(&text) {
                     Ok(ClientMessage::Ping { ts }) => Some(ServerMessage::Pong { ts }),
                     Ok(ClientMessage::Pong { .. }) => None,
-                    Ok(ClientMessage::ChartSubscribe { symbol, timeframe, profile_bin, id, indicators, rth, levels, zones, limit }) => {
+                    Ok(ClientMessage::ChartSubscribe { symbol, timeframe, profile_bin, id, indicators, rth, levels, zones, limit, coalesce, tape, compact }) => {
+                        // What is held is older than the snapshot about to go out.
+                        if !flush(&mut socket, &market, &mut flow).await {
+                            break;
+                        }
                         let id = id.unwrap_or_default();
+                        let compact = compact == Some(true);
                         let held = subs.iter().position(|s| s.id == id);
                         let symbol = symbol.trim().to_ascii_uppercase();
                         let studies = crate::indicators::parse_request(&symbol, timeframe, indicators.as_ref(), rth)
-                            .map(|st| st.map(|st| st.with_limit(limit)));
+                            .map(|st| st.map(|st| st.with_limit(limit).with_compact(compact)));
                         if id.chars().count() > MAX_CHART_ID {
                             Some(ServerMessage::Error {
                                 code: "bad_request",
@@ -2193,6 +2334,10 @@ async fn session(mut socket: WebSocket, state: AppState) {
                                         zones: (zones == Some(true)).then(|| market.context_acquire(ContextKey::Zones(ChartKey { symbol: symbol.clone(), timeframe, rth: rth.unwrap_or(false) }))),
                                         lvl_seq: 0,
                                         zone_seq: 0,
+                                        coalesce: crate::chart_flow::interval(coalesce),
+                                        tape: tape != Some(false),
+                                        tape_seq: 0,
+                                        compact,
                                     };
                                     // With the other slots' studies on the same chart key (not
                                     // the one this replaces): see `Sub::ind_seq`.
@@ -2201,8 +2346,12 @@ async fn session(mut socket: WebSocket, state: AppState) {
                                         let others = subs.iter().enumerate().filter(|(i, _)| Some(*i) != held).map(|(_, o)| o);
                                         chart_studies(others.chain([&s]), c)
                                     });
-                                    if !send_snapshot(&mut socket, &market, &mut s, union.as_ref()).await {
+                                    let rows = s.tape;
+                                    if !send_snapshot(&mut socket, &market, &mut s, union.as_ref(), rows).await {
                                         break;
+                                    }
+                                    if rows && s.coalesce.is_some() {
+                                        mark_tape(&mut subs, &s.symbol, s.tape_seq);
                                     }
                                     if let Some(c) = &chart {
                                         mark_indicators(&mut subs, c, s.ind_seq);
@@ -2244,6 +2393,9 @@ async fn session(mut socket: WebSocket, state: AppState) {
                         }
                     }
                     Ok(ClientMessage::ChartIndicatorsSet { id, indicators, rth, zones, limit }) => {
+                        if !flush(&mut socket, &market, &mut flow).await {
+                            break;
+                        }
                         let id = id.unwrap_or_default();
                         match subs.iter().position(|s| s.id == id) {
                             None => {
@@ -2256,7 +2408,7 @@ async fn session(mut socket: WebSocket, state: AppState) {
                                 let s = &mut subs[i];
                                 match crate::indicators::parse_request(&s.symbol, s.timeframe, Some(&indicators), rth) {
                                     Ok(st) => {
-                                        let st = st.map(|st| st.with_limit(limit));
+                                        let st = st.map(|st| st.with_limit(limit).with_compact(s.compact));
                                         // The new lease is taken before the old one goes, so the
                                         // studies both lists share keep their series.
                                         let lease = st.map(|st| market.indicators_acquire(st));
@@ -2294,8 +2446,39 @@ async fn session(mut socket: WebSocket, state: AppState) {
                         }
                         None
                     }
+                    Ok(ClientMessage::ChartTapeSet { id, tape }) => {
+                        let id = id.unwrap_or_default();
+                        if !flush(&mut socket, &market, &mut flow).await {
+                            break;
+                        }
+                        match subs.iter_mut().find(|s| s.id == id) {
+                            None => {
+                                let frame = chart_error("bad_request", "no chart in this slot", "", &id);
+                                if !send_text(&mut socket, frame).await {
+                                    break;
+                                }
+                            }
+                            Some(s) => {
+                                let on = tape && !s.tape;
+                                s.tape = tape;
+                                if on {
+                                    let symbol = s.symbol.clone();
+                                    let (seq, rows) = market.tape_snapshot(&symbol);
+                                    mark_tape(&mut subs, &symbol, seq);
+                                    if !send_text(&mut socket, crate::chart_flow::tape_batch(&symbol, true, &rows)).await {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        None
+                    }
                     Ok(ClientMessage::ChartUnsubscribe { id }) => {
                         let id = id.unwrap_or_default();
+                        // So nothing held outlives the slot it was held for.
+                        if !flush(&mut socket, &market, &mut flow).await {
+                            break;
+                        }
                         subs.retain(|s| s.id != id);
                         None
                     }

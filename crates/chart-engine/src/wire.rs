@@ -33,13 +33,22 @@ use crate::quality::DataQuality;
 use crate::timeframe::Timeframe;
 use serde::{Deserialize, Serialize};
 
+/// A bar time's ns twin left out of the JSON, for a client that asked for compact snapshots
+/// (`wire.compact.v1`, crates/server/src/wire_compact.rs). The engine never sets it, so a frame
+/// nobody compacted serializes as it always did.
+pub const NS_OMITTED: i64 = i64::MIN;
+
+fn ns_omitted(ns: &i64) -> bool {
+    *ns == NS_OMITTED
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CandleWire {
     /// Interval start, epoch ms.
     pub t: i64,
     /// Interval start, exchange-time ns (module docs).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "ns_omitted")]
     pub t_ns: i64,
     pub o: f64,
     pub h: f64,
@@ -70,12 +79,12 @@ pub struct GapWire {
     /// First missing interval start, epoch ms.
     pub t: i64,
     /// `t` in exchange-time ns (module docs).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "ns_omitted")]
     pub t_ns: i64,
     /// Exclusive end (start of the next interval that has data), epoch ms.
     pub end: i64,
     /// `end` in exchange-time ns.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "ns_omitted")]
     pub end_ns: i64,
     pub reason: GapReason,
     /// Volume inside the gap (non-zero only for `volume_only_trades`).

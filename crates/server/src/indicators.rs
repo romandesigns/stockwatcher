@@ -108,6 +108,9 @@ pub struct Studies {
     /// the series are still built over every retained bar, so each value is exactly the one an
     /// unlimited snapshot carries (an EMA cut at the frame's edge would otherwise re-seed there).
     pub limit: Option<usize>,
+    /// The client takes compact snapshots (`wire.compact.v1`, crate::wire_compact): no `tNs`, and
+    /// the values rounded to 7 significant digits. The series themselves are never rounded.
+    pub compact: bool,
 }
 
 impl Studies {
@@ -124,6 +127,7 @@ impl Studies {
             chart,
             specs,
             limit: None,
+            compact: false,
         }
     }
 
@@ -131,6 +135,12 @@ impl Studies {
     /// of a handful of bars would only make the client ask again at once.
     pub fn with_limit(mut self, limit: Option<u32>) -> Self {
         self.limit = limit.map(|n| (n as usize).max(MIN_LIMIT));
+        self
+    }
+
+    /// Whether the slot asked for compact snapshots ([`Studies::compact`]).
+    pub fn with_compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
         self
     }
 
@@ -146,7 +156,12 @@ impl Studies {
     pub fn union<'a>(chart: ChartKey, of: impl IntoIterator<Item = &'a Studies>) -> Self {
         let mut specs: Vec<IndicatorSpec> = Vec::new();
         let mut limit = Some(0);
+        // Compact only when every slot on the socket takes it.
+        let mut compact = true;
+        let mut any = false;
         for st in of {
+            any = true;
+            compact &= st.compact;
             for s in &st.specs {
                 if !specs.iter().any(|x| x.key() == s.key()) {
                     specs.push(*s);
@@ -159,6 +174,7 @@ impl Studies {
             specs,
             // No slot at all: nothing to limit.
             limit: limit.filter(|&n| n > 0),
+            compact: any && compact,
         }
     }
 }
@@ -213,8 +229,10 @@ struct SnapshotWire<'a> {
     rth: bool,
     t: Vec<i64>,
     /// `t` in exchange-time ns (`times.ns.v1`): [`bar_ns`].
-    #[serde(rename = "tNs")]
-    t_ns: Vec<i64>,
+    /// Left out of a compact frame ([`Studies::compact`]): every bar starts on a whole second,
+    /// so the twin is `t` × 1e6 by construction and the client loses nothing.
+    #[serde(rename = "tNs", skip_serializing_if = "Option::is_none")]
+    t_ns: Option<Vec<i64>>,
     studies: Vec<StudyWire<'a>>,
     /// Older bars were left out ([`Studies::limit`]): the client must ignore increments for bars
     /// before `t[0]` rather than insert them (a revision of a bar it was never sent).
@@ -222,7 +240,7 @@ struct SnapshotWire<'a> {
     truncated: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 struct PointWire {
     t: i64,
     #[serde(rename = "tNs")]
@@ -230,11 +248,13 @@ struct PointWire {
     v: BTreeMap<String, Vec<Option<f64>>>,
 }
 
-#[derive(Serialize)]
-struct IncrementWire<'a> {
+/// A `chart.indicator` (module docs). Kept beside its JSON on the broadcast so a connection that
+/// coalesces its chart frames (crate::chart_flow) can merge several without parsing them back.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Increment {
     #[serde(rename = "type")]
     kind: &'static str,
-    symbol: &'a str,
+    symbol: String,
     timeframe: Timeframe,
     rth: bool,
     points: Vec<PointWire>,
@@ -242,6 +262,49 @@ struct IncrementWire<'a> {
     removed: Vec<i64>,
     #[serde(rename = "removedNs", skip_serializing_if = "Vec::is_empty")]
     removed_ns: Vec<i64>,
+}
+
+impl Increment {
+    pub fn json(&self) -> String {
+        serde_json::to_string(self).expect("indicator frames serialize")
+    }
+
+    /// Folds a later increment of the same chart key into this one: a client applying the result
+    /// ends where applying both in order would. A frame drops its `removed` bars before it
+    /// upserts its points, so a bar the later one removes loses the points held for it here, and
+    /// a bar removed here and drawn again later stays in both lists (dropped, then inserted anew
+    /// without the values it had before).
+    pub fn merge(&mut self, later: &Increment) {
+        for (&t, &ns) in later.removed.iter().zip(&later.removed_ns) {
+            if let Ok(i) = self.points.binary_search_by_key(&t, |p| p.t) {
+                self.points.remove(i);
+            }
+            if let Err(i) = self.removed.binary_search(&t) {
+                self.removed.insert(i, t);
+                self.removed_ns.insert(i, ns);
+            }
+        }
+        for p in &later.points {
+            match self.points.binary_search_by_key(&p.t, |x| x.t) {
+                Ok(i) => {
+                    let held = &mut self.points[i].v;
+                    for (k, v) in &p.v {
+                        held.insert(k.clone(), v.clone());
+                    }
+                }
+                Err(i) => self.points.insert(i, p.clone()),
+            }
+        }
+    }
+}
+
+/// One chart key an apply moved: what [`IndicatorRegistry::on_updates`] publishes.
+#[derive(Debug)]
+pub struct Moved {
+    pub key: ChartKey,
+    pub json: String,
+    /// The increment `json` serializes; `None` when `json` is a whole `chart.indicators`.
+    pub increment: Option<Increment>,
 }
 
 /// A bar time in exchange ns. Indicator bars are candles, which start on whole seconds, so the
@@ -260,8 +323,9 @@ fn snapshot_json<'a>(
     chart: &ChartKey,
     series: impl Iterator<Item = (&'a String, &'a IndicatorSeries)>,
     limit: Option<usize>,
+    compact: bool,
 ) -> String {
-    frame_json("chart.indicators", None, chart, series, limit)
+    frame_json("chart.indicators", None, chart, series, limit, compact)
 }
 
 /// [`snapshot_json`] under another frame `kind`, with an optional `day`.
@@ -271,7 +335,17 @@ fn frame_json<'a>(
     chart: &ChartKey,
     series: impl Iterator<Item = (&'a String, &'a IndicatorSeries)>,
     limit: Option<usize>,
+    compact: bool,
 ) -> String {
+    let value = |x: f64| {
+        opt(x).map(|x| {
+            if compact {
+                crate::wire_compact::round7(x)
+            } else {
+                x
+            }
+        })
+    };
     let series: Vec<(&String, &IndicatorSeries)> = series.collect();
     let len = series.first().map_or(0, |(_, s)| s.len());
     // The first bar sent; `from` and `values` below count from it.
@@ -291,7 +365,7 @@ fn frame_json<'a>(
                         .unwrap_or(s.len());
                     (
                         from - skip,
-                        (from..s.len()).map(|i| opt(s.values(i)[j])).collect(),
+                        (from..s.len()).map(|i| value(s.values(i)[j])).collect(),
                     )
                 })
                 .collect()
@@ -322,7 +396,7 @@ fn frame_json<'a>(
         day,
         timeframe: chart.timeframe,
         rth: chart.rth,
-        t_ns: t.iter().map(|&t| bar_ns(t)).collect(),
+        t_ns: (!compact).then(|| t.iter().map(|&t| bar_ns(t)).collect()),
         t,
         studies,
         truncated: skip > 0,
@@ -428,7 +502,7 @@ impl IndicatorRegistry {
         if studies.specs.is_empty() {
             // A slot with every study off: an empty frame, and no chart entry nobody would
             // ever release.
-            return snapshot_json(key, std::iter::empty(), None);
+            return snapshot_json(key, std::iter::empty(), None, studies.compact);
         }
         let chart = self.charts.entry(key.clone()).or_default();
         self.symbols.insert(key.symbol.clone());
@@ -460,13 +534,14 @@ impl IndicatorRegistry {
                 .iter()
                 .filter_map(|s| series.get_key_value(&s.key())),
             studies.limit,
+            studies.compact,
         )
     }
 
     /// Folds one engine apply's increments into every computed series they touch and returns
     /// the frames to publish: per chart key that moved, a `chart.indicator`, or its whole
     /// `chart.indicators` when the increment would be too large.
-    pub fn on_updates(&mut self, ups: &[ChartUpdate]) -> Vec<(ChartKey, String)> {
+    pub fn on_updates(&mut self, ups: &[ChartUpdate]) -> Vec<Moved> {
         if self.symbols.is_empty() {
             return Vec::new();
         }
@@ -540,14 +615,14 @@ impl IndicatorRegistry {
             if points.is_empty() && removed.is_empty() {
                 continue;
             }
-            let json = if points.len() > MAX_INCREMENT_POINTS {
+            let (json, increment) = if points.len() > MAX_INCREMENT_POINTS {
                 // Every bar: it goes to every socket on the chart key. A socket whose slots
                 // asked for fewer gets its own limited snapshot instead (crate::ws).
-                snapshot_json(&key, chart.series.iter(), None)
+                (snapshot_json(&key, chart.series.iter(), None, false), None)
             } else {
-                serde_json::to_string(&IncrementWire {
+                let inc = Increment {
                     kind: "chart.indicator",
-                    symbol: &key.symbol,
+                    symbol: key.symbol.clone(),
                     timeframe: key.timeframe,
                     rth: key.rth,
                     points: points
@@ -560,10 +635,14 @@ impl IndicatorRegistry {
                         .collect(),
                     removed_ns: removed.iter().map(|&t| bar_ns(t)).collect(),
                     removed,
-                })
-                .expect("indicator frames serialize")
+                };
+                (inc.json(), Some(inc))
             };
-            out.push((key, json));
+            out.push(Moved {
+                key,
+                json,
+                increment,
+            });
         }
         out
     }
@@ -618,6 +697,7 @@ pub fn day_snapshot(
         &chart,
         series.iter().map(|(k, s)| (k, s)),
         None,
+        false,
     )
 }
 
@@ -630,6 +710,7 @@ pub fn bars_snapshot(
     bars: &[chart_engine::wire::CandleWire],
     specs: &[IndicatorSpec],
     limit: Option<usize>,
+    compact: bool,
 ) -> String {
     let input: Vec<chart_engine::indicators::Bar> = bars
         .iter()
@@ -647,7 +728,7 @@ pub fn bars_snapshot(
             series.push((key, IndicatorSeries::build(*s, input.clone(), input.len())));
         }
     }
-    snapshot_json(chart, series.iter().map(|(k, s)| (k, s)), limit)
+    snapshot_json(chart, series.iter().map(|(k, s)| (k, s)), limit, compact)
 }
 
 /// `chart.subscribe` / `chart.indicators.set` input: the slot's list (`indicators`) and whether
@@ -737,8 +818,8 @@ mod tests {
         let ups = engine.apply(&trade(10, 29, 30, 300 + 29 % 7, 100));
         let frames = reg.on_updates(&ups);
         assert_eq!(frames.len(), 1);
-        assert!(!frames[0].1.starts_with(SNAPSHOT_PREFIX), "an increment");
-        let f: Value = serde_json::from_str(&frames[0].1).unwrap();
+        assert!(!frames[0].json.starts_with(SNAPSHOT_PREFIX), "an increment");
+        let f: Value = serde_json::from_str(&frames[0].json).unwrap();
         assert_eq!(f["type"], "chart.indicator");
         assert_eq!(f["points"].as_array().unwrap().len(), 1);
         assert_eq!(
@@ -751,8 +832,63 @@ mod tests {
         assert!(
             frames
                 .iter()
-                .all(|(k, _)| k.timeframe == Timeframe::M1 && !k.rth)
+                .all(|m| m.key.timeframe == Timeframe::M1 && !m.key.rth)
         );
+    }
+
+    #[test]
+    fn merged_increments_end_where_applying_them_in_order_does() {
+        let inc = |points: &[(i64, &str, f64)], removed: &[i64]| Increment {
+            kind: "chart.indicator",
+            symbol: "SMPL".into(),
+            timeframe: Timeframe::M1,
+            rth: false,
+            points: points
+                .iter()
+                .map(|&(t, k, v)| PointWire {
+                    t,
+                    t_ns: bar_ns(t),
+                    v: BTreeMap::from([(k.to_string(), vec![Some(v)])]),
+                })
+                .collect(),
+            removed: removed.to_vec(),
+            removed_ns: removed.iter().map(|&t| bar_ns(t)).collect(),
+        };
+        // A client's fold: removed bars go first, then points upsert per bar and key.
+        type Held = BTreeMap<i64, BTreeMap<String, Vec<Option<f64>>>>;
+        let apply = |held: &mut Held, i: &Increment| {
+            for t in &i.removed {
+                held.remove(t);
+            }
+            for p in &i.points {
+                held.entry(p.t).or_default().extend(p.v.clone());
+            }
+        };
+        let seq = [
+            inc(&[(1, "a", 1.0), (2, "a", 2.0)], &[]),
+            inc(&[(2, "b", 3.0)], &[]),
+            inc(&[(2, "a", 4.0), (3, "a", 5.0)], &[1]),
+            inc(&[], &[3]),
+            // Drawn again: without the "a" it had before it was removed.
+            inc(&[(3, "b", 6.0)], &[]),
+        ];
+        for start in 0..seq.len() {
+            for end in start..seq.len() {
+                let mut base = Held::new();
+                for i in &seq[..start] {
+                    apply(&mut base, i);
+                }
+                let mut each = base.clone();
+                let mut merged = seq[start].clone();
+                apply(&mut each, &seq[start]);
+                for i in &seq[start + 1..=end] {
+                    apply(&mut each, i);
+                    merged.merge(i);
+                }
+                apply(&mut base, &merged);
+                assert_eq!(base, each, "{start}..={end}");
+            }
+        }
     }
 
     #[test]
@@ -802,8 +938,8 @@ mod tests {
         });
         let frames = reg.on_updates(&[u]);
         // What crate::ws recognises it by, to send a limited socket its own snapshot instead.
-        assert!(frames[0].1.starts_with(SNAPSHOT_PREFIX));
-        let f: Value = serde_json::from_str(&frames[0].1).unwrap();
+        assert!(frames[0].json.starts_with(SNAPSHOT_PREFIX));
+        let f: Value = serde_json::from_str(&frames[0].json).unwrap();
         assert!(f.get("truncated").is_none(), "every bar");
         assert_eq!(
             f["type"], "chart.indicators",

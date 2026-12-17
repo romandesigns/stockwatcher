@@ -2949,6 +2949,290 @@ async fn a_limit_shortens_the_indicator_snapshot_only() {
     }
 }
 
+/// What a client holds of one chart after folding its frames (packages/chart-core store.ts), and
+/// how many chart frames that took.
+#[derive(Debug, Default)]
+struct ChartModel {
+    candles: std::collections::BTreeMap<i64, Value>,
+    rows: std::collections::BTreeMap<i64, u64>,
+    figures: Value,
+    tape: Vec<Value>,
+    indicators: Option<IndicatorModel>,
+    frames: usize,
+    kinds: std::collections::BTreeMap<String, usize>,
+}
+
+impl ChartModel {
+    fn apply(&mut self, m: &Value) {
+        let kind = m["type"].as_str().unwrap_or("").to_string();
+        match kind.as_str() {
+            "chart.snapshot" => {
+                self.candles = m["candles"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| (c["t"].as_i64().unwrap(), c.clone()))
+                    .collect();
+                self.rows = snapshot_rows(m);
+                self.figures = json!([
+                    m["profile"]["total"],
+                    m["profile"]["poc"],
+                    m["profile"]["valueArea"]
+                ]);
+                self.tape.clear();
+            }
+            "chart.indicators" => self.indicators = Some(IndicatorModel::from_snapshot(m)),
+            "chart.indicator" => self.indicators.as_mut().unwrap().apply(m),
+            "chart.update" | "chart.remove" | "chart.gap" => {
+                if kind == "chart.update" {
+                    let t = m["candle"]["t"].as_i64().unwrap();
+                    self.candles.insert(t, m["candle"].clone());
+                } else if kind == "chart.remove" {
+                    self.candles.remove(&m["t"].as_i64().unwrap());
+                }
+                fold_rows(&mut self.rows, m);
+                if m.get("total").is_some() {
+                    self.figures = json!([m["total"], m["poc"], m["valueArea"]]);
+                }
+            }
+            "tape.trade" => self.tape.push(m.clone()),
+            "tape.batch" => {
+                if m["recent"] == true {
+                    self.tape.clear();
+                }
+                self.tape
+                    .extend(m["rows"].as_array().unwrap().iter().cloned());
+            }
+            _ => return,
+        }
+        self.frames += 1;
+        *self.kinds.entry(kind).or_default() += 1;
+    }
+}
+
+/// Folds `ws`'s chart frames until the market clock passes `until` and then until it is quiet.
+async fn fold_chart(ws: &mut Ws, model: &mut ChartModel, until: i64) {
+    loop {
+        let m = next(ws, |_| true).await;
+        if m["type"] == "replay.clock" && m["clock"]["now"].as_i64().unwrap() >= until {
+            break;
+        }
+        model.apply(&m);
+    }
+}
+
+async fn fold_quiet(ws: &mut Ws, model: &mut ChartModel) {
+    let chart = |m: &Value| {
+        m["type"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("chart.") || t.starts_with("tape."))
+    };
+    while let Ok(m) = tokio::time::timeout(Duration::from_millis(1500), next(ws, chart)).await {
+        model.apply(&m);
+    }
+}
+
+/// `chart.coalesce.v1`: a connection that asks for merged frames ends in exactly the state a
+/// per-print one does, through the fixture day's late correction, on far fewer frames, and its
+/// `tape.batch` rows are the per-print rows in the same order.
+#[tokio::test]
+async fn coalesced_frames_fold_to_the_per_print_state() {
+    let s = stack(&[("REPLAY_SPEED", "300"), ("REPLAY_AUTOPLAY", "0")]).await;
+    let (mut each, _) = tokio_tungstenite::connect_async(&s.url).await.unwrap();
+    send(&mut each, json!({"type": "hello", "client": "test"})).await;
+    let w = next(&mut each, is("welcome")).await;
+    for f in ["chart.coalesce.v1", "wire.compact.v1"] {
+        assert!(w["features"].as_array().unwrap().iter().any(|x| x == f));
+    }
+    let mut merged = connect(&s.url).await;
+    wait_for_replay(&mut each).await;
+    wait_for_replay(&mut merged).await;
+    let ask = json!({"type": "chart.subscribe", "id": "a", "symbol": "SMPL", "timeframe": "15s",
+                     "profileBin": 0.05, "indicators": studies_list(), "rth": false});
+    send(&mut each, ask.clone()).await;
+    let mut ask = ask;
+    ask["coalesce"] = json!(150);
+    send(&mut merged, ask).await;
+    let (mut a, mut b) = (ChartModel::default(), ChartModel::default());
+    fold_quiet(&mut each, &mut a).await;
+    fold_quiet(&mut merged, &mut b).await;
+    assert_eq!(a.candles, b.candles);
+    assert!(!a.tape.is_empty());
+    assert_eq!(a.tape, b.tape);
+
+    // Read side by side: a connection left unread would lag and resync.
+    let until = T1040 + 21 * 60_000 + 30_000;
+    send(
+        &mut each,
+        json!({"type": "replay.control", "action": "play"}),
+    )
+    .await;
+    tokio::join!(
+        fold_chart(&mut each, &mut a, until),
+        fold_chart(&mut merged, &mut b, until)
+    );
+    send(
+        &mut each,
+        json!({"type": "replay.control", "action": "pause"}),
+    )
+    .await;
+    tokio::join!(
+        fold_quiet(&mut each, &mut a),
+        fold_quiet(&mut merged, &mut b)
+    );
+    assert_eq!(
+        a.kinds["chart.snapshot"], 1,
+        "never resynced: {:?}",
+        a.kinds
+    );
+    assert_eq!(
+        b.kinds["chart.snapshot"], 1,
+        "never resynced: {:?}",
+        b.kinds
+    );
+    assert_eq!(a.candles, b.candles);
+    assert_eq!(a.rows, b.rows);
+    assert_eq!(a.figures, b.figures);
+    assert_eq!(a.indicators, b.indicators);
+    assert_eq!(a.tape.len(), b.tape.len());
+    assert_eq!(a.tape, b.tape);
+    // Each client saw only its own kind of trade frame.
+    assert!(!a.kinds.contains_key("tape.batch"), "{:?}", a.kinds);
+    assert!(!b.kinds.contains_key("tape.trade"), "{:?}", b.kinds);
+    assert!(
+        b.frames * 4 < a.frames,
+        "merged {:?} of {:?}",
+        b.kinds,
+        a.kinds
+    );
+}
+
+/// `tape: false` streams no trade rows; `chart.tape.set` brings the recent ones and then the rest,
+/// and stops them again. A client that says nothing gets them, as ever.
+#[tokio::test]
+async fn trade_rows_are_streamed_only_while_asked_for() {
+    let s = stack(&[]).await;
+    let mut ws = connect(&s.url).await;
+    wait_for_replay(&mut ws).await;
+    send(
+        &mut ws,
+        json!({"type": "chart.subscribe", "id": "a", "symbol": "SMPL", "timeframe": "1m",
+               "profileBin": 0.01, "coalesce": 150, "tape": false}),
+    )
+    .await;
+    next(&mut ws, is("chart.snapshot")).await;
+    let seen = types_for(&mut ws, Duration::from_millis(2000)).await;
+    assert!(seen.iter().any(|t| t == "chart.update"), "{seen:?}");
+    assert!(!seen.iter().any(|t| t.starts_with("tape.")), "{seen:?}");
+
+    send(
+        &mut ws,
+        json!({"type": "chart.tape.set", "id": "a", "tape": true}),
+    )
+    .await;
+    let recent = next(&mut ws, is("tape.batch")).await;
+    assert_eq!(recent["recent"], true);
+    let rows = recent["rows"].as_array().unwrap();
+    assert!(!rows.is_empty() && rows.iter().all(|r| r["type"] == "tape.trade"));
+    let mut seqs: Vec<u64> = rows.iter().map(|r| r["seq"].as_u64().unwrap()).collect();
+    for _ in 0..5 {
+        let more = next(&mut ws, is("tape.batch")).await;
+        assert!(more.get("recent").is_none());
+        for r in more["rows"].as_array().unwrap() {
+            seqs.push(r["seq"].as_u64().unwrap());
+        }
+    }
+    let mut once = seqs.clone();
+    once.dedup();
+    assert_eq!(seqs, once, "no row twice");
+
+    send(
+        &mut ws,
+        json!({"type": "chart.tape.set", "id": "a", "tape": false}),
+    )
+    .await;
+    send(&mut ws, json!({"type": "ping", "ts": 5})).await;
+    next(&mut ws, |m| m["type"] == "pong" && m["ts"] == 5).await;
+    let seen = types_for(&mut ws, Duration::from_millis(1500)).await;
+    assert!(!seen.iter().any(|t| t.starts_with("tape.")), "{seen:?}");
+
+    send(
+        &mut ws,
+        json!({"type": "chart.tape.set", "id": "nope", "tape": true}),
+    )
+    .await;
+    let e = next(&mut ws, is("error")).await;
+    assert_eq!(
+        (e["code"].as_str(), e["id"].as_str()),
+        (Some("bad_request"), Some("nope"))
+    );
+}
+
+/// `wire.compact.v1`, on the same paused chart as the full frames: the bar times' ns twins are
+/// gone and every one of them was the ms × 1e6; everything else in `chart.snapshot` is the same;
+/// each indicator value is within half a unit of the 7th significant digit of the full one. This
+/// is looser than the bit-identical contract of the full frames, on purpose and only here.
+#[tokio::test]
+async fn compact_snapshots_lose_only_derivable_times_and_digits_past_the_seventh() {
+    let s = stack(&[("REPLAY_AUTOPLAY", "0")]).await;
+    let mut ws = connect(&s.url).await;
+    wait_for_replay(&mut ws).await;
+    let mut ask = json!({"type": "chart.subscribe", "id": "a", "symbol": "SMPL", "timeframe": "15s",
+                         "profileBin": 0.01, "indicators": studies_list(), "rth": false});
+    send(&mut ws, ask.clone()).await;
+    let full = next(&mut ws, is("chart.snapshot")).await;
+    let full_ind = next(&mut ws, is("chart.indicators")).await;
+    ask["compact"] = json!(true);
+    send(&mut ws, ask).await;
+    let small = next(&mut ws, is("chart.snapshot")).await;
+    let small_ind = next(&mut ws, is("chart.indicators")).await;
+
+    let size = |v: &Value| v.to_string().len();
+    assert!(size(&small) < size(&full));
+    assert!(
+        size(&small_ind) * 10 < size(&full_ind) * 7,
+        "{} of {}",
+        size(&small_ind),
+        size(&full_ind)
+    );
+
+    let mut derived = full.clone();
+    for (list, pairs) in [
+        ("candles", &[("t", "tNs")][..]),
+        ("gaps", &[("t", "tNs"), ("end", "endNs")][..]),
+    ] {
+        let items = derived[list].as_array_mut().unwrap();
+        assert!(!items.is_empty(), "{list}");
+        for x in items {
+            for (ms, ns) in pairs {
+                let twin = x.as_object_mut().unwrap().remove(*ns).unwrap();
+                assert_eq!(twin.as_i64().unwrap(), x[*ms].as_i64().unwrap() * 1_000_000);
+            }
+        }
+    }
+    assert_eq!(derived, small);
+
+    assert!(small_ind.get("tNs").is_none());
+    assert_eq!(full_ind["t"], small_ind["t"]);
+    let (f, c) = (
+        IndicatorModel::from_snapshot(&full_ind),
+        IndicatorModel::from_snapshot(&small_ind),
+    );
+    assert_eq!(f.0.len(), c.0.len());
+    let mut checked = 0;
+    for (k, col) in &f.0 {
+        let got = &c.0[k];
+        assert_eq!(col.len(), got.len(), "{k:?}");
+        for (t, v) in col {
+            let (v, r) = (v.as_f64().unwrap(), got[t].as_f64().unwrap());
+            let unit = 10f64.powi(v.abs().max(1e-300).log10().floor() as i32 - 6);
+            assert!((v - r).abs() <= unit * 0.500_001, "{k:?} at {t}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 1000);
+}
+
 /// A seek rebuilds the engine: a slot with studies gets a fresh `chart.indicators` over the
 /// rebuilt chart with its resync snapshot.
 #[tokio::test]
