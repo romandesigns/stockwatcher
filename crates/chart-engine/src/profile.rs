@@ -49,6 +49,11 @@ impl TickProfile {
         self.ticks.len()
     }
 
+    /// Every exact price held with its volume, ascending (micro-dollars).
+    pub fn ticks(&self) -> impl Iterator<Item = (i64, u64)> + '_ {
+        self.ticks.iter().map(|(&p, &v)| (p, v))
+    }
+
     /// Exact volume of the bin of width `bin` containing `price`.
     pub fn bin_total(&self, bin: Price, price: Price) -> u64 {
         let lo = price.floor_to(bin).micros();

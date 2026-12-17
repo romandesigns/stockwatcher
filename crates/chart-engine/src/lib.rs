@@ -132,8 +132,8 @@ pub mod wire;
 
 pub use config::EngineConfig;
 pub use engine::{
-    ChartEngine, DayExtremes, DayHigh, DayLine, EngineCost, RevisedPrint, Revision, TradeWindow,
-    VALUE_AREA_PERCENT, session_schedule,
+    ChartEngine, DayExtremes, DayHigh, DayLine, DayVolume, EngineCost, RevisedPrint, Revision,
+    TradeWindow, VALUE_AREA_PERCENT, session_schedule,
 };
 pub use quality::DataQuality;
 pub use timeframe::Timeframe;

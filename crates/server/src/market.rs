@@ -1519,6 +1519,12 @@ impl Market {
     /// the forward log is `init_rocket_log`'s, which a replay never calls, so nothing restores
     /// into or appends to the archive, and ADV30 reads only the days before the replayed one. Its
     /// notices become practice frames (`Market::offer_practice`), never a push.
+    /// Live: levels frames carry today's volume walls and the key-levels research's odds
+    /// (`levels.odds.v1`, crate::level_odds). The replay market's frames stay as they were.
+    pub fn enable_level_odds(&self) {
+        self.0.core().chart_context.enable_odds();
+    }
+
     pub fn enable_burst(
         &self,
         policy: crate::rocket::burst::BurstPolicy,
@@ -3038,6 +3044,9 @@ impl Market {
                 archive.config().retention_days,
                 crate::history::wall_now(),
             );
+        }
+        if mode == ClockMode::Live {
+            market.enable_level_odds();
         }
         if cfg.rocket_watch {
             // Both markets: the replay's bursts are practice notices (enable_burst's docs).

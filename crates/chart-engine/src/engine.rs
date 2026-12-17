@@ -20,6 +20,15 @@ use std::sync::Arc;
 /// Percent of session volume inside the value area.
 pub const VALUE_AREA_PERCENT: u32 = 70;
 
+/// One trading date's volume at each exact price ([`ChartEngine::day_volume`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DayVolume {
+    /// The date's first volume-counted print by execution time.
+    pub first: Price,
+    /// `(price, shares)`, ascending, every volume-counted print of the date's 04:00-20:00.
+    pub rows: Vec<(Price, u64)>,
+}
+
 /// The retained prints of one symbol in a time window ([`ChartEngine::trade_window`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TradeWindow {
@@ -54,6 +63,8 @@ pub struct EngineCost {
     pub bucket_capacity: usize,
     pub profiles: usize,
     pub profile_ticks: usize,
+    /// Prices held by the key-levels day profile's extra prints (`SymbolState::vol_extra`).
+    pub vol_extra_ticks: usize,
     pub halts: usize,
     pub pending: usize,
     /// Prints the engine kept no record of, by why (summed [`DataQuality`] counters).
@@ -869,6 +880,14 @@ struct SymbolState {
     index: HashMap<IdKey, Times>,
     series: Vec<Series>,
     profiles: BTreeMap<SessionId, TickProfile>,
+    /// Volume-counted prints the profile leaves out (volume-only for a condition other than an
+    /// odd lot: the profile counts what moves the chart's OHLC plus odd lots), per session. Sparse:
+    /// together with `profiles` it is every volume-counted share, the key-levels research's
+    /// volume profile ([`ChartEngine::day_volume`]).
+    vol_extra: BTreeMap<SessionId, TickProfile>,
+    /// The first volume-counted print (size > 0) of the latest trading date's 04:00-20:00
+    /// sessions by execution time, `(date, ns, price)`: it sets the research profile's bin width.
+    vol_first: Option<(NaiveDate, i64, Price)>,
     quality: BTreeMap<Option<SessionId>, DataQuality>,
     /// The finalization deadline currently queued in the engine's heap.
     scheduled: Option<i64>,
@@ -1013,6 +1032,41 @@ impl SymbolState {
             None => std::mem::take(&mut self.profiles),
         };
         crate::deferred_drop::later((old_buckets, old_profiles));
+        self.prune_vol_extra();
+    }
+
+    /// `vol_extra` follows `profiles`: nothing older than the oldest retained profile (sparse, so
+    /// freed in place).
+    fn prune_vol_extra(&mut self) {
+        match self.profiles.keys().next().copied() {
+            Some(first) => {
+                if self.vol_extra.keys().next().is_some_and(|k| *k < first) {
+                    self.vol_extra = self.vol_extra.split_off(&first);
+                }
+            }
+            None => self.vol_extra.clear(),
+        }
+    }
+
+    /// A volume-counted print (size > 0) was applied: the research profile's extra prints and
+    /// the date's first volume print (by execution time, 04:00-20:00 sessions only).
+    fn note_volume(&mut self, session: SessionId, ts: i64, rec: &TradeRec) {
+        if !rec.profile {
+            self.vol_extra
+                .entry(session)
+                .or_default()
+                .add(rec.price, rec.size);
+        }
+        if session.kind == SessionKind::Overnight {
+            return;
+        }
+        let replace = match self.vol_first {
+            None => true,
+            Some((d, t, _)) => session.date > d || (session.date == d && ts < t),
+        };
+        if replace {
+            self.vol_first = Some((session.date, ts, rec.price));
+        }
     }
 
     /// Pops up to `n` of the oldest prints that are already released (below `released_through`).
@@ -1534,6 +1588,8 @@ impl ChartEngine {
                     })
                     .collect(),
                 profiles: BTreeMap::new(),
+                vol_extra: BTreeMap::new(),
+                vol_first: None,
                 quality: BTreeMap::new(),
                 scheduled: None,
                 drop_queued: false,
@@ -1644,6 +1700,9 @@ impl ChartEngine {
             st.current_session = Some(session);
         }
         let mut rows = Vec::new();
+        if rec.volume && rec.size > 0 {
+            st.note_volume(session, ts, &rec);
+        }
         if rec.profile && rec.size > 0 {
             st.profiles
                 .entry(session)
@@ -1707,6 +1766,12 @@ impl ChartEngine {
         st.index_remove(&key);
         st.q(Some(rec.session)).cancels_applied += 1;
         let mut rows = Vec::new();
+        if rec.volume
+            && !rec.profile
+            && let Some(p) = st.vol_extra.get_mut(&rec.session)
+        {
+            p.sub(rec.price, rec.size);
+        }
         if rec.profile {
             if let Some(p) = st.profiles.get_mut(&rec.session) {
                 p.sub(rec.price, rec.size);
@@ -1795,6 +1860,13 @@ impl ChartEngine {
         }
         if new.profile {
             prof.add(new.price, new.size);
+        }
+        let extra = st.vol_extra.entry(old.session).or_default();
+        if old.volume && !old.profile {
+            extra.sub(old.price, old.size);
+        }
+        if new.volume && !new.profile {
+            extra.add(new.price, new.size);
         }
         let touched: Vec<Price> = [(old.profile, old.price), (new.profile, new.price)]
             .into_iter()
@@ -1896,6 +1968,7 @@ impl ChartEngine {
         while st.profiles.len() > keep {
             crate::deferred_drop::later(st.profiles.pop_first());
         }
+        st.prune_vol_extra();
         // Halts follow the candles: one that ended before every retained interval goes.
         if let Some(oldest) = st
             .series
@@ -2033,6 +2106,38 @@ impl ChartEngine {
         Some(self.symbols.get(symbol)?.profiles.get(&session)?.rows(bin))
     }
 
+    /// Every volume-counted share of `symbol` on `date`'s 04:00-20:00 sessions (premarket,
+    /// regular, after hours; the overnight session is not part of the day) per exact price,
+    /// ascending, with the date's first volume-counted print. This is the key-levels research's
+    /// session volume profile (docs/research/key-levels/DESIGN.md section 5, `poc` / `hvn`):
+    /// unlike [`Self::profile`] it also counts volume-only prints other than odd lots.
+    /// `None` when the symbol has no such print on `date`.
+    pub fn day_volume(&self, symbol: &str, date: NaiveDate) -> Option<DayVolume> {
+        let st = self.symbols.get(symbol)?;
+        let (d, _, first) = st.vol_first?;
+        if d != date {
+            return None;
+        }
+        let mut m: BTreeMap<i64, u64> = BTreeMap::new();
+        for map in [&st.profiles, &st.vol_extra] {
+            for kind in [SessionKind::Pre, SessionKind::Regular, SessionKind::After] {
+                if let Some(p) = map.get(&SessionId::new(date, kind)) {
+                    for (px, v) in p.ticks() {
+                        *m.entry(px).or_insert(0) += v;
+                    }
+                }
+            }
+        }
+        Some(DayVolume {
+            first,
+            rows: m
+                .into_iter()
+                .filter(|(_, v)| *v > 0)
+                .map(|(p, v)| (Price::from_micros(p), v))
+                .collect(),
+        })
+    }
+
     /// Sessions with a retained profile, ascending.
     pub fn sessions(&self, symbol: &str) -> Vec<SessionId> {
         self.symbols
@@ -2111,6 +2216,7 @@ impl ChartEngine {
                 .sum::<usize>();
             c.profiles += st.profiles.len();
             c.profile_ticks += st.profiles.values().map(TickProfile::len).sum::<usize>();
+            c.vol_extra_ticks += st.vol_extra.values().map(TickProfile::len).sum::<usize>();
             c.halts += st.halts.len();
             for q in st.quality.values() {
                 c.excluded_late += q.late_excluded;

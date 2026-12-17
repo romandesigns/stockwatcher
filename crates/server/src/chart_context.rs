@@ -53,6 +53,12 @@
 //!   ordering across timeframes. Sent after a slot's `chart.snapshot`, on every resync, and
 //!   broadcast when its content changes. `day` is null (and everything empty) for a symbol with
 //!   no candle yet.
+//!   In the **live** market (`levels.odds.v1`, crate::level_odds) the frame also carries `walls:
+//!   [{kind: "hvn"|"poc", lo, hi}]` (today's volume walls, the key-levels research's definitions)
+//!   and `odds` (the research's measured odds per line, a fixed table for the chart's timeframe).
+//!   Walls are recomputed when a 1-minute bar of the symbol finalizes (the research's cadence: the
+//!   walls in force at a bar's start are the profile through the previous bar), and on a slot's
+//!   snapshot; a frame goes out only when they changed. The replay market's frames have neither.
 //! - `chart.zones {symbol, timeframe, rth, zones: [{kind, lo, hi, t, tNs, tested}]}`: the whole set,
 //!   nearest first per side then by `t` as autoZones gave them. Only to a slot that asked
 //!   (`zones: true`, the Levels menu layer on); sent when it asks, on every resync, and broadcast
@@ -71,6 +77,7 @@ use serde::Serialize;
 
 use crate::auto_zones::{AutoZone, ZoneKind, auto_zones};
 use crate::indicators::ChartKey;
+use crate::level_odds::{Wall, odds_json, walls as day_walls};
 
 /// The `welcome.features` entry for `chart.levels`. A client asks (`levels: true` on
 /// `chart.subscribe`) only when it sees it, so a new client on an old server computes its own.
@@ -150,6 +157,11 @@ pub struct ContextRegistry {
     zones: HashMap<ChartKey, ZonesChart>,
     /// Symbols with any demand, so an increment for one of the other ten thousand costs a lookup.
     symbols: HashSet<String>,
+    /// The live market: levels frames carry `walls` and `odds` (`levels.odds.v1`).
+    odds: bool,
+    /// Per symbol with any levels chart (with `odds` on): its volume walls of the levels' day,
+    /// `None` until computed.
+    walls: HashMap<String, Option<Vec<Wall>>>,
 }
 
 #[derive(Serialize)]
@@ -181,6 +193,8 @@ struct LevelsWire<'a> {
     open: Option<f64>,
     prev_close: Option<f64>,
     opening_ranges: Vec<RangeWire>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    walls: Option<&'a [Wall]>,
 }
 
 #[derive(Serialize)]
@@ -214,14 +228,18 @@ struct ZonesWire<'a> {
 /// The official previous close of `symbol` before `day`, in dollars (the quote board's closes).
 pub type PrevCloseFn<'a> = &'a dyn Fn(&str, NaiveDate) -> Option<f64>;
 
+/// What the live market adds to a levels frame: the walls, and with them the odds table.
+type Extras<'a> = Option<&'a [Wall]>;
+
 fn levels_json(
     key: &LevelsKey,
     levels: Option<&KeyLevels>,
     ranges: &[OpeningRange],
     prev_close: PrevCloseFn,
+    extras: Extras,
 ) -> String {
     let official = levels.and_then(|k| prev_close(&key.symbol, k.day).filter(|p| *p > 0.0));
-    serde_json::to_string(&LevelsWire {
+    let mut json = serde_json::to_string(&LevelsWire {
         kind: "chart.levels",
         symbol: &key.symbol,
         timeframe: key.timeframe,
@@ -246,8 +264,26 @@ fn levels_json(
                 forming: r.forming,
             })
             .collect(),
+        walls: extras,
     })
-    .expect("levels frames serialize")
+    .expect("levels frames serialize");
+    if extras.is_some() {
+        // The odds are a fixed table per timeframe, serialized once (crate::level_odds): spliced
+        // in rather than serialized with every frame.
+        json.pop();
+        json.push_str(",\"odds\":");
+        json.push_str(odds_json(key.timeframe));
+        json.push('}');
+    }
+    json
+}
+
+/// The walls of `symbol` on its levels' day, from the engine.
+fn compute_walls(engine: &ChartEngine, symbol: &str, levels: Option<&KeyLevels>) -> Vec<Wall> {
+    levels
+        .and_then(|k| engine.day_volume(symbol, k.day))
+        .map(|d| day_walls(&d))
+        .unwrap_or_default()
 }
 
 fn zones_json(key: &ChartKey, zones: &[AutoZone]) -> String {
@@ -315,7 +351,7 @@ pub fn day_context(
             .expect("zone frames are JSON")
     };
     serde_json::json!({
-        "levels": serde_json::from_str::<serde_json::Value>(&levels_json(&key, levels.as_ref(), &ranges, &official))
+        "levels": serde_json::from_str::<serde_json::Value>(&levels_json(&key, levels.as_ref(), &ranges, &official, None))
             .expect("level frames are JSON"),
         "zones": zones(false),
         "zonesRth": zones(true),
@@ -343,6 +379,9 @@ impl ContextRegistry {
             ContextKey::Levels(k) => {
                 self.charts.entry(k.clone()).or_default().demand += 1;
                 self.levels.entry(k.symbol.clone()).or_default();
+                if self.odds {
+                    self.walls.entry(k.symbol.clone()).or_default();
+                }
                 self.symbols.insert(k.symbol.clone());
             }
             ContextKey::Zones(k) => {
@@ -363,6 +402,7 @@ impl ContextRegistry {
                         self.charts.remove(k);
                         if !self.charts.keys().any(|o| o.symbol == k.symbol) {
                             self.levels.remove(&k.symbol);
+                            self.walls.remove(&k.symbol);
                         }
                     }
                 }
@@ -411,6 +451,9 @@ impl ContextRegistry {
         for l in self.levels.values_mut() {
             *l = None;
         }
+        for w in self.walls.values_mut() {
+            *w = None;
+        }
         for c in self.charts.values_mut() {
             c.ranges.clear();
             c.sent = None;
@@ -431,6 +474,9 @@ impl ContextRegistry {
         }
         if let Some(l) = self.levels.get_mut(symbol) {
             *l = None;
+        }
+        if let Some(w) = self.walls.get_mut(symbol) {
+            *w = None;
         }
         for (k, c) in self.charts.iter_mut() {
             if k.symbol == symbol {
@@ -456,7 +502,10 @@ impl ContextRegistry {
     ) -> String {
         let levels = engine.key_levels(&key.symbol, LEVELS_TF);
         let ranges = engine.opening_ranges(&key.symbol, key.timeframe);
-        let json = levels_json(key, levels.as_ref(), &ranges, prev_close);
+        let walls = self
+            .odds
+            .then(|| compute_walls(engine, &key.symbol, levels.as_ref()));
+        let json = levels_json(key, levels.as_ref(), &ranges, prev_close, walls.as_deref());
         // Only a chart someone holds keeps the values (a frame for a key nobody holds yet, e.g.
         // asked just before its lease, would otherwise leave an entry nobody releases).
         if let Some(c) = self.charts.get_mut(key) {
@@ -469,6 +518,9 @@ impl ContextRegistry {
             }
             if let Some(l) = self.levels.get_mut(&key.symbol) {
                 *l = levels;
+            }
+            if let (Some(w), Some(fresh)) = (self.walls.get_mut(&key.symbol), walls) {
+                *w = Some(fresh);
             }
         }
         json
@@ -528,6 +580,7 @@ impl ContextRegistry {
             return Vec::new();
         }
         let mut levels_due: Vec<String> = Vec::new();
+        let mut walls_due: Vec<String> = Vec::new();
         let mut ranges_due: Vec<LevelsKey> = Vec::new();
         let mut zones_due: Vec<ChartKey> = Vec::new();
         for u in ups {
@@ -556,6 +609,14 @@ impl ContextRegistry {
                 if due {
                     levels_due.push(symbol.to_string());
                 }
+            }
+            // Walls: when a 1-minute bar finalizes, a removal, or none computed yet.
+            if tf == LEVELS_TF
+                && let Some(w) = self.walls.get(symbol)
+                && !walls_due.iter().any(|s| s == symbol)
+                && (w.is_none() || candle.is_none_or(|(_, c)| c.is_final))
+            {
+                walls_due.push(symbol.to_string());
             }
             let lk = LevelsKey {
                 symbol: symbol.to_string(),
@@ -601,6 +662,22 @@ impl ContextRegistry {
             let fresh = engine.key_levels(symbol, LEVELS_TF);
             let changed = self.levels.get(symbol).is_none_or(|old| *old != fresh);
             self.levels.insert(symbol.clone(), fresh);
+            if changed {
+                for k in self.charts.keys() {
+                    if k.symbol == *symbol && !ranges_due.contains(k) {
+                        ranges_due.push(k.clone());
+                    }
+                }
+            }
+        }
+        for symbol in &walls_due {
+            let levels = self.levels.get(symbol).and_then(|l| l.as_ref());
+            let fresh = compute_walls(engine, symbol, levels);
+            let changed = self
+                .walls
+                .get(symbol)
+                .is_none_or(|old| old.as_ref() != Some(&fresh));
+            self.walls.insert(symbol.clone(), Some(fresh));
             if changed {
                 for k in self.charts.keys() {
                     if k.symbol == *symbol && !ranges_due.contains(k) {
@@ -664,7 +741,13 @@ impl ContextRegistry {
     ) -> Option<ContextFrame> {
         let ranges = engine.opening_ranges(&key.symbol, key.timeframe);
         let levels = self.levels.get(&key.symbol).and_then(|l| l.as_ref());
-        let json = levels_json(&key, levels, &ranges, prev_close);
+        let walls = self.odds.then(|| {
+            self.walls
+                .get(&key.symbol)
+                .and_then(|w| w.as_deref())
+                .unwrap_or_default()
+        });
+        let json = levels_json(&key, levels, &ranges, prev_close, walls);
         let c = self.charts.get_mut(&key)?;
         c.ranges = ranges;
         c.stale = false;
@@ -698,6 +781,14 @@ impl ContextRegistry {
         }
         z.sent = Some(json.clone());
         Some(ContextFrame::Zones(key, json))
+    }
+
+    /// The live market's registry: levels frames carry walls and odds (`levels.odds.v1`).
+    pub fn enable_odds(&mut self) {
+        self.odds = true;
+        for s in self.levels.keys() {
+            self.walls.entry(s.clone()).or_default();
+        }
     }
 
     /// Charts with levels demand and chart keys with zones (tests and the cost measurement).
@@ -1080,6 +1171,82 @@ mod tests {
     /// keys, against the engine's own apply. Measured 2026-10-31: 1.6 us a print in a release build
     /// (the engine's apply 1.4 us), 3x the engine in debug. Fails only past 5x the engine in any
     /// build, so a skip rule that stops skipping is caught.
+    /// The live registry's frames carry the walls and the odds table; a finalized minute that
+    /// moves the walls sends a frame; the replay registry's frames have neither.
+    #[test]
+    fn walls_and_odds_ride_the_live_frames() {
+        let mut e = ChartEngine::default();
+        let mut live = ContextRegistry::default();
+        live.enable_odds();
+        let mut replay = ContextRegistry::default();
+        // A heavy shelf at $3.00 in premarket, thin prints around it.
+        let mut seq = 0;
+        for (m, cents, n) in [
+            (0, 300, 30),
+            (1, 301, 2),
+            (2, 302, 1),
+            (3, 296, 1),
+            (4, 299, 1),
+        ] {
+            for _ in 0..n {
+                seq += 1;
+                e.apply(&trade(8, m, 1, cents, seq));
+            }
+        }
+        for c in [&mut live, &mut replay] {
+            c.acquire(&ContextKey::Levels(lkey(Timeframe::M1)));
+        }
+        let snap: Value =
+            serde_json::from_str(&live.levels_frame(&e, &no_close, &lkey(Timeframe::M1))).unwrap();
+        let walls = snap["walls"].as_array().unwrap();
+        let poc = walls.iter().find(|w| w["kind"] == "poc").unwrap();
+        let (lo, hi) = (poc["lo"].as_f64().unwrap(), poc["hi"].as_f64().unwrap());
+        assert!((lo - 3.0).abs() < 1e-9 && (hi - 3.03).abs() < 1e-9, "{poc}");
+        assert!(walls.iter().any(|w| w["kind"] == "hvn"));
+        assert_eq!(snap["odds"]["days"], 118);
+        assert_eq!(snap["odds"]["levels"]["luldUp"]["glyph"], "bounce");
+        assert!(snap["odds"]["levels"]["orHigh"].is_object());
+        let plain: Value =
+            serde_json::from_str(&replay.levels_frame(&e, &no_close, &lkey(Timeframe::M1)))
+                .unwrap();
+        assert!(plain.get("walls").is_none() && plain.get("odds").is_none());
+        // A new heavy price: the walls move when its minute finalizes (the next minute's print).
+        seq += 1;
+        let ups = e.apply(&trade(8, 5, 1, 320, seq));
+        assert_eq!(
+            levels_of(&live.on_updates(&e, &no_close, &ups, Instant::now())).len(),
+            1,
+            "a new premarket high"
+        );
+        let mut frames = Vec::new();
+        for _ in 0..60 {
+            seq += 1;
+            let ups = e.apply(&trade(8, 5, 1, 320, seq));
+            frames.extend(live.on_updates(&e, &no_close, &ups, Instant::now()));
+        }
+        assert!(
+            levels_of(&frames).is_empty(),
+            "the forming minute leaves the walls alone"
+        );
+        seq += 1;
+        let ups = e.apply(&trade(8, 6, 1, 320, seq));
+        let lv = levels_of(&live.on_updates(&e, &no_close, &ups, Instant::now()));
+        assert_eq!(lv.len(), 1);
+        let poc = lv[0]["walls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["kind"] == "poc")
+            .unwrap()
+            .clone();
+        assert!((poc["lo"].as_f64().unwrap() - 3.18).abs() < 1e-9, "{poc}");
+        let rv = levels_of(&replay.on_updates(&e, &no_close, &ups, Instant::now()));
+        assert!(
+            rv.iter()
+                .all(|f| f.get("walls").is_none() && f.get("odds").is_none())
+        );
+    }
+
     #[test]
     fn cost_of_a_watched_symbol_over_a_day() {
         use market_archive::fixture::{DEFAULT_SEED, fixture_symbol, symbol_params};
@@ -1087,6 +1254,8 @@ mod tests {
         let events = fixture_symbol(day(), "SMPL", seed, scale).unwrap();
         let mut e = ChartEngine::default();
         let mut ctx = ContextRegistry::default();
+        // The live market's registry: walls and odds too.
+        ctx.enable_odds();
         for tf in [Timeframe::S15, Timeframe::S30, Timeframe::M1, Timeframe::M5] {
             ctx.acquire(&ContextKey::Levels(lkey(tf)));
         }
@@ -1109,7 +1278,7 @@ mod tests {
             prints += 1;
         }
         eprintln!(
-            "chart_context cost: {prints} prints, engine {in_engine:?}, levels+zones {in_ctx:?} ({:.2} us/print), {frames} frames",
+            "chart_context cost: {prints} prints, engine {in_engine:?}, levels+walls+zones {in_ctx:?} ({:.2} us/print), {frames} frames",
             in_ctx.as_secs_f64() * 1e6 / prints as f64
         );
         assert!(frames > 0);

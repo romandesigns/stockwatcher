@@ -182,3 +182,51 @@ fn sessions_retained_is_bounded() {
     );
     let _ = Price::ZERO;
 }
+
+/// The key-levels research's day profile (`ChartEngine::day_volume`): every volume-counted print
+/// of 04:00-20:00, including volume-only prints the chart's profile leaves out, and the date's
+/// first volume print by execution time (it sets the research's bin width).
+#[test]
+fn day_volume_counts_every_volume_print_of_the_day() {
+    let mut e = ChartEngine::default();
+    apply_all(
+        &mut e,
+        &[
+            // Premarket, arriving after a later print: the first by execution time still wins.
+            ev(trade(at(8, 0, 5, 0), "2.10", 100, 2)),
+            ev(trade(at(8, 0, 1, 0), "2.05", 100, 1)),
+            // Average price trade: volume only, not in the chart's profile.
+            ev(trade(at(10, 0, 1, 0), "2.20", 500, 3).with_conditions(["W"])),
+            // Odd lot: in both.
+            ev(trade(at(10, 0, 2, 0), "2.20", 40, 4).with_conditions(["I"])),
+        ],
+    );
+    let dv = e.day_volume(SYM, day()).unwrap();
+    assert_eq!(dv.first, px("2.05"));
+    assert_eq!(
+        dv.rows,
+        vec![(px("2.05"), 100), (px("2.10"), 100), (px("2.20"), 540)]
+    );
+    let regular = e
+        .profile_rows(SYM, sid("2026-10-15/regular"), px("0.01"))
+        .unwrap();
+    assert_eq!(
+        regular,
+        vec![(px("2.20"), 40)],
+        "the chart's profile leaves W out"
+    );
+    // A cancel takes the volume-only print back out; after hours is part of the day.
+    e.apply(&cancel(at(10, 0, 1, 0), 3));
+    e.apply(&ev(trade(at(16, 30, 0, 0), "2.30", 100, 5)));
+    let dv = e.day_volume(SYM, day()).unwrap();
+    assert_eq!(
+        dv.rows,
+        vec![
+            (px("2.05"), 100),
+            (px("2.10"), 100),
+            (px("2.20"), 40),
+            (px("2.30"), 100)
+        ]
+    );
+    assert!(e.day_volume(SYM, day().succ_opt().unwrap()).is_none());
+}

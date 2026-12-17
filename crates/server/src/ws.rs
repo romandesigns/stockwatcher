@@ -113,6 +113,9 @@
 //!   whole states (shapes in crate::chart_context), broadcast again whenever their content
 //!   changes and resent on every resync. `chart.indicators.set` takes `zones?` too: turning the
 //!   layer on (or flipping `rth` with it on) answers with a `chart.zones`; absent = unchanged.
+//! - `levels.odds.v1`: in the live market `chart.levels` also carries `walls` (today's volume
+//!   walls) and `odds` (the key-levels research's measured odds per line); crate::level_odds.
+//!   Additive fields: nothing to ask for, and a client that does not know them ignores them.
 //!
 //! Price-band candidates (`symbols.v1` in `welcome.features`; crate::symbols, after `welcome`):
 //! - client `symbols.subscribe` -> server `symbols.snapshot {rev, symbols, mode, status, source,
@@ -1586,6 +1589,7 @@ async fn session(mut socket: WebSocket, state: AppState) {
             crate::chart_context::LEVELS_FEATURE,
             crate::chart_context::ZONES_FEATURE,
             crate::chart_context::SESSIONS_FEATURE,
+            crate::level_odds::ODDS_FEATURE,
             crate::alerts::runners::NOTICE_FEATURE,
             crate::symbols::FEATURE,
             crate::notices::FEATURE,

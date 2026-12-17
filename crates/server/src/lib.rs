@@ -30,6 +30,7 @@ pub mod indicators;
 pub mod insights;
 pub mod lanes;
 pub mod latency;
+pub mod level_odds;
 pub mod lstack;
 pub mod market;
 pub mod movers;
