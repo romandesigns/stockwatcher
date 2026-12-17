@@ -22,8 +22,8 @@ type Tab = "notifications" | "scorecard";
  * Insights (owner, 2026-10-26: "create an insight page where we can display a notification log"),
  * the web's Insights page on the phone: the notification log (every notice the server decided,
  * sent or held and why) and the scorecard. Its own tab, so it is one tap away on the Fold's cover
- * screen too. Today's log is pushed over the dashboard's socket when the server has `notices.v1`;
- * past days, and older servers, are read over HTTP.
+ * screen too. Today's log is pushed over the dashboard's socket (`notices.v1`);
+ * past days are read over HTTP.
  */
 export function InsightsScreen() {
   useThemeVersion();
@@ -75,13 +75,12 @@ function NotificationLog() {
   const [status, setStatus] = useState<"all" | NoticeStatus>("all");
   const [ticker, setTicker] = useState("");
   const [readout, setReadout] = useState<NoticeRowView | null>(null);
-  // Today's log rides the dashboard's socket when it is up (the tab stays mounted); without it, or
-  // against an older server, the hook polls /api/notices.
+  // Today's log rides the dashboard's socket when it is up (the tab stays mounted).
   const feed = useDashboardFeed();
   const load = useNoticeLog(day, feed?.notices);
   const log = load.state === "ok" ? load.log : null;
   const rows = useMemo(() => (log ? filterNotices(log.items, { groups, status: status === "all" ? null : status, ticker }).map(noticeRowView) : []), [log, groups, status, ticker]);
-  // The server's day summary (notices.rows.v1), else counted from the rows (older servers).
+  // The server's day summary (notices.rows.v1).
   const summary = useMemo(() => logSummary(log), [log]);
   // The ticker page is offered only by a server that builds it (insights.ticker.v1).
   const tickerChannel = feed?.ticker;

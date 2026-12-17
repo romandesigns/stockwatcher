@@ -10,8 +10,7 @@ import { parseBreakoutNotice } from "./breakout.ts";
 /**
  * `welcome.features` entry (crates/server/src/alerts/runners.rs `NOTICE_FEATURE`): this server
  * sends `runners.notice` to a connection that opted in with `runners.notify`. The phone rings its
- * local banner (no push token) from these frames when it sees it, and diffs Runners panels itself
- * only against an older server. The desktop and web always listen: servers sent the frames
+ * local banner (no push token) from these frames when it sees it. The desktop and web always listen: servers sent the frames
  * before the flag existed.
  */
 export const RUNNERS_NOTICE_FEATURE = "runners.notice.v1";

@@ -5,8 +5,7 @@
 // The server decides each moment on the market clock and sends it as `runners.event` (clock.v1,
 // crates/server/src/time_marks.rs: only news, fresh by the market clock, running / run / fast
 // entries never): the toast is shown as sent. The web always ships with its server, so the
-// wall-clock diff of panels an older server needed is gone (the phone keeps its own until its
-// installed builds are current).
+// wall-clock diff of panels an older server needed is gone.
 import type { RocketChannel, RunnersEventMessage } from "@stockwatcher/shared";
 import { useEffect, useRef } from "react";
 

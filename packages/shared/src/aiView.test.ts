@@ -1,7 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { AiPanelMessage, AiPickWire } from "@stockwatcher/shared";
-
-import { aiBlock, aiCalibCols, aiChgTone, aiEarlier, aiFill, aiFindPick, aiMarkTone, aiModelTag } from "./aiView";
+import { aiBlock, aiCalibCols, aiChgTone, aiEarlier, aiFill, aiFindPick, aiMarkTone, aiModelTag, type AiPanelMessage, type AiPickWire } from "./ai.ts";
 
 const pick = (symbol: string, at_ns: number, prob = 0.5): AiPickWire => ({
   symbol,
@@ -73,7 +71,7 @@ test("aiModelTag reads the server's label and tooltip", () => {
   expect(aiModelTag(panel())).toBeNull();
   expect(aiModelTag(null)).toBeNull();
   const p = panel();
-  expect(aiModelTag({ ...p, model: { ...p.model, label: "v2", tooltip: "AI model version" } as AiPanelMessage["model"] })).toEqual({ label: "v2", tooltip: "AI model version" });
+  expect(aiModelTag({ ...p, model: { ...p.model, label: "v2", tooltip: "AI model version" } })).toEqual({ label: "v2", tooltip: "AI model version" });
 });
 
 test("aiEarlier drops the picks already shown on top", () => {

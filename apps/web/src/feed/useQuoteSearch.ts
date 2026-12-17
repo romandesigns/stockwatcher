@@ -6,7 +6,7 @@ import { EMPTY_SEARCH_STATE, type QuoteSearchChannel, type QuoteSearchHandle, ty
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 const NOOP = () => {};
-const NO_META: QuoteSearchMeta = { available: false, directory: null };
+const NO_META: QuoteSearchMeta = { available: false, known: false, directory: null };
 
 export function useQuoteSearchMeta(channel: QuoteSearchChannel | undefined): QuoteSearchMeta {
   const subscribe = useCallback((cb: () => void) => (channel ? channel.watch(cb) : NOOP), [channel]);

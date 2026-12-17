@@ -142,8 +142,8 @@ export function TickerSearch({ open, onOpenChange, symbols, search, mock, curren
   // Recently opened shows RECENTS_COLLAPSED tickers until "See more" (owner, 2026-10-19).
   const [recentsExpanded, setRecentsExpanded] = useState(false);
   // The server ranks searches (quotes.search.v1) and sends the top rows and the query's matches.
-  // The web always ships with its server, so the whole-board scan an older one needed is gone
-  // (the phone's search sheet keeps it for installed builds); until the welcome says so the
+  // The web always ships with its server, so the whole-board scan an older one needed is gone;
+  // until the welcome says so the
   // search is held by the channel and sent on connect.
   const meta = useQuoteSearchMeta(search);
   // Filters persist between openings (unlike the query): they are a way of working, not a search.

@@ -1,12 +1,11 @@
 import { Icon, themed, UI, useThemeVersion } from "@stockwatcher/chart-native";
-import { aiBucketLabel, aiCountsLine, aiPct, aiPrice, aiSignedPct, type AiChannel, type AiPanelMessage, type AiPickWire } from "@stockwatcher/shared";
+import { aiBlock, aiBucketLabel, aiCalibCols, aiCountsLine, aiEarlier, aiPct, aiPrice, aiSignedPct, aiStateLabel, type AiChannel, type AiPanelMessage, type AiPickWire } from "@stockwatcher/shared";
 import { memo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { StarToggle } from "../ui/StarToggle";
 import { fonts } from "../theme";
 import { openAiPick } from "./AiPickSheet";
-import { aiBlock, aiCalibCols, aiEarlier, aiStateLabel } from "./aiView";
 import { BetaChip, chgColor, OddsBar, pickA11y, ReasonTile, useAi, VersionTag, WeekMarks } from "./parts";
 
 /** From this width the four picks under the best one sit two by two (the Fold unfolded, tablets). */

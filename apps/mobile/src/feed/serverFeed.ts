@@ -67,8 +67,7 @@ export interface MobileFeed {
    */
   symbols: SymbolsChannel;
   /**
-   * Today's notification log, pushed by a server with `notices.v1` (crates/server/src/notices.rs);
-   * the Insights tab polls `/api/notices` without it, as every older APK does.
+   * Today's notification log, pushed by a server with `notices.v1` (crates/server/src/notices.rs).
    */
   notices: NoticesChannel;
   /**
@@ -204,7 +203,7 @@ export function createMobileFeed(token: string | null, onStatus?: (s: Connection
       // its toasts come as `runners.event`.
       rocket.setServerClock(hasFeature(w, CLOCK_FEATURE));
       // The server rings this phone's Runners banners as `runners.notice` (runners.notice.v1),
-      // read before the welcome's opt-in below is sent; older servers leave the card diffing.
+      // read before the welcome's opt-in below is sent.
       runnersNotices?.setServerSends(hasFeature(w, RUNNERS_NOTICE_FEATURE));
     },
     // Asked on every welcome and by refreshRunnersNotify (null: a push token, or an older server).

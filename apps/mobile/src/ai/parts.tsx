@@ -1,11 +1,10 @@
 import { Icon, themed, UI, useThemeVersion, type IconProps } from "@stockwatcher/chart-native";
-import type { AiChannel, AiPanelMessage, AiPickState, AiPickWire, AiReasonWire } from "@stockwatcher/shared";
+import { aiChgTone, aiFill, aiMarkTone, aiModelTag, type AiChannel, type AiPanelMessage, type AiPickState, type AiPickWire, type AiReasonWire } from "@stockwatcher/shared";
 import { useCallback, useSyncExternalStore } from "react";
 import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
 
 import { fonts } from "../theme";
 import { showToast } from "../ui/toast";
-import { aiChgTone, aiFill, aiMarkTone, aiModelTag } from "./aiView";
 
 // Small pieces the AI picks card, full view and sheet share. Two-tone icons (one colour, the
 // secondary at chart-core's 40 %) through chart-native's Icon, as every icon in the app.

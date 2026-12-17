@@ -13,7 +13,7 @@ const NOOP = () => {};
  * Today, with `channel` (the feed's `notices`): the server pushes it (`notices.v1`,
  * crates/server/src/notices.rs), a snapshot then one append per ledger line, and there is no
  * HTTP at all; loading until the snapshot. The web always ships with its server, so the 15 s
- * refetch an older server needed is gone (the phone keeps its own for installed builds). A past
+ * refetch an older server needed is gone. A past
  * day, or today without a channel, is one GET /api/notices: a past day's file no longer changes.
  * A failed load reports the error.
  */

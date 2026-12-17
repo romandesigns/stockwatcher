@@ -611,8 +611,7 @@ export function CandleChart({
 
   const last = useMemo(() => lastCandle(slots)?.c ?? null, [slots]);
   // Levels, ranges and zones are the server's only (levels.v1, zones.v1, or a package's own
-  // context): the web always ships with its server, so it never reads them off its candles (the
-  // phone's chart still does, for installed builds on an older server). None sent, none drawn.
+  // context), never read off this chart's candles. None sent, none drawn.
   const levels = useMemo(() => (serverLevels ? serverKeyLevels(serverLevels) : []), [serverLevels]);
   const ranges = useMemo(() => (!layers.openingRange ? [] : (serverLevels?.openingRanges ?? [])), [layers.openingRange, serverLevels]);
   const zones = useMemo(() => (!layers.autoZones ? [] : (serverZones ?? [])), [layers.autoZones, serverZones]);

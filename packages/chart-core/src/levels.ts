@@ -160,6 +160,10 @@ export interface KeyLevel {
 const level = (id: KeyLevelId, price: number, layer: LayerId): KeyLevel => ({ id, label: LEVEL_LABELS[id].tag, price, layer });
 
 /**
+ * No chart calls this any more: the server computes the levels (`serverKeyLevels`), and this is the
+ * TS statement of the rule that generates the Rust port's parity fixtures (levelFixtures.ts), as
+ * `openingRanges` below and autoZones.ts are.
+ *
  * The key levels of the trading day of the latest candle: premarket high
  * and low (04:00–09:30), regular-session high and low so far, the regular
  * open, and the previous close. A level with no candles behind it is left

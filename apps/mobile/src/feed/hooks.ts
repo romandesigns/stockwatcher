@@ -1,4 +1,4 @@
-import { ChartStore, frameScheduler, parseReplayAlerts, parseReplayDayState, sameIndicatorDemand, type ChartLevels, type ChartMessage, type ChartZones, type Clock, type IndicatorDemand, type IndicatorValues, type PaperState, type ReplayAlert, type ReplayDayState, type Series, type TapeTrade, type Timeframe } from "@stockwatcher/chart-core";
+import { ChartStore, frameScheduler, parseReplayAlerts, parseReplayDayState, sameIndicatorDemand, serverAnswer, type ChartLevels, type ChartMessage, type ChartZones, type Clock, type IndicatorDemand, type IndicatorValues, type PaperState, type ReplayAlert, type ReplayDayState, type Series, type TapeTrade, type Timeframe } from "@stockwatcher/chart-core";
 import type { ChartTrading } from "@stockwatcher/chart-native";
 import { authenticatedFetch, EMPTY_SEARCH_STATE, EMPTY_SYMBOLS, parseLiveSession, withMarketSource, type DetectionChannel, type DetectionState, type FavoritesChannel, type FavoritesState, type LiveSession, type MarketSource, type MoversChannel, type MoversState, type PressureBoard, type PressureChannel, type PressureStatus, type QuoteSearchChannel, type QuoteSearchHandle, type QuoteSearchMeta, type QuoteSearchQuery, type QuoteSearchState, type RocketChannel, type RocketState, type RossChannel, type RossState, type SymbolsChannel, type SymbolsState, zoneSelector, type ZoneView } from "@stockwatcher/shared";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -111,7 +111,7 @@ export function useChartFeed(feed: MobileFeed, symbol: string, timeframe: Timefr
   const serverValues = useSyncExternalStore(subscribe, useCallback((): IndicatorValues | undefined => store.getIndicators(symbol, timeframe, rth), [store, symbol, timeframe, rth]));
   // null while the server computes them but has not answered yet, or before the first welcome:
   // no lines and no note. undefined = this server computes none (the chart says it needs an update).
-  const indicators = !demand ? undefined : indicatorsOn ? (serverValues ?? null) : indicatorsKnown ? undefined : null;
+  const indicators = !demand ? undefined : serverAnswer(indicatorsOn, indicatorsKnown, serverValues);
   const levelsOn = useSyncExternalStore(
     useCallback((cb: () => void) => feed.indicators.subscribe(cb), [feed]),
     useCallback(() => feed.indicators.levels(), [feed]),
@@ -127,8 +127,8 @@ export function useChartFeed(feed: MobileFeed, symbol: string, timeframe: Timefr
   );
   const serverLevels = useSyncExternalStore(subscribe, useCallback((): ChartLevels | undefined => store.getLevels(symbol, timeframe), [store, symbol, timeframe]));
   const serverZones = useSyncExternalStore(subscribe, useCallback((): ChartZones | undefined => store.getZones(symbol, timeframe, rth), [store, symbol, timeframe, rth]));
-  const levels = levelsOn ? (serverLevels ?? null) : indicatorsKnown ? undefined : null;
-  const zones = zonesOn ? (demand?.zones ? (serverZones?.zones ?? null) : null) : indicatorsKnown ? undefined : null;
+  const levels = serverAnswer(levelsOn, indicatorsKnown, serverLevels);
+  const zones = serverAnswer(zonesOn, indicatorsKnown, demand?.zones ? serverZones?.zones : null);
   return { series, tape, clock, indicators, levels, zones, loadIndicatorHistory, macdStyles };
 }
 
