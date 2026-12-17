@@ -5,7 +5,8 @@
 //! four charts, each one parsed and folded into its store on the JS thread, while the screen
 //! draws at most once a display frame. Measured with tools/latency/ws-traffic.ts, four charts on
 //! the four busiest in-band movers, the first 5 minutes at 1x: 2,074 frames/s and 528 KB/s on
-//! average on 2025-01-08 (the busiest open on record), 1,471 and 371 on 2024-05-14.
+//! average on 2025-01-08 (the busiest open on record), 1,471 and 371 on 2024-05-14. With
+//! `coalesce: 150` and the trade rows off: 52 and 17 KB, 46 and 14 KB.
 //!
 //! **What a client asks for** (only after `welcome.features` lists [`FEATURE`]):
 //!

@@ -11,9 +11,10 @@ const TAPE_MAX = 50;
 /**
  * Indicator bars the phone asks the server for (`limit`, `indicators.limit.v1`): the newest
  * 1500, about 6 hours of 15 s bars or a whole extended day of 1 m, instead of the up to 4000 a
- * snapshot carries (measured on the fixture day's 15 s chart, 9 lines: 312 KB instead of 814 KB,
- * on cellular, at every chart open, extended-hours flip and reconnect). The values are the
- * server's exact ones either way; zoomed out past them, the chart asks for every bar
+ * snapshot carries (measured on the fixture day's 15 s chart, 9 lines: 312 KB instead of 796 KB,
+ * on cellular, at every chart open, extended-hours flip and reconnect; 155 KB from a server with
+ * `wire.compact.v1`, serverFeed.ts `PHONE_WIRE`). The values are the server's own either way (at
+ * 7 significant digits when compact); zoomed out past them, the chart asks for every bar
  * (`loadIndicatorHistory`).
  */
 export const INDICATOR_BAR_LIMIT = 1500;

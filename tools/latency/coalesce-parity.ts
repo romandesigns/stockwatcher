@@ -80,7 +80,7 @@ class Client {
 
 let finished = false;
 function fail(why: string): never {
-  console.error("FAIL", why);
+  console.error("FAIL", why, "snapshots per client:", all.map((c) => c.snapshots).join("/"));
   process.exit(1);
 }
 
@@ -121,18 +121,26 @@ const quiet = async () => {
 let values = 0;
 function compare(stop: number) {
   for (const symbol of symbols) {
-    const of = (c: Client) => ({ series: c.store.getSeries(symbol, timeframe), levels: c.store.getLevels(symbol, timeframe) });
+    // Faster than 1x a client can fall behind the broadcast and be resynced with a snapshot. The
+    // quality counters are a snapshot's alone and the trade list restarts with it, so those two
+    // are compared only while neither client was; everything else must agree regardless.
+    const resynced = (c: Client) => c.snapshots !== symbols.length || base.snapshots !== symbols.length;
+    const of = (c: Client, other = c) => {
+      const series = c.store.getSeries(symbol, timeframe);
+      return { series: series && resynced(other) ? { ...series, quality: null } : series, levels: c.store.getLevels(symbol, timeframe) };
+    };
     const ind = (c: Client): IndicatorValues | undefined => c.store.getIndicators(symbol, timeframe, false);
     if (!of(base).series || !ind(base)) fail(`${symbol}: no data`);
     values += of(base).series!.candles.length;
     for (const c of [merged, compact]) {
       const loose = c === compact;
-      const d = differs(of(base), of(c), false) ?? null;
+      const d = differs(of(base, c), of(c), false) ?? null;
       // The candle's own twin is the one field compact may lack.
-      const e = d && loose ? differs(of(base), of(c), true) : d;
+      const e = d && loose ? differs(of(base, c), of(c), true) : d;
       if (e) fail(`stop ${stop} ${symbol} ${c.name} ${e}`);
       const i = differs(ind(base), ind(c), loose, "indicators");
       if (i) fail(`stop ${stop} ${symbol} ${c.name} ${i}`);
+      if (resynced(c)) continue;
       const [x, y] = [base.rows.get(symbol) ?? [], c.rows.get(symbol) ?? []];
       const at = x.length === y.length ? x.findIndex((r, n) => r !== y[n]) : Math.min(x.length, y.length);
       if (at !== -1) fail(`stop ${stop} ${symbol} ${c.name} trade row ${at} of ${x.length}/${y.length}`);
