@@ -12,7 +12,7 @@ const sym = demo.rows[0]!.symbol;
 const priceDollars = (demo.rows[0]!.price ?? 0) / 1_000_000;
 const ross: RossState = { ...EMPTY_ROSS, enabled: true, connected: true, panel: demo };
 
-const runners = (burstAt: number, alertPrice: number): RocketState => ({
+const runners = (burstAt: number, alertPrice: number, lit = true): RocketState => ({
   ...EMPTY_ROCKET,
   enabled: true,
   connected: true,
@@ -26,7 +26,7 @@ const runners = (burstAt: number, alertPrice: number): RocketState => ({
     threshold: 1,
     today: { date: "2026-10-26", alerts: 1, hits: 0, hits30: 0, known: 0 },
     days: [],
-    rows: [{ id: "1", kind: "burst", s: sym, at: burstAt, p: alertPrice, last: priceDollars, pc: null, score: 1, reasons: [], outcome: { state: "pending", gain: null, drawdown: null, partial: false } }],
+    rows: [{ id: "1", kind: "burst", s: sym, at: burstAt, flame: { lit, until_ns: 0 }, p: alertPrice, last: priceDollars, pc: null, score: 1, reasons: [], outcome: { state: "pending", gain: null, drawdown: null, partial: false } }],
   },
 });
 
@@ -55,8 +55,7 @@ describe("Ross rows as lighter rows", () => {
     expect(html).toContain('data-testid="mark-path" data-kind="burst"');
   });
 
-  test("the flame goes out after 5 minutes, and under the alert price", () => {
-    expect(render(runners(T_MS - 5 * 60_000, priceDollars * 0.9))).not.toContain('data-testid="row-flame"');
-    expect(render(runners(T_MS - 60_000, priceDollars * 1.1))).not.toContain('data-testid="row-flame"');
+  test("the flame goes out when the server puts it out", () => {
+    expect(render(runners(T_MS - 60_000, priceDollars * 0.9, false))).not.toContain('data-testid="row-flame"');
   });
 });

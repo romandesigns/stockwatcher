@@ -410,7 +410,7 @@ export interface RocketState {
   /** null until the first snapshot; false when the server runs without Rocket watch. */
   enabled: boolean | null;
   panel: RocketPanelWire | null;
-  /** Wall-clock ms when the last frame arrived: ages tick between frames from here. */
+  /** Wall-clock ms when the last frame arrived. */
   receivedAt: number;
   /** A frame arrived on the connection that is open now (ross.ts `RossState.connected`). */
   connected: boolean;
@@ -419,11 +419,9 @@ export interface RocketState {
    * (`clock.v1`); null against an older server. Ages are measured against it, unextrapolated.
    */
   clock?: number | null;
-  /** The server sends `runners.event` (clock.v1): the toasts come from it, not from diffing panels. */
-  serverEvents?: boolean;
 }
 
-export const EMPTY_ROCKET: RocketState = { enabled: null, panel: null, receivedAt: 0, connected: false, clock: null, serverEvents: false };
+export const EMPTY_ROCKET: RocketState = { enabled: null, panel: null, receivedAt: 0, connected: false, clock: null };
 
 export interface RocketChannel {
   get(): RocketState;
@@ -476,7 +474,7 @@ export function createRocketChannel(
   let renderedClock: number | null = null;
   const withClock = (s: RocketState): RocketState => {
     renderedClock = serverClock ? clock : null;
-    return { ...s, clock: renderedClock, serverEvents: serverClock };
+    return { ...s, clock: renderedClock };
   };
   return {
     get: () => state,
@@ -707,7 +705,7 @@ export interface RocketBurstView {
   since: string;
   /** "+4.2% last 30 s". */
   move: string;
-  /** Pending and alerted under {@link BURST_LIVE_MS} ago: the row's accent marker. */
+  /** Pending and alerted under 5 minutes ago, as the server decided (`burst_live`): the row's accent marker. */
   live: boolean;
 }
 
@@ -769,9 +767,6 @@ export function rocketLine(r: RocketRowWire): RossLineView | null {
 
 export { rossLinePaths as rocketLinePaths };
 
-/** A burst row's marker stays accent this long after the alert while its outcome is pending. */
-export const BURST_LIVE_MS = 5 * 60_000;
-
 /** A buying-burst row (absent `kind` = a Runners flag, from older servers too). */
 export const isBurstRow = (r: RocketRowWire): r is RocketRowWire & { burst: RocketBurstWire } => r.kind === "burst" && r.burst !== undefined;
 
@@ -797,13 +792,13 @@ function burstOutcomeTag(o: BurstOutcomeWire): RocketRowView["outcome"] {
 }
 
 /** "about halfway in": no "buy" wording, only what the tape showed and how long ago. */
-function burstView(b: RocketBurstWire, at: number, nowMs: number): RocketBurstView {
+function burstView(b: RocketBurstWire, live: boolean, nowMs: number): RocketBurstView {
   const ago = rocketAge(Math.max(0, nowMs - b.start));
   return {
     headline: "Buying burst",
     since: `${b.gain_pct != null && Number.isFinite(b.gain_pct) ? `${pct(b.gain_pct)} since burst start` : "Burst started"} · ${ago === "now" ? "just now" : `${ago} ago`}`,
     move: b.move_pct != null && Number.isFinite(b.move_pct) ? `${pct(b.move_pct)} last 30 s` : "",
-    live: b.outcome.state === "pending" && nowMs - at < BURST_LIVE_MS,
+    live,
   };
 }
 
@@ -815,8 +810,7 @@ export function rocketBreakoutTracking(r: Pick<RocketRowWire, "breakout_tracking
 }
 
 /**
- * One row. `nowMs` is the market clock now: the frame's `t` plus the wall time since it arrived
- * ({@link rocketNow}), so an age keeps ticking between frames.
+ * One row. `nowMs` is the market clock as the server last stated it ({@link rocketServerNow}).
  */
 export function rocketRowView(r: RocketRowWire, nowMs: number, strategyId?: string | null): RocketRowView {
   const last = r.last ?? r.p;
@@ -847,7 +841,7 @@ export function rocketRowView(r: RocketRowWire, nowMs: number, strategyId?: stri
     price: money(last),
     gain,
     age,
-    fresh: typeof r.fresh === "boolean" ? r.fresh : ageMs < 60_000,
+    fresh: r.fresh === true,
     reasons,
     breakoutTracking,
     score: Number.isFinite(r.score) ? r.score.toFixed(2) : "",
@@ -862,8 +856,7 @@ export function rocketRowView(r: RocketRowWire, nowMs: number, strategyId?: stri
     move1mTone: moveTone(r.move_1m_pct),
     meter,
     line: rocketLine(r),
-    // The server's verdict when it decides time (clock.v1), else the local rule.
-    burst: b ? { ...burstView(b, r.at, nowMs), ...(typeof r.burst_live === "boolean" ? { live: r.burst_live } : {}) } : null,
+    burst: b ? burstView(b, r.burst_live === true, nowMs) : null,
     source: b ? { kind: "burst", label: "Burst" } : sourceOf(r, strategyId),
     also: rocketAlsoView(r, nowMs),
     setup: rocketSetupView(lv),
@@ -939,23 +932,9 @@ export function rocketAttention(p: RocketPanelWire, current = true): number {
 }
 
 /**
- * The market clock now, for ages. Against a server that decides time (clock.v1) it is the last
- * `replay.clock` frame's, as sent: never advanced by this device's clock. Older servers: the
- * frame's `t` advanced by the wall time since it arrived (at most 5 minutes).
- */
-export function rocketNow(state: RocketState, wallNow: number = Date.now()): number {
-  if (typeof state.clock === "number") return state.clock;
-  const t = state.panel?.t;
-  if (t === null || t === undefined) return wallNow;
-  return t + Math.max(0, Math.min(wallNow - state.receivedAt, 5 * 60_000));
-}
-
-/**
  * The market clock as the server last stated it, never advanced by this device's clock: the last
- * `replay.clock` (clock.v1), else the panel frame's own `t`, else null. For a client that always
- * ships with its server (the web): the rocket channel re-renders on the server's clock frames, so
- * no wall-clock tick is needed. The phone keeps {@link rocketNow} for installed builds on an
- * older server.
+ * `replay.clock` (clock.v1), else the panel frame's own `t`, else null. The rocket channel
+ * re-renders on the server's clock frames, so no wall-clock tick is needed.
  */
 export function rocketServerNow(state: RocketState | null | undefined): number | null {
   if (typeof state?.clock === "number") return state.clock;
@@ -987,23 +966,4 @@ export function rocketHeaderView(p: RocketPanelWire, current = true): RocketHead
   const k = p.today.ran_later ?? 0;
   const ranLater = k > 0 ? `${k} ran ≥ +${RAN_LATER_PCT}% later` : "";
   return { record, ranLater, attention: rocketAttention(p, current), history, strategy, placeholder: s?.placeholder ?? false };
-}
-
-/** Rows flagged under a minute ago (the tab's count). */
-export function rocketFreshCount(state: RocketState, wallNow: number = Date.now()): number {
-  if (!state.connected) return 0;
-  const now = rocketNow(state, wallNow);
-  return state.panel?.rows.filter((r) => (typeof r.fresh === "boolean" ? r.fresh : now - r.at < 60_000)).length ?? 0;
-}
-
-/**
- * The newest flags not seen before, for an optional local notification: ids are remembered in
- * `seen` (the caller keeps the set). The first call only primes it, so opening the app does not
- * announce the day's earlier flags.
- */
-export function newRocketFlags(state: RocketState, seen: Set<string>, primed: boolean): RocketRowWire[] {
-  const rows = state.panel?.rows ?? [];
-  const fresh = primed ? rows.filter((r) => !seen.has(r.id)) : [];
-  for (const r of rows) seen.add(r.id);
-  return fresh;
 }

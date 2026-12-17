@@ -147,7 +147,6 @@ function DashboardView({ feed, token }: { feed: MobileFeed; token: string | null
         open={searchOpen}
         onClose={() => setSearchOpen(false)}
         symbols={candidates}
-        quotes={feed.quotes}
         search={feed.quoteSearch}
         mock={fixture}
         current=""

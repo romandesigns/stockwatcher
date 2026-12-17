@@ -1,11 +1,11 @@
 import { formatEtTime } from "@stockwatcher/chart-core";
 import { themed, Icon, UI, useThemeVersion } from "@stockwatcher/chart-native";
-import { favoriteRowGlyphs, favoriteRowMarks, favoriteRows, rocketNow, runnersBySymbol, type FavoriteRowView, type FavoriteRowWire, type FavoritesChannel, type RocketChannel, type RowMarks } from "@stockwatcher/shared";
+import { favoriteRowGlyphs, favoriteRowMarks, favoriteRows, rocketServerNow, runnersBySymbol, type FavoriteRowView, type FavoriteRowWire, type FavoritesChannel, type RocketChannel, type RowMarks } from "@stockwatcher/shared";
 import { memo, useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from "react-native";
 
 import { useFavorites, useRocket } from "../feed/hooks";
-import { Flame, MarksLine, RowLine, useWall } from "./RowMarks";
+import { Flame, MarksLine, RowLine } from "./RowMarks";
 import { Glyph } from "../glyphs/Glyph";
 import { useRowPress } from "../glyphs/ValuesSheet";
 import { Collapse } from "../motion/Collapse";
@@ -34,8 +34,8 @@ export function FavoritesPanel({ channel, runners, onPick, reducedMotion, gap = 
   const rows = useMemo(() => favoriteRows(list, state, hhmm), [list, state]);
   // The lighter rows' marks (shared rowMarks.ts), joined to today's Runners row for the flame.
   const rocket = useRocket(runners);
-  const wall = useWall(15_000, rocket.serverEvents === true);
-  const nowMs = rocketNow(rocket, wall);
+  // The server's market clock (clock.v1): its frames re-render this, so ages move without a timer.
+  const nowMs = rocketServerNow(rocket) ?? state.t ?? 0;
   const marks = useMemo(() => {
     const byRunner = runnersBySymbol(rocket);
     const bySymbol = new Map(state.rows?.map((r) => [r.symbol, r]) ?? []);

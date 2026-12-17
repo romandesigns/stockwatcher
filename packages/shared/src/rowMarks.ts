@@ -181,30 +181,23 @@ export function tailMark(pct: number | null | undefined): TailMark | null {
   return { tone: r > 0 ? "good" : r < 0 ? "critical" : "muted", label: `Last minute ${s}` };
 }
 
-/** How long a Buying burst keeps the flame lit (owner, 2026-10-26: "look at me right now"). */
-export const FLAME_MS = 5 * 60_000;
-
 export interface FlameMark {
   lit: boolean;
   label: string;
 }
 
 /**
- * "Look now": lit while the stock's Buying burst Runners entry is under {@link FLAME_MS} old AND
- * the last price is still at or above the burst's alert price. Buying burst is the one detector
+ * "Look now" (owner, 2026-10-26), lit by the server (clock.v1, `flame.lit`): the stock's Buying
+ * burst Runners entry is under 5 minutes old AND the last price is still at or above the burst's
+ * alert price. Buying burst is the one detector
  * that beat its baselines on untested data (about 4 in 10 followed through): the strongest
- * evidence there is right now, not a verified trade. Re-evaluated against the clock, so it goes
- * out by itself. Prices in dollars, times in epoch ms (the Runners market clock).
+ * evidence there is right now, not a verified trade. The server's next row puts it out; here the
+ * age in the label is only measured. Prices in dollars, times in epoch ms (the Runners market clock).
  */
 export function flameMark(burst: { at: number; p: number; flame?: { lit: boolean } } | null | undefined, last: number | null | undefined, nowMs: number): FlameMark | null {
   if (!burst || !Number.isFinite(burst.at) || !(burst.p > 0) || typeof last !== "number" || !Number.isFinite(last)) return null;
-  const old = nowMs - burst.at;
-  // A server that decides time (clock.v1) lit it or not at its own clock: shown as sent, the age
-  // in the label only measured.
-  if (burst.flame) {
-    if (!burst.flame.lit) return null;
-  } else if (old < 0 || old >= FLAME_MS || last < burst.p) return null;
-  const mins = Math.floor(Math.max(0, old) / 60_000);
+  if (!burst.flame?.lit) return null;
+  const mins = Math.floor(Math.max(0, nowMs - burst.at) / 60_000);
   return { lit: true, label: `Look now: Buying burst ${mins < 1 ? "under a minute" : `${mins}m`} ago, price ${last.toFixed(last < 1 ? 4 : 2)} still at or above its alert ${burst.p.toFixed(burst.p < 1 ? 4 : 2)}` };
 }
 

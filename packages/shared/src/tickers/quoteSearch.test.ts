@@ -69,6 +69,15 @@ describe("server-ranked ticker search", () => {
     const ch = createQuoteSearchChannel({ send: (m) => sent.push(m) });
     const h = ch.open("s", { filters: [], sort: "activity", limit: 50, pins: [] });
     expect(sent).toEqual([]);
+    // Before a welcome the answer is "not known yet" (a quiet loading state), never "no".
+    expect(ch.meta()).toMatchObject({ available: false, known: false });
+    let metaCalls = 0;
+    ch.watch(() => metaCalls++);
+    ch.setAvailable(false);
+    expect(ch.meta()).toMatchObject({ available: false, known: true });
+    expect(metaCalls).toBe(1);
+    ch.setAvailable(false);
+    expect(metaCalls).toBe(1);
     ch.setAvailable(true);
     ch.resend();
     expect(sent).toEqual([{ type: "quotes.search", id: "s", filters: [], sort: "activity", limit: 50, pins: [] }]);

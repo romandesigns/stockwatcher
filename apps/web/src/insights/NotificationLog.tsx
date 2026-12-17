@@ -31,7 +31,7 @@ export interface LogDayState {
  * stock's chart. Read from the ledger (crates/server/src/notices.rs), written since 2026-10-26.
  *
  * Rows come assembled by a server with `notices.rows.v1` (status, reason, the day's summary);
- * against an older one they are derived here as before (`rowStatus`, `logSummary`). With a ticker
+ * drawn as sent (`rowStatus`, `logSummary`). With a ticker
  * typed and a server that builds ticker pages (`tickerPages`), a card at the top opens the ticker
  * page for that symbol and the log's day (Enter in the ticker box too). The ticker filter lives
  * here, so coming back from the ticker page (which unmounts the log) clears it, as designed.

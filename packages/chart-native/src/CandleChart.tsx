@@ -17,13 +17,11 @@ import {
   layerIdsFor,
   applyPaneGesture,
   paneIdsOf,
-  keyLevels,
   serverKeyLevels,
+  serverUpdateNote,
   levelTagAt,
   levelTags,
   oddsCard,
-  openingRanges,
-  autoZones,
   type SessionRef,
   type ChartLayers,
   type Halt,
@@ -211,15 +209,14 @@ export interface CandleChartProps {
    */
   onIndicatorHistory?: () => void;
   /**
-   * The server's key levels and opening ranges (`levels.v1`): present, the chart draws them and
-   * reads nothing off its candles (null = asked, not answered yet: none drawn); absent (an older
-   * server, the fixture feed), it reads them off the candles itself (`keyLevels`, `openingRanges`).
+   * The server's key levels and opening ranges (`levels.v1`), drawn as sent: the chart never reads
+   * them off its candles (null = asked, not answered yet: none drawn, no note). Absent = the server
+   * computes none: none drawn, and a note that levels need a server update.
    */
   serverLevels?: ChartLevels | null;
   /**
    * The server's supply/demand zones for this chart's timeframe and extended-hours setting
-   * (`zones.v1`, asked while the zones layer is on): present, drawn as sent (null = not answered
-   * yet); absent, the chart finds them itself (`autoZones`).
+   * (`zones.v1`, asked while the zones layer is on), by the same rule.
    */
   serverZones?: readonly AutoZone[] | null;
   drawings?: Drawing[];
@@ -507,15 +504,13 @@ export function CandleChart({
   const [ownLayers, setOwnLayers] = useState<ChartLayers>(DEFAULT_LAYERS);
   const layers = onLayersChange ? (layersProp ?? DEFAULT_LAYERS) : ownLayers;
   const setLayers = (l: ChartLayers) => (onLayersChange ? onLayersChange(l) : setOwnLayers(l));
-  // The server's official previous close wins over one read off the candles (levels.ts).
-  const prevClose = series?.prevClose ?? null;
-  // From the server when it computes them (levels.v1, zones.v1); off the candles only for an older server.
-  const levels = useMemo(() => (serverLevels !== undefined ? (serverLevels ? serverKeyLevels(serverLevels) : []) : keyLevels(allSlots, prevClose)), [serverLevels, allSlots, prevClose]);
-  // Computed only while the layer is on: one pass over the slots per update otherwise wasted.
-  const session = series?.session ?? null;
-  const ranges = useMemo(() => (!layers.openingRange ? [] : serverLevels !== undefined ? (serverLevels?.openingRanges ?? []) : openingRanges(allSlots, session)), [layers.openingRange, serverLevels, allSlots, session]);
-  // Read off the shown timeframe's candles, so switching timeframe re-finds them (autoZones.ts).
-  const zones = useMemo(() => (!layers.autoZones ? [] : serverZones !== undefined ? (serverZones ?? []) : autoZones(slots)), [layers.autoZones, serverZones, slots]);
+  // Levels, ranges and zones are the server's only (levels.v1, zones.v1, or a day package's own
+  // context), as on the web: none sent, none drawn. This chart holds 3,000 candles, less than the
+  // server works from, so reading them here gave other answers than the web for the same ticker.
+  const levels = useMemo(() => (serverLevels ? serverKeyLevels(serverLevels) : []), [serverLevels]);
+  const ranges = useMemo(() => (!layers.openingRange ? [] : (serverLevels?.openingRanges ?? [])), [layers.openingRange, serverLevels]);
+  const zones = useMemo(() => (!layers.autoZones ? [] : (serverZones ?? [])), [layers.autoZones, serverZones]);
+  const updateNote = serverUpdateNote({ indicators: indicatorsNeedUpdate, levels: serverLevels === undefined, zones: serverZones === undefined }, layers);
   const baselinePrice = useMemo(() => levels.find((l) => l.id === "prevClose")?.price ?? null, [levels]);
   const fills = useMemo(() => (trading?.state?.fills ?? []).filter((f) => f.symbol === symbol), [trading?.state, symbol]);
   const context = useMemo(
@@ -1147,11 +1142,11 @@ export function CandleChart({
             </Pressable>
           </Animated.View>
         )}
-        {indicatorsNeedUpdate && (
+        {updateNote && (
           // Quiet text on the plot's bottom-left (the web chart's twin): a fact about the server,
           // not a control, so it takes no touches.
           <Text pointerEvents="none" accessibilityRole="text" numberOfLines={1} style={[s.indicatorNote, { left: model.geometry.plot.x + 6, top: model.geometry.plot.y + model.geometry.plot.h - 24, maxWidth: Math.max(0, model.geometry.plot.w - 64) }]}>
-            Indicators need a server update
+            {updateNote}
           </Text>
         )}
         {oddsTag && oddsShown && (

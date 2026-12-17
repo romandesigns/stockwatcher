@@ -75,12 +75,3 @@ export function createResponseRouter(go: (target: NotificationTarget) => void, o
     return true;
   };
 }
-
-/**
- * Whether the dashboard should ring its own local banner for a new Runners flag: only while this
- * phone has no push token. With one, the server's push already rings (in the foreground too), and
- * a second banner for the same flag would be noise.
- */
-export function ringRunnersLocally(pushNew: boolean, token: string | null): boolean {
-  return pushNew && !token;
-}

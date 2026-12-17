@@ -137,7 +137,7 @@ function Body({ pkg, view, wide, reducedMotion, chart }: { pkg: TickerPackageWir
   const serverIndicators = useMemo(() => (state.indicatorsAvailable ? tickerIndicatorValues(state.indicators) : undefined), [state.indicatorsAvailable, state.indicators]);
   const panes = settings.visibility.indicators ? indicators.filter((s) => INDICATOR_PLACEMENT[s.kind] === "pane").length : 0;
   // The server's levels, ranges, zones and session schedule over these bars (the package's
-  // `chart`); a package from an older server has none, and the chart reads them off its candles.
+  // `chart`). Absent (a package from an older server) = none drawn and the chart's update note.
   const context = useMemo(() => dayChartContext(pkg.chart), [pkg]);
   const series = useMemo(() => ({ candles: pkg.bars, gaps: [], profile: null, halts: pkg.halts?.halts ?? [], prevClose: pkg.stats?.prev_close?.price ?? null, ...(context.sessions ? { sessions: context.sessions } : {}) }), [pkg, context]);
   const serverContext = pkg.chart ? { serverLevels: context.levels, serverZones: settings.extendedHours ? context.zones : context.zonesRth } : {};

@@ -1,6 +1,6 @@
 import { ChartStore, frameScheduler, parseReplayAlerts, parseReplayDayState, sameIndicatorDemand, type ChartLevels, type ChartMessage, type ChartZones, type Clock, type IndicatorDemand, type IndicatorValues, type PaperState, type ReplayAlert, type ReplayDayState, type Series, type TapeTrade, type Timeframe } from "@stockwatcher/chart-core";
 import type { ChartTrading } from "@stockwatcher/chart-native";
-import { authenticatedFetch, EMPTY_QUOTE_BOARD, EMPTY_SEARCH_STATE, EMPTY_SYMBOLS, parseLiveSession, withMarketSource, type DetectionChannel, type DetectionState, type FavoritesChannel, type FavoritesState, type LiveSession, type MarketSource, type MoversChannel, type MoversState, type PressureBoard, type PressureChannel, type PressureStatus, type QuoteBoard, type QuoteChannel, type QuoteSearchChannel, type QuoteSearchHandle, type QuoteSearchMeta, type QuoteSearchQuery, type QuoteSearchState, type RocketChannel, type RocketState, type RossChannel, type RossState, type SymbolsChannel, type SymbolsState, zoneSelector, type ZoneView } from "@stockwatcher/shared";
+import { authenticatedFetch, EMPTY_SEARCH_STATE, EMPTY_SYMBOLS, parseLiveSession, withMarketSource, type DetectionChannel, type DetectionState, type FavoritesChannel, type FavoritesState, type LiveSession, type MarketSource, type MoversChannel, type MoversState, type PressureBoard, type PressureChannel, type PressureStatus, type QuoteSearchChannel, type QuoteSearchHandle, type QuoteSearchMeta, type QuoteSearchQuery, type QuoteSearchState, type RocketChannel, type RocketState, type RossChannel, type RossState, type SymbolsChannel, type SymbolsState, zoneSelector, type ZoneView } from "@stockwatcher/shared";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { SERVER_URL } from "./server";
@@ -30,7 +30,8 @@ export const INDICATOR_BAR_LIMIT = 1500;
  * on the subscription, a change goes out as `chart.indicators.set`, and `indicators` is the
  * server's values for the chart to draw; against an older server `indicators` is undefined (the
  * chart draws none and notes that the server needs an update), and null before the first welcome.
- * `levels` and `zones` likewise (`levels.v1`, `zones.v1`; the web's hook says how).
+ * `levels` and `zones` likewise (`levels.v1`, `zones.v1`): undefined only once a welcome said the
+ * server lacks them; null while the answer, or the welcome itself, is still on its way.
  */
 export function useChartFeed(feed: MobileFeed, symbol: string, timeframe: Timeframe, profileBin = 0.01, slot?: string, wanted?: IndicatorDemand) {
   // One notification per display frame (chart-core `frameScheduler`): a candle frame and the
@@ -126,8 +127,8 @@ export function useChartFeed(feed: MobileFeed, symbol: string, timeframe: Timefr
   );
   const serverLevels = useSyncExternalStore(subscribe, useCallback((): ChartLevels | undefined => store.getLevels(symbol, timeframe), [store, symbol, timeframe]));
   const serverZones = useSyncExternalStore(subscribe, useCallback((): ChartZones | undefined => store.getZones(symbol, timeframe, rth), [store, symbol, timeframe, rth]));
-  const levels = levelsOn ? (serverLevels ?? null) : undefined;
-  const zones = zonesOn && demand?.zones ? (serverZones?.zones ?? null) : undefined;
+  const levels = levelsOn ? (serverLevels ?? null) : indicatorsKnown ? undefined : null;
+  const zones = zonesOn ? (demand?.zones ? (serverZones?.zones ?? null) : null) : indicatorsKnown ? undefined : null;
   return { series, tape, clock, indicators, levels, zones, loadIndicatorHistory, macdStyles };
 }
 
@@ -147,17 +148,6 @@ export function usePaperTrading(feed: MobileFeed): ChartTrading {
 }
 
 const NOOP = () => {};
-
-/**
- * The server's live quote board, only while `enabled` (the ticker search is open): subscribing
- * opts the connection in to quotes.* frames and closing the search opts it out, so the server
- * builds and sends nothing for a search nobody is looking at (the web's useQuoteBoard).
- */
-export function useQuoteBoard(channel: QuoteChannel, enabled: boolean): QuoteBoard {
-  const subscribe = useCallback((cb: () => void) => (enabled ? channel.subscribe(cb) : NOOP), [channel, enabled]);
-  const get = useCallback(() => (enabled ? channel.get() : EMPTY_QUOTE_BOARD), [channel, enabled]);
-  return useSyncExternalStore(subscribe, get);
-}
 
 /** Whether the connected server ranks ticker searches (`quotes.search.v1`), and its directory. */
 export function useQuoteSearchMeta(channel: QuoteSearchChannel): QuoteSearchMeta {

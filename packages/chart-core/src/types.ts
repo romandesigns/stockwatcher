@@ -455,8 +455,8 @@ export interface ChartIndicatorIncrement {
  * (the symbol's, repeated per timeframe) and its timeframe's opening ranges, the whole state,
  * replacing what the client held. Sent after the slot's `chart.snapshot`, on every resync, and
  * whenever its content changes. `day` is null, and everything empty, before the symbol's first
- * candle. Same shapes as levels.ts `keyLevels` / `OpeningRange` read off the candles, which stay
- * only as the fallback for an older server (`serverKeyLevels`).
+ * candle. Drawn through levels.ts `serverKeyLevels`; `keyLevels` there is the same rule in TS, kept
+ * only to generate the parity fixtures the Rust tests check against.
  */
 export interface ChartLevels {
   type: "chart.levels";

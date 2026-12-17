@@ -1004,7 +1004,7 @@ export function helpSampleValues(): ValueLine[] {
 }
 
 /** The flame sample's mark (lit). */
-export const helpSampleFlame = () => flameMark({ at: NOW - 2 * 60_000, p: 2.3 }, 2.41, NOW);
+export const helpSampleFlame = () => flameMark({ at: NOW - 2 * 60_000, p: 2.3, flame: { lit: true } }, 2.41, NOW);
 
 /** The sparkline sample: a day that dipped then ran, the last minute up, a trigger inside. */
 export const HELP_SPARK = {

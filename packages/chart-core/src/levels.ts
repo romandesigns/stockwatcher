@@ -225,6 +225,18 @@ export function serverKeyLevels(f: ChartLevels): KeyLevel[] {
 }
 
 /**
+ * The chart's one-line note when this server lacks what it was asked to draw, or null. `missing`
+ * is what the server is known not to compute; a layer that is off needs nothing, and an answer
+ * still on its way is not missing (the caller passes null for that, and the chart stays quiet).
+ */
+export function serverUpdateNote(missing: { indicators: boolean; levels: boolean; zones: boolean }, layers: ChartLayers): string | null {
+  const levels = missing.levels && (layers.premarket || layers.dayRange || layers.open || layers.openingRange || layers.prevClose);
+  const context = levels || (missing.zones && layers.autoZones);
+  if (missing.indicators) return context ? "Indicators and levels need a server update" : "Indicators need a server update";
+  return context ? "Levels need a server update" : null;
+}
+
+/**
  * The opening range of one trading day: the first regular-session candle of
  * the chart's CURRENT timeframe (so 09:30–09:31 on 1m, 09:30–09:35 on 5m),
  * its low to its high, held from that candle's start to the regular close.

@@ -2,7 +2,7 @@
 // sheet so both list, filter, order and section exactly the same way. Pure:
 // the apps keep the recents (localStorage / AsyncStorage) and pass them in.
 
-import { rankTickers, type Ranked } from "./fuzzy.ts";
+import type { Ranked } from "./fuzzy.ts";
 import type { TickerInfo } from "./mockTickers.ts";
 
 // Filters under the input. Within a group the chips are alternatives (any
@@ -113,21 +113,6 @@ export const TICKER_SECTION_TITLES: Readonly<Record<Exclude<TickerSection, null>
 };
 
 /**
- * Most active first: day volume, biggest first, as a trader scans a list of
- * thousands. Rows without a quote yet follow in the order given (the
- * server's, alphabetical), and mock rows always come last, so a made-up
- * volume never outranks a real one.
- */
-function byActivity(a: TickerInfo, b: TickerInfo): number {
-  return Number(a.mock) - Number(b.mock) || (b.volume ?? -1) - (a.volume ?? -1);
-}
-
-/** A mover filter sorts by the size of the move, biggest first. */
-function byMove(a: TickerInfo, b: TickerInfo): number {
-  return Math.abs(b.changePct ?? 0) - Math.abs(a.changePct ?? 0);
-}
-
-/**
  * Tags the rows that start a section, so both UIs title them identically.
  * Titles only without a query (`titled`), where the grouping is real: "Recently opened", then
  * "Most active" (or, with filters on, "Matching the filters"); a ranked list keeps one title,
@@ -151,38 +136,6 @@ export function withTickerSections(rows: readonly TickerRow[], titled: boolean, 
 
 /** Recently opened tickers shown before "See more" (owner, 2026-10-19); expanded shows all MAX_TICKER_RECENTS. */
 export const RECENTS_COLLAPSED = 6;
-
-/**
- * The rows for a query, filters and the recents. A query ranks fuzzily. No query lists the
- * recently opened tickers first (RECENTS_COLLAPSED of them, or all when `recentsExpanded`; the
- * last shown one carries `moreRecents`, the count "See more" reveals), whatever the filters:
- * they are a shortcut back, not a result. Then the rest, filters narrowing it: most active first,
- * or by the size of the move under a mover filter. A recent that is shown is not repeated below.
- */
-export function searchTickers(
-  tickers: readonly TickerInfo[],
-  query: string,
-  filters: ReadonlySet<TickerFilterId>,
-  recents: readonly string[],
-  opts: { recentsExpanded?: boolean } = {},
-): TickerRow[] {
-  const on = activeTickerFilters(tickers, filters);
-  const pool = on.size ? tickers.filter((t) => passesTickerFilters(t, on)) : tickers;
-  const plain = (item: TickerInfo): TickerRow => ({ item, score: 0, symbolIdx: [], nameIdx: [] });
-  if (query.trim()) return withTickerSections(rankTickers(pool, query), false);
-  const bySym = new Map(tickers.map((t) => [t.symbol, t]));
-  const recent = recents
-    .map((s) => bySym.get(s))
-    .filter((t): t is TickerInfo => !!t)
-    .slice(0, MAX_TICKER_RECENTS);
-  const shownRecent = opts.recentsExpanded ? recent : recent.slice(0, RECENTS_COLLAPSED);
-  const hidden = recent.length - shownRecent.length;
-  const taken = new Set(shownRecent.map((t) => t.symbol));
-  const mover = on.has("gainers") || on.has("losers");
-  const rest = pool.filter((t) => !taken.has(t.symbol)).sort(mover ? byMove : byActivity).map(plain);
-  const recentRows: TickerRow[] = shownRecent.map((item, i) => ({ ...plain(item), recent: true, ...(hidden > 0 && i === shownRecent.length - 1 ? { moreRecents: hidden } : {}) }));
-  return withTickerSections([...recentRows, ...rest], true, on.size > 0);
-}
 
 /**
  * The same rows with each item's latest data (live quotes), keeping their
@@ -209,18 +162,6 @@ function sameTicker(a: TickerInfo, b: TickerInfo): boolean {
 
 /** Recently opened tickers kept (and synced): RECENTS_COLLAPSED show, "See more" shows them all. */
 export const MAX_TICKER_RECENTS = 10;
-
-/**
- * The dashboard's live ticker list: the quoted rows, most active first (day volume, then the
- * symbol so equal volumes keep a stable order), capped at `limit`. Rows without a quote yet
- * (no print) are left out: the list is for what is trading.
- */
-export function mostActiveTickers(tickers: readonly TickerInfo[], limit: number): TickerInfo[] {
-  return tickers
-    .filter((t) => !t.mock && t.price !== undefined)
-    .sort((a, b) => (b.volume ?? 0) - (a.volume ?? 0) || (a.symbol < b.symbol ? -1 : a.symbol > b.symbol ? 1 : 0))
-    .slice(0, limit);
-}
 
 /** The recents after opening `symbol`: it moves to the front, the list stays short. */
 export function pushRecentTicker(recents: readonly string[], symbol: string): string[] {

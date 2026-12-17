@@ -18,7 +18,7 @@ import {
   moversRows,
   nextMoverSort,
   parseMoverSort,
-  rocketNow,
+  rocketServerNow,
   runnersBySymbol,
   sortMovers,
   type MoverRowWire,
@@ -40,7 +40,7 @@ import { StarToggle } from "../ui/StarToggle";
 import { SessionPicker } from "./SessionPicker";
 import { Glyph } from "../glyphs/Glyph";
 import { useRowPress } from "../glyphs/ValuesSheet";
-import { Flame, MarksLine, RowLine, useWall } from "./RowMarks";
+import { Flame, MarksLine, RowLine } from "./RowMarks";
 
 const hhmm = (ms: number) => formatEtTime(ms);
 
@@ -194,8 +194,8 @@ export function MoversPanel({ kind, channel, runners, onPick, reducedMotion, gap
   useThemeVersion();
   const state = useMovers(channel);
   const rocket = useRocket(runners);
-  const wall = useWall(15_000, rocket.serverEvents === true);
-  const nowMs = rocketNow(rocket, wall);
+  // The server's market clock (clock.v1): its frames re-render this, so ages move without a timer.
+  const nowMs = rocketServerNow(rocket) ?? 0;
   const byRunner = useMemo(() => runnersBySymbol(rocket), [rocket]);
   const [sort, pressSort] = useMoverSort(kind);
   const [pick, choosePick] = useGainersPick(channel, kind === "gainers");

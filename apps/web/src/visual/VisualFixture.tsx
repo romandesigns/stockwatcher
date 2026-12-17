@@ -88,6 +88,10 @@ const burstRow = (id: string, s: string, at: number, o: Partial<BurstOutcomeWire
   score: 0.61,
   reasons: ["$ rate 6.4× base", "12 new highs in 15 s"],
   outcome: pendingOutcome,
+  // As the server stamps them (clock.v1): the live burst is lit, settled ones are not.
+  fresh: false,
+  burst_live: o.state === undefined,
+  flame: { lit: o.state === undefined, until_ns: (at + 5 * MIN) * 1e6 },
   from_flag_pct: 12.4,
   burst: { start: at - 6 * MIN, start_price: 1.7, gain_pct: 18, move_pct: 4.2, rate_x: 6.4, new_highs: 12, sweeps: 3, buy_pct: 88, outcome: { ...burstOutcome, ...o } },
 });
@@ -115,7 +119,7 @@ const rocket: RocketState = {
       burstRow("b1", "NEWB", T - MIN),
       burstRow("b2", "WINB", T - 25 * MIN, { state: "cont20", c10: true, c20: true, mfe: 22, settled: true }),
       burstRow("b3", "OLDB", T - 40 * MIN, { state: "stopped", stopped: true, settled: true }),
-      { id: "f1", s: "FRSH", at: T - 10_000, p: 2, last: 2.1, pc: 2, score: 1.5, reasons: ["volume 8.2× 30-min avg"], outcome: pendingOutcome, state: "building", tape: TAPE_STRONG, trend: { side: "with", ma200: 1.3, vs_ma: 0.62, slope: 0.031 } },
+      { id: "f1", s: "FRSH", fresh: true, at: T - 10_000, p: 2, last: 2.1, pc: 2, score: 1.5, reasons: ["volume 8.2× 30-min avg"], outcome: pendingOutcome, state: "building", tape: TAPE_STRONG, trend: { side: "with", ma200: 1.3, vs_ma: 0.62, slope: 0.031 } },
       { id: "f2", s: "BRKO", at: T - 5 * MIN, p: 1, last: 1.2, pc: 1, score: 1, reasons: [], outcome: pendingOutcome, state: "breaking_out", provisional: true, state_since: T - 30_000, from_flag_pct: 20, from_high_pct: 0, move_1m_pct: 3.1, day_line_start: 1, day_line_from: 0, day_line: [1_000_000, 1_050_000, 1_100_000, 1_180_000], tape: TAPE_MIXED, trend: { side: "against", ma200: 2.1, vs_ma: -0.43, slope: -0.022 } },
       { id: "f3", s: "ROCK", at: T - 30 * MIN, p: 1, last: 1.4, pc: 1, score: 2, reasons: ["grinding: 7 higher closes", "near premarket high"], outcome: { state: "rocketed", gain: 34.2, drawdown: -1, partial: false }, state: "watching", tape: TAPE_WEAK, trend: { side: "mixed", ma200: 1.33, vs_ma: 0.05, slope: -0.004 } },
       { id: "f4", s: "PULL", at: T - 9 * MIN, p: 1, last: 1.1, pc: 1, score: 1, reasons: [], outcome: pendingOutcome, state: "pullback", from_high_pct: -4, pullback_depth_pct: 4, levels: { state: "forming", trigger: 1_150_000, invalidation: 1_050_000, meter_milli: 500 } },

@@ -51,6 +51,9 @@ describe("Insights: notification log", () => {
       symbol: "SRTM",
       notice: "runners.pullback",
       title: "SRTM · Pullback setting up",
+      status: "held",
+      reason: "symbol_limit",
+      reason_text: "same stock notified moments earlier",
       desk: { decision: "sent", held: null, devices: 1 },
       phone: { decision: "held", held: "symbol_limit", devices: 1 },
     });
@@ -67,7 +70,7 @@ describe("Insights: notification log", () => {
   });
 
   test("a sent notice is quiet; a path that never saw it draws nothing", () => {
-    const html = row({ event_id: "b", at: AT, symbol: "PLAG", notice: "runners.burst", title: "PLAG · Buying burst", phone: { decision: "sent", held: null, devices: 2 }, latency: { trade_to_expo_ms: 1044 } });
+    const html = row({ event_id: "b", at: AT, symbol: "PLAG", notice: "runners.burst", title: "PLAG · Buying burst", status: "sent", phone: { decision: "sent", held: null, devices: 2 }, latency: { trade_to_expo_ms: 1044 } });
     expect(html).toContain(">Sent<");
     expect(html).not.toContain("text-warning");
     expect(html).not.toContain("Desktop and web");
