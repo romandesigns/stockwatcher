@@ -3,6 +3,7 @@ import { formatPrice } from "./format.ts";
 import type { IconDef } from "./icons.ts";
 import { ICON_SECONDARY_OPACITY } from "./icons.ts";
 import { lastCandle, type ChartModel } from "./layout.ts";
+import { fullLevelLabel, LEVEL_LABELS } from "./levelLabels.ts";
 import { priceY } from "./scale.ts";
 import type { LevelOdds, LevelOddsTable, LuldPoint, OddsLevelId, OddsStat, VolumeWall } from "./types.ts";
 
@@ -126,16 +127,59 @@ export function layoutGlyph(kind: "bounce" | "wall", down: boolean, x: number, y
 // ---------------------------------------------------------------------------------------------
 // Volume walls.
 
-/** A wall's tag text: the point of control is named, a node is "Wall". */
-const wallLabel = (w: VolumeWall) => (w.kind === "poc" ? "POC" : "Wall");
+/** A wall's tag text: "POC" for the point of control, "HVN" for a high-volume node. */
+const wallLabel = (w: VolumeWall) => LEVEL_LABELS[w.kind].tag;
+
+// ---------------------------------------------------------------------------------------------
+// Tag collisions. Every tag on the chart's right side (key levels, the off-screen rows, LULD,
+// walls) is placed against one list of rectangles already taken, in priority order, and a tag
+// that would touch one steps left past it. The host's controls over the plot (the back-to-latest
+// button, ChartOptions.bottomRightInset) are in the list first, so no tag sits under one.
+
+export interface TagRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Px kept clear between two tags side by side, and between rows. */
+const TAG_GAP_X = 4;
+const TAG_GAP_Y = 2;
+
+/**
+ * The x a tag of width w at rows [y, y+h] can take: `x` if it touches nothing in `taken`, else
+ * stepped left past whatever it touches until it is clear (a few passes: stepping past one tag
+ * can land on another).
+ */
+export function stepLeft(x: number, y: number, w: number, h: number, taken: readonly TagRect[]): number {
+  for (let moved = true, n = 0; moved && n < 12; n++) {
+    moved = false;
+    for (const p of taken) {
+      if (y < p.y + p.h + TAG_GAP_Y && y + h > p.y - TAG_GAP_Y && x < p.x + p.w + TAG_GAP_X && x + w > p.x - TAG_GAP_X) {
+        x = p.x - TAG_GAP_X - w;
+        moved = true;
+      }
+    }
+  }
+  return x;
+}
+
+/** The plot's corners the host covers with controls, as rectangles tags must stay out of. */
+export function reservedRects(model: ChartModel): TagRect[] {
+  const plot = model.geometry.plot;
+  const inset = model.options.bottomRightInset;
+  return inset > 0 ? [{ x: plot.x + plot.w - inset, y: plot.y + plot.h - inset, w: inset, h: inset }] : [];
+}
 
 const tagWidth = (text: string, fs: number, glyph: boolean) => Math.ceil(text.length * fs * 0.62) + 10 + (glyph ? GLYPH_TAG_PX : 0);
 
 /**
- * Volume walls' tags: right-aligned at each wall's middle, stepping left past `taken` (the key
- * levels' and LULD tags, placed first) and each other. Walls off the visible range get none.
+ * Volume walls' tags: right-aligned at each wall's middle, stepping left past `taken` (the host's
+ * controls, the LULD and key levels' tags, placed first) and each other. Walls off the visible
+ * range, or with no room left, get none.
  */
-export function wallTags(model: ChartModel, walls: readonly VolumeWall[], taken: readonly { x: number; y: number; w: number; h: number }[]): (LevelTag & { text: string; wall: VolumeWall })[] {
+export function wallTags(model: ChartModel, walls: readonly VolumeWall[], taken: readonly TagRect[]): (LevelTag & { text: string; wall: VolumeWall })[] {
   const price = model.price;
   if (!price) return [];
   const plot = model.geometry.plot;
@@ -151,16 +195,7 @@ export function wallTags(model: ChartModel, walls: readonly VolumeWall[], taken:
     const y = Math.min(plot.y + plot.h - 9, Math.max(plot.y + 9, (Math.max(plot.y, yTop) + Math.min(plot.y + plot.h, yBottom)) / 2));
     const text = wallLabel(w);
     const tw = tagWidth(text, fs, true);
-    let x = plot.x + plot.w - tw - 4;
-    for (let moved = true, n = 0; moved && n < 8; n++) {
-      moved = false;
-      for (const p of placed) {
-        if (Math.abs(p.y + p.h / 2 - y) < 16 && x < p.x + p.w + 4 && x + tw > p.x - 4) {
-          x = p.x - 4 - tw;
-          moved = true;
-        }
-      }
-    }
+    const x = stepLeft(plot.x + plot.w - tw - 4, y - 8, tw, 16, placed);
     if (x < plot.x + plot.w * 0.3) continue;
     const tag = { id: w.kind, x, y: y - 8, w: tw, h: 16, lo: w.lo, hi: w.hi, side: sideOf(w.lo, w.hi, last), text, wall: w } as const;
     placed.push(tag);
@@ -203,7 +238,10 @@ export interface LuldTag extends LevelTag {
   arrow: "▲" | "▼";
 }
 
-/** The current LULD pair's tags at the right edge, pinned to the nearest edge when off-screen. */
+/**
+ * The current LULD pair's tags at the right edge, pinned to the nearest edge when off-screen.
+ * Placed first of all the tags (only the host's controls before them): they step left past those.
+ */
 export function luldTags(model: ChartModel, luld: readonly LuldPoint[], glyph: boolean): LuldTag[] {
   const price = model.price;
   const cur = luld[luld.length - 1];
@@ -212,15 +250,19 @@ export function luldTags(model: ChartModel, luld: readonly LuldPoint[], glyph: b
   const right = plot.x + plot.w;
   const fs = model.options.fontSize;
   const out: LuldTag[] = [];
+  const taken: TagRect[] = reservedRects(model);
   for (const [v, arrow, id] of [[cur.up, "▲", "luldUp"], [cur.down, "▼", "luldDown"]] as const) {
     const raw = priceY(price, v);
     // A band outside the visible range (±10% usually is, zoomed in) is pinned to the
     // nearest edge with an arrow, so the limit is always readable.
     const off = raw < plot.y + 8 ? "↑ " : raw > plot.y + plot.h - 8 ? "↓ " : "";
     const y = Math.min(plot.y + plot.h - 10, Math.max(plot.y + 10 + model.options.topRightInset, raw));
-    const text = `${off}LULD ${arrow} ${formatPrice(v)}`;
+    const text = `${off}${LEVEL_LABELS[id].tag} ${formatPrice(v)}`;
     const w = Math.ceil(text.length * fs * 0.62) + 10 + (glyph ? GLYPH_TAG_PX : 0);
-    out.push({ id, x: right - w - 4, y: y - 8, w, h: 16, lo: v, hi: v, side: id === "luldUp" ? "fromBelow" : "fromAbove", text, arrow });
+    const x = stepLeft(right - w - 4, y - 8, w, 16, taken);
+    const tag: LuldTag = { id, x, y: y - 8, w, h: 16, lo: v, hi: v, side: id === "luldUp" ? "fromBelow" : "fromAbove", text, arrow };
+    taken.push(tag);
+    out.push(tag);
   }
   return out;
 }
@@ -228,18 +270,8 @@ export function luldTags(model: ChartModel, luld: readonly LuldPoint[], glyph: b
 // ---------------------------------------------------------------------------------------------
 // The card: what a tap or hover on a tag shows, the same on both platforms.
 
-const TITLES: Readonly<Record<OddsLevelId, string>> = {
-  pmHigh: "Premarket high",
-  pmLow: "Premarket low",
-  open: "Open",
-  prevClose: "Previous close",
-  orHigh: "Opening range high",
-  orLow: "Opening range low",
-  luldUp: "LULD upper band",
-  luldDown: "LULD lower band",
-  hvn: "Volume wall",
-  poc: "Point of control",
-};
+/** The card's title: the tag as printed on the chart and what it stands for ("PDC · Previous day close"). */
+const titleOf = (id: OddsLevelId) => fullLevelLabel(id);
 
 export interface OddsCard {
   title: string;
@@ -272,11 +304,11 @@ export function oddsCard(table: LevelOddsTable | null | undefined, tag: Pick<Lev
   const glyph = odds.glyph ? levelGlyphIcon(odds.glyph, tag.id === "luldDown") : null;
   const note = "Historical odds on past movers, not a forecast.";
   if (!s) {
-    return { title: TITLES[tag.id], price, grade: odds.grade, glyph, bars: [], line: odds.grade === "weak" ? "From this side it behaved like a random line." : "Not measured from this side.", note };
+    return { title: titleOf(tag.id), price, grade: odds.grade, glyph, bars: [], line: odds.grade === "weak" ? "From this side it behaved like a random line." : "Not measured from this side.", note };
   }
   const label = s.outcome === "reject" ? "Turned back" : "Broke and held";
   return {
-    title: TITLES[tag.id],
+    title: titleOf(tag.id),
     price,
     grade: odds.grade,
     glyph,

@@ -53,6 +53,6 @@ describe("autoZones", () => {
     const band = list.find((p) => p.kind === "rect");
     expect(band?.layer).toBe("background");
     expect(band && band.kind === "rect" ? band.x + band.w : 0).toBe(model.geometry.plot.x + model.geometry.plot.w);
-    expect(list.some((p) => p.kind === "text" && p.text === "Demand · auto")).toBe(true);
+    expect(list.some((p) => p.kind === "text" && p.text === "DZ")).toBe(true);
   });
 });

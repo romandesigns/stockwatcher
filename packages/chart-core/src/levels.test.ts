@@ -29,7 +29,7 @@ describe("keyLevels", () => {
 
   test("the server's official previous close draws the level a single-day chart cannot derive, and wins over the candles'", () => {
     const one = keyLevels(buildSlots([...pre, ...reg], []), 3.07);
-    expect(one.find((l) => l.id === "prevClose")).toEqual({ id: "prevClose", label: "Prev close", price: 3.07, layer: "prevClose" });
+    expect(one.find((l) => l.id === "prevClose")).toEqual({ id: "prevClose", label: "PDC", price: 3.07, layer: "prevClose" });
     const both = keyLevels(buildSlots([...prev, ...pre, ...reg], []), 3.07);
     expect(both.find((l) => l.id === "prevClose")!.price).toBe(3.07);
     // Unknown (null) falls back to the candles, and still nothing is guessed without them.
@@ -99,11 +99,11 @@ describe("drawing the context layers", () => {
       DEFAULT_CHART_THEME,
     );
     expect(list.filter((p) => p.kind === "line" && p.dash).length).toBe(6); // 2 steps × 2 bands + 2 risers
-    expect(list.some((p) => p.kind === "text" && p.text.includes("LULD ▲"))).toBe(true);
+    expect(list.some((p) => p.kind === "text" && p.text.includes("LULD▲ "))).toBe(true);
     // Bands far outside the view are still tagged, pinned to the edges with arrows.
     const far = layoutLuld(model, [{ t: t(5), ref: mid, up: mid + 5, down: mid - 5 }], DEFAULT_CHART_THEME);
-    expect(far.some((p) => p.kind === "text" && p.text.startsWith("↑ LULD ▲"))).toBe(true);
-    expect(far.some((p) => p.kind === "text" && p.text.startsWith("↓ LULD ▼"))).toBe(true);
+    expect(far.some((p) => p.kind === "text" && p.text.startsWith("↑ LULD▲ "))).toBe(true);
+    expect(far.some((p) => p.kind === "text" && p.text.startsWith("↓ LULD▼ "))).toBe(true);
   });
 
   test("a level off the visible range is pinned to that edge as a tag, with no line", () => {

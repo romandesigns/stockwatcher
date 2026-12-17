@@ -7,7 +7,7 @@ import { etToUtc } from "./time.ts";
 import type { Candle } from "./types.ts";
 
 // Volume shelves (server Runners frames' `zones`): faint borderless bands from when the shelf
-// formed to the right edge, under the candles, labelled "Volume shelf".
+// formed to the right edge, under the candles, tagged "SHELF".
 
 const ET = (h: number, m: number) => etToUtc(2026, 10, 15, h, m, 0);
 const candles: Candle[] = Array.from({ length: 30 }, (_, k) => {
@@ -30,7 +30,7 @@ describe("volume shelves", () => {
     expect(r.x + r.w).toBe(plot.x + plot.w);
     expect(r.y).toBeCloseTo(priceY(model.price!, 3.12));
     expect(r.y + r.h).toBeCloseTo(priceY(model.price!, 3.05));
-    expect(list.some((p) => p.kind === "text" && p.text === "Volume shelf" && p.fill === theme.textDim)).toBe(true);
+    expect(list.some((p) => p.kind === "text" && p.text === "SHELF" && p.fill === theme.textDim)).toBe(true);
   });
 
   test("never the accent", () => {
@@ -60,7 +60,7 @@ describe("volume shelves", () => {
     const shelves = [{ lo: 3.05, hi: 3.12, formed: ET(9, 35) }];
     const ctx = (layers: typeof DEFAULT_LAYERS) => ({ levels: [], halts: [], luld: [], fills: [], now: null, shelves: shownShelves(layers, shelves) });
     const isBand = (p: { kind: string; fill?: string }) => p.kind === "rect" && p.fill === theme.volumeShelf;
-    const isLabel = (p: { kind: string; text?: string }) => p.kind === "text" && p.text === "Volume shelf";
+    const isLabel = (p: { kind: string; text?: string }) => p.kind === "text" && p.text === "SHELF";
     const off = layoutContext(model, ctx({ ...DEFAULT_LAYERS, shelves: false }), theme);
     expect(off.some(isBand) || off.some(isLabel)).toBe(false);
     const on = layoutContext(model, ctx(DEFAULT_LAYERS), theme);

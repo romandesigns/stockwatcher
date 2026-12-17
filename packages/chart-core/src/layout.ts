@@ -57,6 +57,13 @@ export interface ChartOptions {
   legendTop: number;
   /** Space kept free along the top-right of the plot for a host overlay (the timeframe picker); top-edge tags start below it. */
   topRightInset: number;
+  /**
+   * A square kept free at the bottom-right corner of the plot for a host control (the
+   * back-to-latest button), px from the plot's right and bottom edges: level, LULD and wall tags
+   * step left past it rather than sit under it. Reserved whether or not the control is showing,
+   * so tags never jump when it appears.
+   */
+  bottomRightInset: number;
 }
 
 export const DEFAULT_CHART_OPTIONS: ChartOptions = {
@@ -73,6 +80,7 @@ export const DEFAULT_CHART_OPTIONS: ChartOptions = {
   indicatorPaneHeight: 64,
   legendTop: 0,
   topRightInset: 0,
+  bottomRightInset: 0,
 };
 
 export interface Size {

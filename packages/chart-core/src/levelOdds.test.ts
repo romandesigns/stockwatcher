@@ -31,7 +31,7 @@ describe("level odds on the chart", () => {
   const mid = (lo + hi) / 2;
   const span = hi - lo;
   const levels: KeyLevel[] = [
-    { id: "prevClose", label: "Prev close", price: lo + span * 0.2, layer: "prevClose" },
+    { id: "prevClose", label: "PDC", price: lo + span * 0.2, layer: "prevClose" },
     { id: "hod", label: "HOD", price: lo + span * 0.9, layer: "dayRange" },
   ];
   const luld: LuldPoint[] = [{ t: t(5), ref: mid, up: lo + span * 0.75, down: lo + span * 0.1 }];
@@ -63,7 +63,7 @@ describe("level odds on the chart", () => {
     expect(list.filter((p) => p.kind === "path" && p.layer === "axes").length).toBeGreaterThanOrEqual(4);
     // Walls: two washes under the candles and a tag each.
     expect(list.filter((p) => p.kind === "rect" && p.fill === DEFAULT_CHART_THEME.volumeWall).length).toBe(2);
-    expect(list.filter((p) => p.kind === "text" && (p.text === "Wall" || p.text === "POC")).length).toBe(2);
+    expect(list.filter((p) => p.kind === "text" && (p.text === "HVN" || p.text === "POC")).length).toBe(2);
   });
 
   test("every measured tag is a target, on the side price is on", () => {
@@ -81,7 +81,8 @@ describe("level odds on the chart", () => {
 
   test("the card: two bars, the figures in one sentence, and the caveat", () => {
     const card = oddsCard(ODDS, { id: "luldUp", lo: 3.3, hi: 3.3, side: "fromBelow" })!;
-    expect(card.title).toBe("LULD upper band");
+    expect(card.title).toBe("LULD▲ · LULD upper band");
+    expect(oddsCard(ODDS, { id: "prevClose", lo: 3, hi: 3, side: "fromAbove" })!.title).toBe("PDC · Previous day close");
     expect(card.bars).toEqual([
       { label: "Turned back", pct: 70.8 },
       { label: "Random line", pct: 39.1 },

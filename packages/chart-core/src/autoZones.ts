@@ -1,6 +1,7 @@
 import type { ChartTheme, DisplayList } from "./displayList.ts";
 import { tToIndex } from "./drawings.ts";
 import type { ChartModel } from "./layout.ts";
+import { LEVEL_LABELS, TESTED_SUFFIX } from "./levelLabels.ts";
 import { priceY, slotX, type Slot } from "./scale.ts";
 import { withAlpha } from "./theme.ts";
 import type { Candle } from "./types.ts";
@@ -136,8 +137,9 @@ export function autoZones(slots: readonly Slot[]): AutoZone[] {
 /**
  * Auto zones as soft bands behind the candles (layer "background", like volume shelves), from the
  * base to the plot's right edge, tinted by kind: supply in the down hue, demand in the up hue,
- * fainter once tested. Quieter than a hand-drawn zone (which is the user's own mark) and labelled
- * "auto" so the two are never confused.
+ * fainter once tested. Quieter than a hand-drawn zone (which is the user's own mark) and tagged
+ * "DZ" / "SZ" (levelLabels.ts, "·T" once tested) where a hand-drawn one spells out its kind and
+ * range, so the two are never confused.
  */
 export function layoutAutoZones(model: ChartModel, zones: readonly AutoZone[], theme: ChartTheme): DisplayList {
   const out: DisplayList = [];
@@ -157,7 +159,7 @@ export function layoutAutoZones(model: ChartModel, zones: readonly AutoZone[], t
     out.push({ kind: "rect", x: x0, y: yTop, w: right - x0, h, fill: withAlpha(hue, z.tested ? 0.06 : 0.11), layer: "background" });
     // Always labelled: a band that starts near the right edge (a zone from the last few candles)
     // pulls its label back inside the plot rather than drawing an unexplained tint.
-    const text = `${z.kind === "supply" ? "Supply" : "Demand"} · auto${z.tested ? " · tested" : ""}`;
+    const text = `${LEVEL_LABELS[z.kind].tag}${z.tested ? TESTED_SUFFIX : ""}`;
     const lw = Math.ceil(text.length * (fs - 1) * 0.6);
     const lx = Math.max(plot.x + 4, Math.min(x0 + 4, right - lw - 4));
     const inside = h >= fs + 4;

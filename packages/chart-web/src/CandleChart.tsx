@@ -353,6 +353,9 @@ const saveJson = (key: string | undefined, value: unknown) => {
 };
 
 let idSeq = 0;
+/** The back-to-latest button's corner of the plot (a 32 px button 8 px in, plus a 4 px gap), kept free of level tags. */
+const BACK_TO_LATEST_CORNER = 44;
+
 const newId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${(idSeq++).toString(36)}`;
 
 type DragState = { target: ObjectHit; drawing?: Drawing; order?: { id: string; price: number; original: number; field: "limitPrice" | "stopPrice" } };
@@ -677,6 +680,8 @@ export function CandleChart({
       // reaches the right side, and without a heading it would start inside that band, under the picker.
       ...(overlayTop || topRight ? { legendTop: Math.max(overlayTop ? overlayTop + 6 : 0, topRight ? topRight + 4 : 0) } : {}),
       ...(topRight ? { topRightInset: topRight } : {}),
+      // The back-to-latest button's corner (bottom-right of the plot, 32 px at 8 px in): tags step left of it.
+      bottomRightInset: BACK_TO_LATEST_CORNER,
       // The Levels menu's "Volume profile" switch turns the in-chart profile off.
       ...(inChartProfile && !layers.profile ? { showProfile: false } : {}),
       lastPriceLine: layers.lastPrice,

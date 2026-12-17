@@ -10,7 +10,8 @@ import { lowerBound } from "./store.ts";
 import { formatEtDateKey, sessionBands, sessionOf, tradingDayOf, type EtDate } from "./time.ts";
 import type { OrderRole, OrderSide } from "./trading.ts";
 import type { ChartLevels, Halt, LevelOddsTable, LuldPoint, OddsLevelId, SessionRef, VolumeWall } from "./types.ts";
-import { GLYPH_TAG_PX, WEAK_LEVEL_ALPHA, layoutGlyph, layoutVolumeWalls, luldTags, oddsOf, scaleAlpha, sideOf, wallTags, type LevelTag } from "./levelOdds.ts";
+import { GLYPH_TAG_PX, WEAK_LEVEL_ALPHA, layoutGlyph, layoutVolumeWalls, luldTags, oddsOf, reservedRects, scaleAlpha, sideOf, stepLeft, wallTags, type LevelTag, type LuldTag, type TagRect } from "./levelOdds.ts";
+import { LEVEL_LABELS } from "./levelLabels.ts";
 
 // Context layers for small-cap day trading (owner, 2026-10-17): the levels
 // traders watch (premarket high/low, high/low of day, the open, yesterday's
@@ -51,15 +52,15 @@ export function layerIdsFor(inChartProfile: boolean): readonly LayerId[] {
 export const LAYER_INFO: Readonly<Record<LayerId, { name: string; description: string }>> = {
   profile: { name: "Volume profile", description: "Shares traded at each price today" },
   halts: { name: "Halts", description: "Shaded while trading was halted, with its length" },
-  luld: { name: "LULD bands", description: "Limit up / limit down price bands (modelled)" },
-  premarket: { name: "Premarket high / low", description: "Extremes of 04:00–09:30" },
-  dayRange: { name: "High / low of day", description: "Regular-session extremes so far" },
-  open: { name: "Open", description: "First regular-session price" },
+  luld: { name: "LULD▲ / LULD▼ · LULD bands", description: "Limit up / limit down price bands (modelled)" },
+  premarket: { name: "PMH / PML · Premarket high / low", description: "Extremes of 04:00–09:30" },
+  dayRange: { name: "HOD / LOD · High / low of day", description: "Regular-session extremes so far" },
+  open: { name: "OPEN · Regular-session open", description: "First regular-session price" },
   openingRange: { name: "Opening range", description: "First candle's high–low, to the close" },
-  shelves: { name: "Volume shelves", description: "Price bands where heavy volume traded" },
-  walls: { name: "Volume walls", description: "Today's heaviest-traded prices, rarely broken" },
-  autoZones: { name: "Supply / demand zones", description: "Held ~6 in 10 retests, ~5 in 10 at random levels" },
-  prevClose: { name: "Previous close", description: "The prior trading day's close" },
+  shelves: { name: "SHELF · Volume shelves", description: "Price bands where heavy volume traded" },
+  walls: { name: "HVN / POC · Volume walls", description: "High-volume nodes and the point of control, rarely broken" },
+  autoZones: { name: "DZ / SZ · Demand / supply zones", description: "Auto, ·T once tested. Held ~6 in 10 retests, ~5 in 10 at random" },
+  prevClose: { name: "PDC · Previous day close", description: "The prior trading day's close" },
   lastPrice: { name: "Last price line", description: "A dotted line at the last price, across the chart" },
   fills: { name: "My fills", description: "Your simulated buys and sells" },
 };
@@ -150,10 +151,13 @@ export type KeyLevelId = "pmHigh" | "pmLow" | "hod" | "lod" | "open" | "prevClos
 
 export interface KeyLevel {
   id: KeyLevelId;
+  /** The tag printed on the chart (levelLabels.ts: "PMH", "PDC", ...). */
   label: string;
   price: number;
   layer: LayerId;
 }
+
+const level = (id: KeyLevelId, price: number, layer: LayerId): KeyLevel => ({ id, label: LEVEL_LABELS[id].tag, price, layer });
 
 /**
  * The key levels of the trading day of the latest candle: premarket high
@@ -195,11 +199,11 @@ export function keyLevels(slots: readonly Slot[], knownPrevClose?: number | null
     }
   }
   const out: KeyLevel[] = [];
-  if (Number.isFinite(pmHi)) out.push({ id: "pmHigh", label: "PM H", price: pmHi, layer: "premarket" }, { id: "pmLow", label: "PM L", price: pmLo, layer: "premarket" });
-  if (Number.isFinite(hi)) out.push({ id: "hod", label: "HOD", price: hi, layer: "dayRange" }, { id: "lod", label: "LOD", price: lo, layer: "dayRange" });
-  if (open !== null) out.push({ id: "open", label: "Open", price: open, layer: "open" });
+  if (Number.isFinite(pmHi)) out.push(level("pmHigh", pmHi, "premarket"), level("pmLow", pmLo, "premarket"));
+  if (Number.isFinite(hi)) out.push(level("hod", hi, "dayRange"), level("lod", lo, "dayRange"));
+  if (open !== null) out.push(level("open", open, "open"));
   if (knownPrevClose != null && knownPrevClose > 0) prevClose = knownPrevClose;
-  if (prevClose !== null) out.push({ id: "prevClose", label: "Prev close", price: prevClose, layer: "prevClose" });
+  if (prevClose !== null) out.push(level("prevClose", prevClose, "prevClose"));
   return out;
 }
 
@@ -211,12 +215,12 @@ export function keyLevels(slots: readonly Slot[], knownPrevClose?: number | null
  */
 export function serverKeyLevels(f: ChartLevels): KeyLevel[] {
   const out: KeyLevel[] = [];
-  if (f.pmHigh !== null) out.push({ id: "pmHigh", label: "PM H", price: f.pmHigh, layer: "premarket" });
-  if (f.pmLow !== null) out.push({ id: "pmLow", label: "PM L", price: f.pmLow, layer: "premarket" });
-  if (f.hod !== null) out.push({ id: "hod", label: "HOD", price: f.hod, layer: "dayRange" });
-  if (f.lod !== null) out.push({ id: "lod", label: "LOD", price: f.lod, layer: "dayRange" });
-  if (f.open !== null) out.push({ id: "open", label: "Open", price: f.open, layer: "open" });
-  if (f.prevClose !== null && f.prevClose > 0) out.push({ id: "prevClose", label: "Prev close", price: f.prevClose, layer: "prevClose" });
+  if (f.pmHigh !== null) out.push(level("pmHigh", f.pmHigh, "premarket"));
+  if (f.pmLow !== null) out.push(level("pmLow", f.pmLow, "premarket"));
+  if (f.hod !== null) out.push(level("hod", f.hod, "dayRange"));
+  if (f.lod !== null) out.push(level("lod", f.lod, "dayRange"));
+  if (f.open !== null) out.push(level("open", f.open, "open"));
+  if (f.prevClose !== null && f.prevClose > 0) out.push(level("prevClose", f.prevClose, "prevClose"));
   return out;
 }
 
@@ -331,8 +335,8 @@ export interface VolumeShelf {
  * Volume shelves as faint borderless bands (the opening range's language: layer "background",
  * under candles, grid and levels, clipped to the plot so the axis is never covered), from the
  * shelf's `formed` time to the plot's right edge, since a shelf holds until the server drops it.
- * A band formed before the visible range starts at the left edge. Labelled "Volume shelf" in the
- * dim text at its top-left when there is room, so it is never mistaken for the opening range.
+ * A band formed before the visible range starts at the left edge. Tagged "SHELF" (levelLabels.ts)
+ * in the dim text at its top-left when there is room, so it is never mistaken for the opening range.
  */
 export function layoutVolumeShelves(model: ChartModel, shelves: readonly VolumeShelf[], theme: ChartTheme): DisplayList {
   const out: DisplayList = [];
@@ -351,10 +355,10 @@ export function layoutVolumeShelves(model: ChartModel, shelves: readonly VolumeS
     const h = Math.max(1, yBottom - yTop);
     out.push({ kind: "rect", x: x0, y: yTop, w: right - x0, h, fill: theme.volumeShelf, layer: "background" });
     if (right - x0 > 90 && h >= fs + 2) {
-      out.push({ kind: "text", x: x0 + 4, y: yTop + 2, text: "Volume shelf", fill: theme.textDim, fontSize: fs, fontFamily: theme.fontSans, fontWeight: 500, align: "left", baseline: "top", layer: "background" });
+      out.push({ kind: "text", x: x0 + 4, y: yTop + 2, text: LEVEL_LABELS.shelf.tag, fill: theme.textDim, fontSize: fs, fontFamily: theme.fontSans, fontWeight: 500, align: "left", baseline: "top", layer: "background" });
     } else if (right - x0 > 90) {
       // A thin band: the label sits just above it.
-      out.push({ kind: "text", x: x0 + 4, y: yTop - 2, text: "Volume shelf", fill: theme.textDim, fontSize: fs, fontFamily: theme.fontSans, fontWeight: 500, align: "left", baseline: "bottom", layer: "background" });
+      out.push({ kind: "text", x: x0 + 4, y: yTop - 2, text: LEVEL_LABELS.shelf.tag, fill: theme.textDim, fontSize: fs, fontFamily: theme.fontSans, fontWeight: 500, align: "left", baseline: "bottom", layer: "background" });
     }
   }
   return out;
@@ -479,58 +483,103 @@ export function layoutLuld(model: ChartModel, luld: readonly LuldPoint[], theme:
   return out;
 }
 
-/** A key level's tag as placed at the right end of its line (layoutKeyLevels, keyLevelTags). */
+/** A key level as placed: its line's y, and its tag (null when no room was left for one). */
 interface PlacedLevel {
   level: KeyLevel;
+  /** The line's y. */
   y: number;
-  x: number;
-  w: number;
+  tag: (TagRect & { text: string }) | null;
+}
+
+/** An off-screen level's tag, pinned in a row along the top or bottom edge. */
+interface EdgeTag extends TagRect {
+  level: KeyLevel;
   text: string;
+}
+
+interface KeyLevelPlacement {
+  placed: PlacedLevel[];
+  edges: EdgeTag[];
+  /** Every rectangle taken once the key levels are placed (controls, LULD, edge rows, tags): walls go after. */
+  taken: TagRect[];
 }
 
 const KEY_LEVEL_ODDS: Partial<Record<KeyLevelId, OddsLevelId>> = { pmHigh: "pmHigh", pmLow: "pmLow", open: "open", prevClose: "prevClose" };
 
-function placeKeyLevels(model: ChartModel, levels: readonly KeyLevel[]): { placed: PlacedLevel[]; above: KeyLevel[]; below: KeyLevel[] } {
+const TAG_H = 16;
+const tagW = (text: string, fs: number) => Math.ceil(text.length * fs * 0.62) + 10;
+
+/**
+ * Where every key level's tag goes, right-aligned at the plot's right edge, against the
+ * rectangles already taken (levelOdds.ts stepLeft): first the host's controls (the
+ * back-to-latest button's corner) and the current LULD pair's tags, then the rows of off-screen
+ * levels pinned to the top and bottom edges, then the on-screen levels' tags at their lines.
+ * Anything that would touch an earlier tag steps left past it, so no two tags overlap and none
+ * sits under a control. An on-screen tag is kept inside the plot (a line at the very top edge
+ * has its tag just under it, not cut off); a tag with no room left anywhere is dropped, its line
+ * still drawn. (BZAI 5m on a phone, 2026-12-17: a pinned LULD tag covered the HOD tag beside it,
+ * and the bottom row sat under the back-to-latest button.)
+ */
+function placeKeyLevels(model: ChartModel, levels: readonly KeyLevel[], luld: readonly LuldTag[]): KeyLevelPlacement {
   const price = model.price!;
   const plot = model.geometry.plot;
+  const right = plot.x + plot.w;
   const fs = model.options.fontSize;
-  const placedY: { y: number; x1: number }[] = [];
-  const placed: PlacedLevel[] = [];
+  const taken: TagRect[] = [...reservedRects(model), ...luld];
   // Levels off the visible range are pinned to the nearest edge as tags (no line), with an
   // arrow, so the day's high is never out of mind just because the view is zoomed in.
+  const onScreen: { level: KeyLevel; y: number }[] = [];
   const above: KeyLevel[] = [];
   const below: KeyLevel[] = [];
   for (const l of [...levels].sort((a, b) => b.price - a.price)) {
     const y = Math.round(priceY(price, l.price)) + 0.5;
-    if (y < plot.y) {
-      above.push(l);
-      continue;
-    }
-    if (y > plot.y + plot.h) {
-      below.push(l);
-      continue;
-    }
-    // Labels sit at the right end of their line (the left edge is where the drawing tools
-    // usually float); labels that would collide step left.
-    const text = `${l.label} ${formatPrice(l.price)}`;
-    const w = Math.ceil(text.length * fs * 0.62) + 10;
-    let x = plot.x + plot.w - w - 4;
-    for (const p of placedY) if (Math.abs(p.y - y) < fs + 6 && x + w > p.x1 - 4) x = p.x1 - 4 - w;
-    placedY.push({ y, x1: x });
-    placed.push({ level: l, y, x, w, text });
+    if (y < plot.y) above.push(l);
+    else if (y > plot.y + plot.h) below.push(l);
+    else onScreen.push({ level: l, y });
   }
-  return { placed, above, below };
+  // The edge rows: nearest level first, reading away from the price, one row in from the edge
+  // (a pinned LULD tag holds the edge itself). A row stops before it reaches the left third.
+  const edges: EdgeTag[] = [];
+  const row = (list: readonly KeyLevel[], y: number, arrow: string) => {
+    for (const l of list) {
+      const text = `${arrow} ${l.label} ${formatPrice(l.price)}`;
+      const w = tagW(text, fs);
+      const x = stepLeft(right - w - 4, y - TAG_H / 2, w, TAG_H, taken);
+      if (x < plot.x + plot.w * 0.35) break;
+      const tag = { level: l, text, x, y: y - TAG_H / 2, w, h: TAG_H };
+      taken.push(tag);
+      edges.push(tag);
+    }
+  };
+  row([...above].reverse(), plot.y + 30 + model.options.topRightInset, "↑");
+  row(below, plot.y + plot.h - 30, "↓");
+  // Labels sit at the right end of their line (the left edge is where the drawing tools usually float).
+  const placed: PlacedLevel[] = [];
+  for (const { level: l, y } of onScreen) {
+    const text = `${l.label} ${formatPrice(l.price)}`;
+    const w = tagW(text, fs);
+    const ty = Math.min(plot.y + plot.h - TAG_H / 2, Math.max(plot.y + TAG_H / 2, y)) - TAG_H / 2;
+    const x = stepLeft(right - w - 4, ty, w, TAG_H, taken);
+    if (x < plot.x + 2) {
+      placed.push({ level: l, y, tag: null });
+      continue;
+    }
+    const tag = { x, y: ty, w, h: TAG_H, text };
+    taken.push(tag);
+    placed.push({ level: l, y, tag });
+  }
+  return { placed, edges, taken };
 }
 
 /** The tags of the on-screen key levels the research measured (hit-testing and the card). */
-export function keyLevelTags(model: ChartModel, levels: readonly KeyLevel[], odds: LevelOddsTable | null | undefined): LevelTag[] {
+export function keyLevelTags(model: ChartModel, levels: readonly KeyLevel[], odds: LevelOddsTable | null | undefined, luld: readonly LuldPoint[] = []): LevelTag[] {
   if (!model.price || !odds) return [];
   const last = lastCandleClose(model);
   const out: LevelTag[] = [];
-  for (const p of placeKeyLevels(model, levels).placed) {
+  for (const p of placeKeyLevels(model, levels, luldTags(model, luld, true)).placed) {
     const id = KEY_LEVEL_ODDS[p.level.id];
-    if (!id || !oddsOf(odds, id)) continue;
-    out.push({ id, x: p.x, y: p.y - 8, w: p.w, h: 16, lo: p.level.price, hi: p.level.price, side: sideOf(p.level.price, p.level.price, last) });
+    if (!id || !p.tag || !oddsOf(odds, id)) continue;
+    out.push({ id, x: p.tag.x, y: p.tag.y, w: p.tag.w, h: p.tag.h, lo: p.level.price, hi: p.level.price, side: sideOf(p.level.price, p.level.price, last) });
   }
   return out;
 }
@@ -544,47 +593,45 @@ const lastCandleClose = (model: ChartModel): number | null => {
 };
 
 /**
- * Key levels as quiet dashed lines with a label at the left edge; labels that would collide shift
- * right. With odds (`levels.odds.v1`) a line the research found no better than random (or worse)
- * is drawn at half strength, line and label: it is still there, it just does not shout.
+ * Key levels as quiet dashed lines with a tag at the right end (placeKeyLevels: tags never
+ * overlap each other, the LULD tags or the host's controls). `luld` is the LULD series drawn
+ * with them, so the key levels' tags make room for its tags. With odds (`levels.odds.v1`) a line
+ * the research found no better than random (or worse) is drawn at half strength, line and label:
+ * it is still there, it just does not shout.
  */
-export function layoutKeyLevels(model: ChartModel, levels: readonly KeyLevel[], theme: ChartTheme, odds?: LevelOddsTable | null): DisplayList {
+export function layoutKeyLevels(model: ChartModel, levels: readonly KeyLevel[], theme: ChartTheme, odds?: LevelOddsTable | null, luld: readonly LuldPoint[] = []): DisplayList {
   const out: DisplayList = [];
   const price = model.price;
   if (!price) return out;
   const plot = model.geometry.plot;
   const fs = model.options.fontSize;
-  const { placed, above, below } = placeKeyLevels(model, levels);
+  const { placed, edges } = placeKeyLevels(model, levels, luldTags(model, luld, !!odds));
   const weak = (l: KeyLevel) => {
     const id = KEY_LEVEL_ODDS[l.id];
     return !!id && oddsOf(odds, id)?.grade === "weak";
   };
-  for (const { level: l, y, x, w, text } of placed) {
+  for (const { level: l, y, tag } of placed) {
     const strong = l.id === "hod" || l.id === "lod";
     const k = weak(l) ? WEAK_LEVEL_ALPHA : 1;
     const stroke = strong ? theme.levelStrong : theme.level;
     out.push({ kind: "line", x1: plot.x, y1: y, x2: plot.x + plot.w, y2: y, stroke: k === 1 ? stroke : scaleAlpha(stroke, k), lineWidth: 1, dash: strong ? [6, 3] : [2, 3], layer: "grid" });
+    if (!tag) continue;
     const fill = strong ? theme.text : theme.textDim;
-    out.push({ kind: "rect", x, y: y - 8, w, h: 16, radius: 3, fill: withAlpha(theme.crosshairLabelBg, 0.92), layer: "axes" });
-    out.push({ kind: "text", x: x + 5, y, text, fill: k === 1 ? fill : scaleAlpha(fill, 0.7), fontSize: fs, fontFamily: theme.fontMono, fontWeight: 500, align: "left", baseline: "middle", layer: "axes" });
+    out.push({ kind: "rect", x: tag.x, y: tag.y, w: tag.w, h: tag.h, radius: 3, fill: withAlpha(theme.crosshairLabelBg, 0.92), layer: "axes" });
+    out.push({ kind: "text", x: tag.x + 5, y: tag.y + tag.h / 2, text: tag.text, fill: k === 1 ? fill : scaleAlpha(fill, 0.7), fontSize: fs, fontFamily: theme.fontMono, fontWeight: 500, align: "left", baseline: "middle", layer: "axes" });
   }
-  // Off-screen levels: a row of tags along the edge, right-aligned like the line labels, and one
-  // row in from the edge so they never sit on a LULD tag pinned to the same edge.
-  const edge = (list: KeyLevel[], y: number, arrow: string) => {
-    let right = plot.x + plot.w - 4;
-    for (const l of list) {
-      const text = `${arrow} ${l.label} ${formatPrice(l.price)}`;
-      const w = Math.ceil(text.length * fs * 0.62) + 10;
-      if (right - w < plot.x + plot.w * 0.35) break;
-      out.push({ kind: "rect", x: right - w, y: y - 8, w, h: 16, radius: 3, fill: withAlpha(theme.crosshairLabelBg, 0.92), layer: "axes" });
-      out.push({ kind: "text", x: right - w + 5, y, text, fill: theme.textDim, fontSize: fs, fontFamily: theme.fontMono, fontWeight: 500, align: "left", baseline: "middle", layer: "axes" });
-      right -= w + 4;
-    }
-  };
-  // Nearest level first, reading away from the price.
-  edge(above.reverse(), plot.y + 30 + model.options.topRightInset, "↑");
-  edge(below, plot.y + plot.h - 30, "↓");
+  for (const e of edges) {
+    out.push({ kind: "rect", x: e.x, y: e.y, w: e.w, h: e.h, radius: 3, fill: withAlpha(theme.crosshairLabelBg, 0.92), layer: "axes" });
+    out.push({ kind: "text", x: e.x + 5, y: e.y + e.h / 2, text: e.text, fill: theme.textDim, fontSize: fs, fontFamily: theme.fontMono, fontWeight: 500, align: "left", baseline: "middle", layer: "axes" });
+  }
   return out;
+}
+
+/** The walls' tags, placed after (and clear of) every other tag on the right edge. */
+function placedWallTags(model: ChartModel, ctx: Pick<ContextLayer, "levels" | "luld" | "walls" | "odds">) {
+  const walls = ctx.walls?.length && model.price ? ctx.walls : [];
+  if (!walls.length) return [];
+  return wallTags(model, walls, placeKeyLevels(model, ctx.levels, luldTags(model, ctx.luld, !!ctx.odds)).taken);
 }
 
 /**
@@ -593,10 +640,9 @@ export function layoutKeyLevels(model: ChartModel, levels: readonly KeyLevel[], 
  */
 export function levelTags(model: ChartModel, ctx: Pick<ContextLayer, "levels" | "luld" | "walls" | "odds">): LevelTag[] {
   if (!ctx.odds || !model.price) return [];
-  const keys = keyLevelTags(model, ctx.levels, ctx.odds);
+  const keys = keyLevelTags(model, ctx.levels, ctx.odds, ctx.luld);
   const luld = luldTags(model, ctx.luld, true).filter((t) => oddsOf(ctx.odds, t.id));
-  const taken = [...placeKeyLevels(model, ctx.levels).placed.map((p) => ({ x: p.x, y: p.y - 8, w: p.w, h: 16 })), ...luld];
-  const walls = wallTags(model, ctx.walls ?? [], taken).filter((t) => oddsOf(ctx.odds, t.id));
+  const walls = placedWallTags(model, ctx).filter((t) => oddsOf(ctx.odds, t.id));
   return [...keys, ...luld, ...walls];
 }
 
@@ -634,16 +680,14 @@ export function layoutContext(model: ChartModel, ctx: ContextLayer, theme: Chart
   const odds = ctx.odds ?? null;
   // Walls' tags step left past the key levels' and LULD tags, which keep their places.
   const walls = ctx.walls?.length && model.price ? ctx.walls : [];
-  const wallTagList = walls.length
-    ? wallTags(model, walls, [...placeKeyLevels(model, ctx.levels).placed.map((p) => ({ x: p.x, y: p.y - 8, w: p.w, h: 16 })), ...luldTags(model, ctx.luld, !!odds)])
-    : [];
+  const wallTagList = placedWallTags(model, ctx);
   return [
     ...layoutOpeningRanges(model, ctx.openingRanges ?? [], theme, odds),
     ...layoutVolumeShelves(model, ctx.shelves ?? [], theme),
     ...layoutVolumeWalls(model, walls, wallTagList, theme),
     ...layoutAutoZones(model, ctx.autoZones ?? [], theme),
     ...layoutHalts(model, ctx.halts, ctx.now, theme),
-    ...layoutKeyLevels(model, ctx.levels, theme, odds),
+    ...layoutKeyLevels(model, ctx.levels, theme, odds, ctx.luld),
     ...layoutLuld(model, ctx.luld, theme, odds),
     ...layoutFills(model, ctx.fills, theme),
   ];

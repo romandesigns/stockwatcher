@@ -214,7 +214,7 @@ export interface ChartSnapshot {
   /**
    * The official close of the trading day before the current session's date,
    * when the server has one (its daily-closes.json); absent otherwise. The
-   * change-% reference brokers use, and the "Prev close" level.
+   * change-% reference brokers use, and the "PDC" (previous day close) level.
    */
   prevClose?: number;
   /**

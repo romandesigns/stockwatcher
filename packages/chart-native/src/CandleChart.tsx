@@ -139,7 +139,7 @@ export interface ChartSeriesLike {
   profile: ProfileWire | null;
   halts?: readonly Halt[];
   luld?: readonly LuldPoint[];
-  /** The server's official previous close (Series.prevClose), for the "Prev close" level. */
+  /** The server's official previous close (Series.prevClose), for the "PDC" (previous day close) level. */
   prevClose?: number | null;
   /** The symbol's current session (Series.session): its end is the opening range's right edge on an early close. */
   session?: SessionRef | null;
@@ -296,6 +296,9 @@ export interface ChartDrawingAlerts {
 const READOUT_H = 18;
 
 let idSeq = 0;
+/** The back-to-latest button's corner of the plot (a 40 px button 6 px in, plus a 4 px gap), kept free of level tags. */
+const BACK_TO_LATEST_CORNER = 50;
+
 const newId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${(idSeq++).toString(36)}`;
 const now = () => performance.now();
 
@@ -562,6 +565,8 @@ export function CandleChart({
         volumeHeight,
         // The readout takes the top-left corner; overlay indicator legends start under it.
         ...(inspector ? { legendTop: READOUT_H } : {}),
+        // Level, LULD and wall tags step left of the back-to-latest button's corner.
+        bottomRightInset: BACK_TO_LATEST_CORNER,
         ...(options?.showProfile && !layers.profile ? { showProfile: false } : {}),
         // The Levels sheet's "Last price line" switch.
         lastPriceLine: layers.lastPrice,
