@@ -231,8 +231,8 @@ export interface ChartSnapshot {
  * (chart_engine::wire::ProfileDerivedWire): sent by servers since the
  * profile-figures change on every increment whose `profile` rows are
  * non-empty. `total` present = take all three as sent, as from a snapshot
- * (`poc`/`valueArea` null once cancels emptied the profile); absent (an
- * older server, or a frame that changed no rows) = recompute from the rows.
+ * (`poc`/`valueArea` null once cancels emptied the profile); absent (a
+ * frame that changed no rows) = the figures held stand.
  */
 export interface ProfileFigures {
   total?: number;

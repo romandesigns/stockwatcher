@@ -15,7 +15,6 @@ export { PriceAxisMenu, PRICE_SCALE_LABELS, type PriceAxisMenuProps } from "./Pr
 export { CandleInspector, type CandleInspectorProps } from "./CandleInspector.tsx";
 export { ReplayBar, type ReplayBarProps } from "./ReplayBar.tsx";
 export { ReplayScrubber, type ReplayScrubberProps } from "./ReplayScrubber.tsx";
-export { SessionTimeline, type SessionTimelineProps } from "./SessionTimeline.tsx";
 export { Tape, type TapeProps } from "./Tape.tsx";
 export { TimeframeSelector, type TimeframeSelectorProps } from "./TimeframeSelector.tsx";
 export { TimeframeWheel } from "./TimeframeWheel.tsx";

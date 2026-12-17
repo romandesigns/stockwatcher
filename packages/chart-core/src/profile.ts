@@ -1,11 +1,8 @@
-import type { ProfileRow, ValueArea } from "./types.ts";
+import type { ProfileRow } from "./types.ts";
 
-// Session volume profile helpers. Rows come from the server (actual traded
-// volume per price bin). POC and value area replicate
-// crates/chart-engine/src/profile.rs exactly. The server sends them on the
-// snapshot and on every row-changing increment (store.ts takes those as sent);
-// this copy is only for an older server's increments, which carry rows alone,
-// and goes when no such server is left.
+// Session volume profile rows. They come from the server (actual traded volume per price bin),
+// and so do the figures over them (total, POC, value area: crates/chart-engine/src/profile.rs);
+// the client only keeps the rows sorted as increments change them.
 
 const keyOf = (p: number, bin: number) => Math.round(p / bin);
 
@@ -18,75 +15,47 @@ export function binPrice(key: number, bin: number): number {
   return Number((key * bin).toFixed(decimalsOf(bin)));
 }
 
-/** Non-empty rows, ascending, merged by bin (float noise in `p` maps to one bin). */
-export function normalizeRows(rows: readonly ProfileRow[], bin: number): ProfileRow[] {
-  const byKey = new Map<number, number>();
-  for (const r of rows) {
-    if (r.v <= 0) continue;
-    const k = keyOf(r.p, bin);
-    byKey.set(k, (byKey.get(k) ?? 0) + r.v);
-  }
-  return [...byKey.entries()].sort((a, b) => a[0] - b[0]).map(([k, v]) => ({ p: binPrice(k, bin), v }));
-}
-
-/** Point of control: the bin with the most volume; the LOWEST price on a tie (engine rule). */
-export function pointOfControl(rows: readonly ProfileRow[]): number | null {
-  let best: ProfileRow | null = null;
-  for (const r of rows) {
-    if (r.v <= 0) continue;
-    if (!best || r.v > best.v || (r.v === best.v && r.p < best.p)) best = r;
-  }
-  return best ? best.p : null;
-}
-
 /**
- * Value area holding at least `percent` % of the volume (target rounded UP):
- * start at the POC and repeatedly add the adjacent NON-EMPTY bin with more
- * volume, the one above on a tie. Empty bins inside the range are skipped,
- * not counted. Returns bin starts, as the engine does.
- */
-export function valueArea(rows: readonly ProfileRow[], bin: number, percent = 70): ValueArea | null {
-  const r = normalizeRows(rows, bin);
-  const pocPrice = pointOfControl(r);
-  if (pocPrice === null) return null;
-  const poc = r.findIndex((x) => x.p === pocPrice);
-  const total = r.reduce((a, x) => a + x.v, 0);
-  const target = Math.ceil((total * percent) / 100);
-  let lo = poc;
-  let hi = poc;
-  let acc = r[poc]!.v;
-  while (acc < target) {
-    const up = r[hi + 1]?.v;
-    const down = lo > 0 ? r[lo - 1]!.v : undefined;
-    if (up === undefined && down === undefined) break;
-    if (up !== undefined && (down === undefined || up >= down)) acc += r[++hi]!.v;
-    else acc += r[--lo]!.v;
-  }
-  return { low: r[lo]!.p, high: r[hi]!.p, v: acc };
-}
-
-export function profileTotal(rows: readonly ProfileRow[]): number {
-  return rows.reduce((a, r) => a + r.v, 0);
-}
-
-/**
- * Regroups server rows into a COARSER bin for display, only when `toBin` is
- * an exact multiple of `fromBin` (anything else would split a row's volume
- * across bins, i.e. invent a distribution). Returns null otherwise.
+ * Merges an increment's touched bins (absolute totals) into `rows`, in place: `rows` ascending,
+ * one row per bin, none empty, as {@link canonicalRows} returns them and this keeps them. A bin's
+ * new total replaces its old one, a zero total removes the bin. Float noise in `p` maps to one
+ * bin, and a touched row's price is the bin's own.
  *
- * Preferred path: ask the server for the new width (chart.subscribe
- * `profileBin`); the engine stores volume per exact price, so its re-bin is
- * exact for ANY width. This is only a display fallback.
+ * A binary search per touched bin. Rebuilding and sorting every row per print, as before, cost
+ * O(R log R) with R in the thousands on a sub-dollar stock's $0.0001 bins.
  */
-export function rebinProfile(rows: readonly ProfileRow[], fromBin: number, toBin: number): ProfileRow[] | null {
-  const ratio = toBin / fromBin;
-  if (!(ratio >= 1) || Math.abs(ratio - Math.round(ratio)) > 1e-6) return null;
-  const n = Math.round(ratio);
-  const out = new Map<number, number>();
-  for (const r of rows) {
-    if (r.v <= 0) continue;
-    const k = Math.floor(keyOf(r.p, fromBin) / n);
-    out.set(k, (out.get(k) ?? 0) + r.v);
+export function mergeRows(rows: ProfileRow[], touched: readonly ProfileRow[], bin: number): void {
+  for (const r of touched) {
+    const key = keyOf(r.p, bin);
+    let lo = 0;
+    let hi = rows.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (keyOf(rows[mid]!.p, bin) < key) lo = mid + 1;
+      else hi = mid;
+    }
+    const held = lo < rows.length && keyOf(rows[lo]!.p, bin) === key;
+    if (r.v <= 0) {
+      if (held) rows.splice(lo, 1);
+    } else if (held) rows[lo] = { p: binPrice(key, bin), v: r.v };
+    else rows.splice(lo, 0, { p: binPrice(key, bin), v: r.v });
   }
-  return [...out.entries()].sort((a, b) => a[0] - b[0]).map(([k, v]) => ({ p: binPrice(k, toBin), v }));
+}
+
+/**
+ * A copy of a snapshot's rows that {@link mergeRows} can work on. The server sends them canonical
+ * already (ascending, one per bin, none empty), so this is one check; anything else is put in order.
+ */
+export function canonicalRows(rows: readonly ProfileRow[], bin: number): ProfileRow[] {
+  let prev = -Infinity;
+  for (const r of rows) {
+    const key = keyOf(r.p, bin);
+    if (!(key > prev) || r.v <= 0 || r.p !== binPrice(key, bin)) {
+      const out: ProfileRow[] = [];
+      mergeRows(out, rows, bin);
+      return out;
+    }
+    prev = key;
+  }
+  return [...rows];
 }
