@@ -45,11 +45,12 @@ test("the demand-zone mark: the Demand zone icon, its label, fainter once tested
   expect(read("../../../../packages/shared/src/rowMarks.ts")).toContain("zone: zoneMark(r.zone)");
 });
 
-test("marks are SVG and filled views: no borders, the flame in its own token, a ticking clock", () => {
+test("marks are SVG and filled views: no borders, the flame in its own token, no clock of its own", () => {
   const marks = read("RowMarks.tsx");
   expect(marks).not.toMatch(/border(Width|Color|Top|Bottom|Left|Right)/);
   expect(marks).toContain("colors.flame");
-  expect(marks).toContain("setInterval(() => setWall(Date.now()), ms)");
+  // Ages and the flame follow the server's clock frames; the phone runs no timer for them.
+  expect(marks).not.toMatch(/setInterval|Date\.now/);
   // The flame token's value lives in the shared palettes (light mode, 2026-12-06).
   expect(read("../../../../packages/shared/src/palette.ts")).toContain('flame: "#ff8a3d"');
 });

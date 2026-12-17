@@ -45,7 +45,8 @@ const range = (c: Candle) => c.h - c.l;
 
 /**
  * Active zones for the given slots (oldest candles first), at most PER_SIDE per kind, the ones
- * nearest the last close first. Pure: the same candles give the same zones, live or replay.
+ * nearest the last close first. Pure: the same candles give the same zones, live or replay. No chart
+ * calls it any more: it generates the parity fixtures of the Rust port, which the server sends.
  */
 export function autoZones(slots: readonly Slot[]): AutoZone[] {
   const R = AUTO_ZONE_RULES;

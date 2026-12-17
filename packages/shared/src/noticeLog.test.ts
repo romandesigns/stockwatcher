@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { filterNotices, noticeDayOptions, heldText, noticeEvidence, noticeIcon, noticeMergedInto, latencyText, noticeKind, noticeStatus, noticeSummary, parseNoticeLog, pathText } from "./noticeLog.ts";
+import { readFileSync } from "node:fs";
+import { filterNotices, noticeDayOptions, HELD, heldText, noticeEvidence, noticeIcon, latencyText, noticeKind, parseNoticeLog, pathText } from "./noticeLog.ts";
 import { breakoutTestFixture } from "./breakoutTestFixture.ts";
 import { ALERT_SWITCH_SECTIONS, RUNNERS_NOTICE_KINDS, runnersNotifyKey } from "./runnersNotify.ts";
 
@@ -9,7 +10,7 @@ const body = {
   truncated: false,
   items: [
     { event_id: "a", at: 3, symbol: "SRTM", notice: "runners.pullback", title: "SRTM · Pullback setting up", phone: { decision: "held", held: "symbol_limit", devices: 1 }, desk: { decision: "held", held: "symbol_limit", devices: 1 } },
-    { event_id: "b", at: 2, symbol: "SRTM", notice: "runners.burst", phone: { decision: "sent", held: null, devices: 1 }, latency: { trade_to_expo_ms: 1044.6, trade_to_board_ms: 100.9 } },
+    { event_id: "b", at: 2, symbol: "SRTM", notice: "runners.burst", status: "sent", phone: { decision: "sent", held: null, devices: 1 }, latency: { trade_to_expo_ms: 1044.6, trade_to_board_ms: 100.9 } },
     { event_id: "c", at: 1, symbol: "AAPL", notice: "price.alert", phone: { decision: "off", held: null, devices: 0 } },
     { nope: true },
   ],
@@ -19,13 +20,49 @@ describe("notice log", () => {
   test("a merged notice says what it was folded into", () => {
     const into = { event_id: "runners-running-WFF-1", notice: "runners.running", secs: 1.2 };
     const item = { event_id: "runners-fast-WFF-1", notice: "runners.fast", phone: { decision: "held", held: "merged", devices: 2, merged_into: into, merged_devices: 2 } };
-    expect(noticeMergedInto(item)).toEqual(into);
-    expect(heldText("merged", noticeMergedInto(item))).toBe("merged into the Running alert 1 s earlier");
+    expect(heldText("merged", into)).toBe("merged into the Running alert 1 s earlier");
     expect(heldText("merged", { ...into, secs: 0.4 })).toBe("merged into the Running alert moments earlier");
     expect(heldText("merged")).toBe("merged into an earlier alert");
     expect(pathText(item.phone)).toBe("held: merged into the Running alert 1 s earlier");
     // Sent only to the device the first push missed.
     expect(pathText({ decision: "sent", held: null, devices: 1, merged_into: into, merged_devices: 1 })).toBe("sent to 1 device · 1 already had the Running alert");
+  });
+
+  // A row as /api/notices sends it for a day before 2026-10-30: the phone folded the Fast move into
+  // the Running alert, the desk's send reached only the browser the first one missed.
+  test("the parser keeps what a merged path joined, on every path, and drops a malformed one", () => {
+    const into = { event_id: "runners-running-WFF-1761571500000", notice: "runners.running", secs: 1.2 };
+    const wire = {
+      event_id: "runners-fast-WFF-1761571501200",
+      at: 1761571501350,
+      symbol: "WFF",
+      price: 2.41,
+      notice: "runners.fast",
+      title: "WFF · Fast move",
+      body: "$2.41",
+      phone: { decision: "held", held: "merged", devices: 2, merged_into: into, merged_devices: 2 },
+      desk: { decision: "sent", held: null, devices: 1, merged_into: into, merged_devices: 1 },
+      status: "held",
+      reason: "merged",
+      reason_text: "merged into the Running alert 1 s earlier",
+    };
+    const parse = (item: object) => parseNoticeLog({ day: "2025-10-27", days: [], truncated: false, items: [item] })!.items[0]!;
+    const item = parse(wire);
+    expect(item.phone).toEqual(wire.phone);
+    expect(item.desk).toEqual(wire.desk);
+    expect(pathText(item.phone)).toBe("held: merged into the Running alert 1 s earlier");
+    expect(pathText(item.desk)).toBe("sent to 1 device · 1 already had the Running alert");
+    // Nothing to name: the plain words, and no empty fields on an ordinary path.
+    expect(pathText(parse({ ...wire, phone: { ...wire.phone, merged_into: { secs: 1 } } }).phone)).toBe("held: merged into an earlier alert");
+    expect(parse({ ...wire, phone: { decision: "sent", held: null, devices: 1 } }).phone).toEqual({ decision: "sent", held: null, devices: 1 });
+  });
+
+  test("a path's hold words are the server's, code for code", () => {
+    const rust = readFileSync(new URL("../../../crates/server/src/notices.rs", import.meta.url), "utf8");
+    const table = rust.slice(rust.indexOf("fn held_words("), rust.indexOf("_ => return None", rust.indexOf("fn held_words(")));
+    const server = Object.fromEntries([...table.matchAll(/"(\w+)" => "([^"]+)"/g)].map((m) => [m[1]!, m[2]!]));
+    expect(Object.keys(server).length).toBeGreaterThanOrEqual(13);
+    expect(HELD).toEqual(server);
   });
 
   test("new Breakout evidence survives history parsing without replacing decision chronology or stored text", () => {
@@ -62,10 +99,8 @@ describe("notice log", () => {
     expect(noticeKind("v2.level")).toEqual({ group: "shadow", label: "20-day high break" });
   });
 
-  test("status, hold reason in plain words, latency text", () => {
+  test("hold reason in plain words, latency text", () => {
     const [a, b, c] = parseNoticeLog(body)!.items;
-    expect(noticeStatus(a!)).toBe("held");
-    expect(noticeStatus(b!)).toBe("sent");
     expect(pathText(a!.phone)).toBe("held: same stock notified moments earlier");
     expect(pathText(b!.phone)).toBe("sent to 1 device");
     expect(pathText(c!.phone)).toBe("not sent: phone alerts off for it");
@@ -75,15 +110,11 @@ describe("notice log", () => {
     expect(latencyText(b!)).toBe("trade → push 1.04 s · detect 0.10 s");
   });
 
-  test("filters by group, status and ticker; summarises", () => {
+  test("filters by group, the server's status, and ticker", () => {
     const items = parseNoticeLog(body)!.items;
     expect(filterNotices(items, { groups: new Set(["pullback"]), status: null, ticker: "" }).map((i) => i.event_id)).toEqual(["a"]);
     expect(filterNotices(items, { groups: new Set(), status: "sent", ticker: "" }).map((i) => i.event_id)).toEqual(["b"]);
     expect(filterNotices(items, { groups: new Set(), status: null, ticker: "aa" }).map((i) => i.event_id)).toEqual(["c"]);
-    const s = noticeSummary(items);
-    expect(s.sent).toBe(1);
-    expect(s.held).toBe(2);
-    expect(s.reasons.map((r) => [r.reason, r.n])).toEqual([["symbol_limit", 1], ["off", 1]]);
   });
 
   // Owner, 2026-10-30: the log showed Follow-ups with the shelf's icon and Pullback with the

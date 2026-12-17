@@ -69,8 +69,8 @@ export interface NoticeItemWire {
   no_quote?: boolean;
   /**
    * The row as the server assembled it (`notices.rows.v1`, crates/server/src/notices.rs): sent or
-   * held, the hold's code and the same in plain words. Absent from older servers, whose rows the
-   * clients still derive (`noticeStatus`, `noticeHeldReason`, `heldText`).
+   * held, the hold's code and the same in plain words. Absent from older servers, whose log the
+   * clients do not draw ({@link noticeRowsReady}).
    */
   status?: NoticeStatus;
   reason?: string | null;
@@ -111,7 +111,21 @@ const num = (v: unknown): number | undefined => (typeof v === "number" && Number
 
 function path(v: unknown): NoticePathWire | undefined {
   if (!isObj(v)) return undefined;
-  return { decision: str(v.decision) ?? null, held: str(v.held) ?? null, devices: num(v.devices) ?? null };
+  const merged = mergedInto(v.merged_into);
+  return {
+    decision: str(v.decision) ?? null,
+    held: str(v.held) ?? null,
+    devices: num(v.devices) ?? null,
+    // Only on the paths that have them: which alert this one joined, so pathText can name it.
+    ...(merged ? { merged_into: merged } : {}),
+    ...(num(v.merged_devices) !== undefined ? { merged_devices: num(v.merged_devices)! } : {}),
+  };
+}
+
+/** The alert a path was folded into, or undefined without a usable one (its kind is what is named). */
+function mergedInto(v: unknown): NoticeMergedWire | undefined {
+  if (!isObj(v) || typeof v.notice !== "string") return undefined;
+  return { event_id: str(v.event_id) ?? "", notice: v.notice, secs: num(v.secs) ?? 0 };
 }
 
 /** A /api/notices body, or null when it is not one. Malformed items are dropped. */
@@ -159,20 +173,31 @@ export function parseNoticeSummary(v: unknown): NoticeSummary | undefined {
   return { sent: num(v.sent)!, held: num(v.held)!, reasons };
 }
 
-/** A row's status: the server's when it assembled the row, else derived as before (older servers). */
+/**
+ * Whether the server assembled this log (`notices.rows.v1`): every one that does sends the day's
+ * summary, an empty day's too. Otherwise the rows carry no status, and the log says it needs a
+ * server update rather than the client working them out.
+ */
+export function noticeRowsReady(log: Pick<NoticeLogWire, "summary">): boolean {
+  return log.summary !== undefined;
+}
+
+/** What a log from a server without `notices.rows.v1` / `notices.v1` shows instead of rows. */
+export const NOTICES_NEED_UPDATE = "The notification log needs a server update.";
+
+/** A row's status, the server's. */
 export function rowStatus(item: NoticeItemWire): NoticeStatus {
-  return item.status ?? noticeStatus(item);
+  return item.status ?? "held";
 }
 
-/** A held row's reason in plain words: the server's when it sent one, else derived (older servers). */
+/** A held row's reason in plain words, the server's. */
 export function rowHeldText(item: NoticeItemWire): string {
-  if (item.status) return item.reason_text ?? "held";
-  return heldText(noticeHeldReason(item), noticeMergedInto(item));
+  return item.reason_text ?? "held";
 }
 
-/** The log's summary line: the server's (the whole day), else counted here from the rows an older server sent. */
-export function logSummary(log: Pick<NoticeLogWire, "items" | "summary"> | null): NoticeSummary {
-  return log?.summary ?? noticeSummary(log?.items ?? []);
+/** The log's summary line, the server's, over the whole day. */
+export function logSummary(log: Pick<NoticeLogWire, "summary"> | null): NoticeSummary {
+  return log?.summary ?? { sent: 0, held: 0, reasons: [] };
 }
 
 /** The page's kind filters, in chip order, each with its icon (a group's chip, and the icon of a kind the log does not know). */
@@ -239,31 +264,15 @@ export function noticeKind(notice: string | undefined): { group: NoticeGroup; la
 }
 
 /**
- * Overall status of a notice: the phone's when the phones saw it (the question the log answers is
- * "why didn't my phone buzz?": SRTM's pullback on 2026-10-26 reached the desktop but was held for
- * the phone), else the desk's.
+ * Overall status of a notice, decided by the server: the phone's when the phones saw it (the
+ * question the log answers is "why didn't my phone buzz?": SRTM's pullback on 2026-10-26 reached
+ * the desktop but was held for the phone), else the desk's.
  */
 export type NoticeStatus = "sent" | "held";
-export function noticeStatus(item: NoticeItemWire): NoticeStatus {
-  const p = item.phone?.decision ? item.phone : item.desk;
-  return p?.decision === "sent" ? "sent" : "held";
-}
 
-/** What the held path's notice was merged into (the phone's if held, else the desk's), or null. */
-export function noticeMergedInto(item: NoticeItemWire): NoticeMergedWire | null {
-  if (item.phone?.decision === "held") return item.phone.merged_into ?? null;
-  if (item.desk?.decision === "held") return item.desk.merged_into ?? null;
-  return null;
-}
-
-/** The hold reason that matters: the phone's if held, else the desk's. */
-export function noticeHeldReason(item: NoticeItemWire): string | null {
-  if (item.phone?.decision === "held" || item.phone?.decision === "off") return item.phone.held ?? (item.phone.decision === "off" ? "off" : null);
-  if (item.desk?.decision === "held") return item.desk.held;
-  return null;
-}
-
-const HELD: Record<string, string> = {
+// The words for one path's hold code (pathText): the server words the row, not each path. The same
+// words as crates/server/src/notices.rs `held_words`, which noticeLog.test.ts checks.
+export const HELD: Record<string, string> = {
   symbol_limit: "same stock notified moments earlier",
   no_device: "no device wanted it",
   quiet_hours: "quiet hours",
@@ -276,9 +285,14 @@ const HELD: Record<string, string> = {
   switched_off: "detector switched off (recorded only)",
   // "Hide repeat alerts" (alerts.prefs hideRepeats, default off; crates/server/src/alerts/runners.rs
   // "Limits" 4): the same stock was sent less than 5 min earlier.
-  repeat: "repeat: same stock sent less than 5 min earlier",
+  repeat: "same stock sent less than 5 min earlier",
   // "Group repeat alerts" (alerts.prefs groupRepeats, default on; runners.rs "Limits" 4a).
-  grouped: "grouped into the stock's card (already rang this session)",
+  grouped: "grouped into the stock's earlier alert",
+  // rw-mp5-1's gate and its 5 s window (crates/server/src/mp5_gate).
+  mp5_gate: "not in play and no prior run (rw-mp5-1 gate)",
+  mp5_dedup: "another alert on the stock within 5 s",
+  // A price alert past the day's phone budget (crates/server/src/alerts/delivery.rs).
+  budget: "daily phone limit reached",
 };
 
 /**
@@ -346,22 +360,4 @@ export interface NoticeFilter {
 export function filterNotices(items: readonly NoticeItemWire[], f: NoticeFilter): NoticeItemWire[] {
   const t = f.ticker.trim().toUpperCase();
   return items.filter((i) => (f.groups.size === 0 || f.groups.has(noticeKind(i.notice).group)) && (f.status === null || rowStatus(i) === f.status) && (!t || (i.symbol ?? "").toUpperCase().startsWith(t)));
-}
-
-/**
- * The summary line's counts: sent, held, and held by plain reason, most common first. Only for an
- * older server: one with `notices.rows.v1` sends the day's summary itself (`logSummary`).
- */
-export function noticeSummary(items: readonly NoticeItemWire[]): NoticeSummary {
-  let sent = 0;
-  const by = new Map<string, number>();
-  for (const i of items) {
-    if (noticeStatus(i) === "sent") sent++;
-    else {
-      const r = noticeHeldReason(i) ?? "held";
-      by.set(r, (by.get(r) ?? 0) + 1);
-    }
-  }
-  const reasons = [...by].map(([reason, n]) => ({ reason, text: heldText(reason), n })).sort((a, b) => b.n - a.n);
-  return { sent, held: items.length - sent, reasons };
 }

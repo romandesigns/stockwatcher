@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { alertKind, createTickerChannel, etDayShort, NO_TICKER, INSIGHTS_TICKER_FEATURE, INSIGHTS_TICKER_INDICATORS_FEATURE, money, parseTickerPackage, signedPct, tickerPageHash, tickerPageOf, tickerPageView, type TickerIndicatorDemand, type TickerIndicatorsMessage, type TickerSnapshotMessage } from "./insightsTicker.ts";
 import { applyNoticesMessage } from "./noticeFeed.ts";
-import { logSummary, rowHeldText, rowStatus } from "./noticeLog.ts";
+import { logSummary, noticeRowsReady, rowHeldText, rowStatus } from "./noticeLog.ts";
 import { createWsClient, type WebSocketLike } from "./ws.ts";
 
 // A synthetic package in the server's shape (crates/server/src/insights/package.rs), for a
@@ -256,16 +256,15 @@ test("the ws client carries the ticker indicators only to a server with insights
 });
 
 describe("rows the server assembled (notices.rows.v1)", () => {
-  test("its status, words and day summary win; an older server's rows are still derived", () => {
+  test("its status, words and day summary are drawn as sent, never worked out here", () => {
     const server = { event_id: "a", phone: { decision: "sent", held: null, devices: 1 }, status: "held" as const, reason: "stale", reason_text: "too old by the time it was decided" };
     expect(rowStatus(server)).toBe("held");
     expect(rowHeldText(server)).toBe("too old by the time it was decided");
-    const old = { event_id: "b", phone: { decision: "held", held: "quiet_hours", devices: 1 } };
-    expect(rowStatus(old)).toBe("held");
-    expect(rowHeldText(old)).toBe("quiet hours");
     const summary = { sent: 222, held: 84, reasons: [{ reason: "no_device", text: "no device wanted it", n: 84 }] };
-    expect(logSummary({ items: [old], summary })).toEqual(summary);
-    expect(logSummary({ items: [old] })).toMatchObject({ sent: 0, held: 1 });
+    expect(logSummary({ summary })).toEqual(summary);
+    // A server that assembles nothing sends no summary: the log says so instead of counting here.
+    expect(noticeRowsReady({ summary })).toBe(true);
+    expect(noticeRowsReady({})).toBe(false);
   });
   test("an append carries the day's new summary, which replaces the old one", () => {
     const day = "2026-10-30";

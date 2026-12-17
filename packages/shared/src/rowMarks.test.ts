@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { RocketRowWire } from "./rocket.ts";
 import { rossDemoPanel } from "./ross.ts";
-import { burstOf, FLAME_MS, flameMark, favoriteRowMarks, marksReadout, moverRowMarks, newsMark, pathMark, pillarsFromCount, pillarsFromMissing, rocketRowMarks, rossRowMarks, rowLineOverlay, rvolMark, stageMark, tailMark, zoneMark } from "./rowMarks.ts";
+import { burstOf, flameMark, favoriteRowMarks, marksReadout, moverRowMarks, newsMark, pathMark, pillarsFromCount, pillarsFromMissing, rocketRowMarks, rossRowMarks, rowLineOverlay, rvolMark, stageMark, tailMark, zoneMark } from "./rowMarks.ts";
 
 const fmt = (ms: number) => `@${ms}`;
 const T = 1_793_000_000_000;
@@ -14,6 +14,7 @@ const rocketRow = (over: Partial<RocketRowWire> = {}): RocketRowWire => ({
   at: T - 2 * MIN,
   p: 0.61,
   last: 0.68,
+  flame: { lit: true, until_ns: 0 },
   pc: 0.43,
   score: 1,
   reasons: [],
@@ -90,27 +91,25 @@ describe("sparkline tail", () => {
 });
 
 describe("flame (look now)", () => {
-  const burst = { at: T, p: 0.61 };
-  test("lit under 5 minutes while the price holds at or above the alert", () => {
+  const burst = { at: T, p: 0.61, flame: { lit: true } };
+  test("lit as the server says, with its age and price in words", () => {
     expect(flameMark(burst, 0.68, T + 2 * MIN)?.lit).toBe(true);
     expect(flameMark(burst, 0.61, T + 4 * MIN)?.lit).toBe(true);
     expect(flameMark(burst, 0.68, T + 30_000)!.label).toBe("Look now: Buying burst under a minute ago, price 0.6800 still at or above its alert 0.6100");
   });
-  test("a server that decides time lights it or not itself (clock.v1)", () => {
-    // Lit by the server even past the local 5 minutes (the update turning it off is on its way).
-    expect(flameMark({ ...burst, flame: { lit: true } }, 0.6, T + FLAME_MS + 1)?.lit).toBe(true);
+  test("never decided here: an old one the server still lights is lit, a young one it does not is not", () => {
+    expect(flameMark(burst, 0.6, T + 5 * MIN + 1)?.lit).toBe(true);
     expect(flameMark({ ...burst, flame: { lit: false } }, 0.68, T + MIN)).toBeNull();
+    expect(flameMark({ at: T, p: 0.61 }, 0.68, T + MIN)).toBeNull();
     const r = { kind: "burst", at: T, p: 0.61, flame: { lit: true, until_ns: 0 } } as unknown as RocketRowWire;
     expect(burstOf(r)?.flame?.lit).toBe(true);
   });
-  test("goes out by itself at 5 minutes, and as soon as the price falls under the alert", () => {
-    expect(flameMark(burst, 0.68, T + FLAME_MS)).toBeNull();
-    expect(flameMark(burst, 0.6, T + MIN)).toBeNull();
+  test("no burst or no price: nothing to light", () => {
     expect(flameMark(null, 0.68, T)).toBeNull();
     expect(flameMark(burst, null, T)).toBeNull();
   });
   test("only a burst row lights it", () => {
-    expect(burstOf(rocketRow())).toEqual({ at: T - 2 * MIN, p: 0.61 });
+    expect(burstOf(rocketRow())).toMatchObject({ at: T - 2 * MIN, p: 0.61, flame: { lit: true } });
     expect(burstOf(rocketRow({ kind: "fast" }))).toBeNull();
     expect(burstOf(rocketRow({ kind: undefined }))).toBeNull();
   });
@@ -220,8 +219,8 @@ describe("Top Gainers / Hot stocks rows", () => {
     expect(m.flame?.lit).toBe(true);
     expect(m.path?.kind).toBe("burst");
     expect([m.pillars, m.rvol, m.news, m.zone, m.stage, m.tail]).toEqual([null, null, null, null, null, null]);
-    // Under the burst's alert price: no flame, the path stays.
-    expect(moverRowMarks(0.6, rocketRow(), T, fmt).flame).toBeNull();
+    // The server put it out (the price fell under the alert): no flame, the path stays.
+    expect(moverRowMarks(0.6, rocketRow({ flame: { lit: false, until_ns: 0 } }), T, fmt).flame).toBeNull();
     const none = moverRowMarks(0.68, undefined, T, fmt);
     expect(none.flame).toBeNull();
     expect(none.path).toBeNull();

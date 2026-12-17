@@ -1,16 +1,14 @@
 import { themed, Icon, UI, useThemeVersion } from "@stockwatcher/chart-native";
 import { formatEtTime, withAlpha } from "@stockwatcher/chart-core";
-import { burstsInfoGlyph, glyphAria, newRocketFlags, rocketHeaderView, rocketNow, rocketRecordGlyph, rocketRowGlyphs, rocketRowMarks, type RocketRowWire, rocketSectionCounts, rocketSectionsView, type RocketChannel, type RocketRowView, type RocketSectionsView, type RocketTone, type RowMarks, withZoneSections } from "@stockwatcher/shared";
+import { burstsInfoGlyph, glyphAria, rocketHeaderView, rocketServerNow, rocketRecordGlyph, rocketRowGlyphs, rocketRowMarks, type RocketRowWire, rocketSectionCounts, rocketSectionsView, type RocketChannel, type RocketRowView, type RocketSectionsView, type RocketTone, type RowMarks, withZoneSections } from "@stockwatcher/shared";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Animated, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { useRocket } from "../feed/hooks";
-import { Flame, MarksLine, RowLine, useWall } from "./RowMarks";
+import { Flame, MarksLine, RowLine } from "./RowMarks";
 import { Glyph } from "../glyphs/Glyph";
 import { useRowPress } from "../glyphs/ValuesSheet";
 import { showToast } from "../ui/toast";
-import { notifyRocketFlags } from "../notifications/rocket";
-import { phoneNotices } from "../notifications/runnersNotices";
 import { Collapse } from "../motion/Collapse";
 import { SpreadChip } from "./SpreadChip";
 import { ConfidenceChip } from "./ConfidenceChip";
@@ -46,10 +44,8 @@ const CARD_GAP = 6;
  * crossfades the edge and wash (opacity, native driver); with reduced motion it simply changes.
  * Tapping a row opens its chart (the chart modal); tap, then hold copies the ticker. New flags
  * reach the phone as a server push (Settings → Runners); while this phone has no push token the
- * server's `runners.notice` frames ring a local banner instead (notifications/runnersNotices.ts),
- * and only against a server older than those does the card diff its rows for banners itself
- * (notifications/rocket.ts). No layout
- * animation on the rows: a moving Pressable takes stale taps on Android.
+ * server's `runners.notice` frames ring a local banner instead (notifications/runnersNotices.ts).
+ * No layout animation on the rows: a moving Pressable takes stale taps on Android.
  *
  * Buying bursts (2026-10-22) get their own section at the top, newest first (the shared
  * `rocketSectionsView`): heavy buying confirmed, typically about halfway into a move, so a row
@@ -74,23 +70,9 @@ const CARD_GAP = 6;
 export function RocketPanel({ channel, onPick, reducedMotion, gap = 0 }: { channel: RocketChannel; onPick: (symbol: string) => void; reducedMotion: boolean; gap?: number }) {
   useThemeVersion();
   const state = useRocket(channel);
-  // Ages tick between frames, by the wall clock only against a server without clock.v1 (the
-  // server's clock frames re-render the card otherwise).
-  const wall = useWall(15_000, state.serverEvents === true);
-  // New flags since this card mounted (the first frame only primes: no burst on open), rung only
-  // against a server without `runners.notice.v1`: a newer one sends the notices themselves
-  // (notifications/runnersNotices.ts). The seen set keeps following either way, so a reconnect to
-  // an older server does not announce the rows already shown.
-  const seen = useRef(new Set<string>());
-  const primed = useRef(false);
-  useEffect(() => {
-    if (!state.panel) return;
-    const fresh = newRocketFlags(state, seen.current, primed.current);
-    primed.current = true;
-    if (fresh.length && !phoneNotices.serverSends()) notifyRocketFlags(fresh);
-  }, [state]);
   const { panel } = state;
-  const now = rocketNow(state, wall);
+  // The server's market clock (clock.v1): its frames re-render the card, so ages move without a timer.
+  const now = rocketServerNow(state) ?? 0;
   const { bursts, runners: rows }: RocketSectionsView = panel ? withZoneSections(rocketSectionsView(panel, now), panel.zones) : { bursts: null, runners: [] };
   const head = panel ? rocketHeaderView(panel, state.connected) : null;
   // The lighter rows' marks (shared rowMarks.ts), by row key (the wire id).

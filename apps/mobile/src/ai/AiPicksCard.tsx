@@ -1,12 +1,11 @@
 import { Icon, themed, UI, useThemeVersion } from "@stockwatcher/chart-native";
-import { aiCountsLine, aiPct, aiPrice, aiSignedPct, type AiChannel, type AiPickWire } from "@stockwatcher/shared";
+import { aiBlock, aiCountsLine, aiPct, aiPrice, aiSignedPct, type AiChannel, type AiPickWire } from "@stockwatcher/shared";
 import { memo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { Collapse } from "../motion/Collapse";
 import { fonts } from "../theme";
 import { openAiPick } from "./AiPickSheet";
-import { aiBlock } from "./aiView";
 import { BetaChip, chgColor, OddsBar, pickA11y, ReasonGlyph, SPARKLE, useAi, VersionTag, WeekMarks } from "./parts";
 
 /** Below this card width the reason glyphs give their room to the figures (the Fold's cover screen). */

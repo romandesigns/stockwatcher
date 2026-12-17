@@ -1,24 +1,24 @@
 import { cn, ScrollArea, Tip, Tooltip, TooltipContent, TooltipTrigger } from "@stockwatcher/chart-web/ui";
 import {
+  AI_CARD_ROWS,
   aiBucketLabel,
+  aiChgTone,
   aiCountsLine,
   aiFact,
+  aiFill,
+  aiMarkTone,
   aiPct,
   aiPrice,
   aiSignedPct,
   aiSpark,
   type AiCalibWire,
   type AiPanelMessage,
-  type AiPickState,
   type AiPickWire,
   type AiState,
 } from "@stockwatcher/shared";
 import { memo, type ReactNode } from "react";
 import { StarButton } from "../favorites/StarButton.tsx";
 import { useTickerPress } from "../lib/useTickerPress.ts";
-
-/** Rows the panel lists: the server's `top` (≤ 5, best first). */
-const ROWS = 5;
 
 /** How many rows the panel has to show: 1 while the server has a live panel (picks or the empty note), else 0 (hidden). */
 export function aiItemCount(s: AiState): number {
@@ -61,10 +61,9 @@ function Glyph({ layers, className }: { layers: Layer[]; className?: string }) {
   );
 }
 
-const chgTone = (c: number | null | undefined) =>
-  typeof c !== "number" || !Number.isFinite(c) || c === 0 ? "text-muted-foreground" : c > 0 ? "text-good" : "text-critical";
-const fill = (v: number | null | undefined) => (typeof v === "number" && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0);
-const MARK: Record<AiPickState, string> = { hit: "bg-good", miss: "bg-critical", open: "bg-bg-raised", flat: "bg-bg-raised", na: "bg-bg-raised" };
+// The shared tones (shared/ai.ts) as this app's tokens.
+const CHG_TONE = { good: "text-good", critical: "text-critical", neutral: "text-muted-foreground" } as const;
+const MARK_TONE = { good: "bg-good", critical: "bg-critical", neutral: "bg-bg-raised" } as const;
 
 /** The price path around the pick: the lead-in and everything since, up green, down red. */
 function Spark({ pick }: { pick: AiPickWire }) {
@@ -92,7 +91,7 @@ function PickCard({ pick }: { pick: AiPickWire }) {
         <span>
           {pick.symbol} {aiPrice(pick.last ?? pick.price)}
         </span>
-        <span className={cn("text-xs font-medium", chgTone(pick.chg))}>{aiSignedPct(pick.chg)}</span>
+        <span className={cn("text-xs font-medium", CHG_TONE[aiChgTone(pick.chg)])}>{aiSignedPct(pick.chg)}</span>
       </p>
       <Kv label="Odds of +10% before −5%" value={aiPct(pick.prob)} />
       {pick.facts.map((f) => (
@@ -137,7 +136,7 @@ const PickRow = memo(function PickRow({ pick, rank, onPick }: { pick: AiPickWire
           >
             <span className="text-[15px] font-bold">{pick.symbol}</span>
             <span className="text-[15px] font-semibold tabular-nums">{aiPrice(pick.last ?? pick.price)}</span>
-            <span className={cn("truncate text-[13px] font-medium tabular-nums", chgTone(pick.chg))}>{aiSignedPct(pick.chg)}</span>
+            <span className={cn("truncate text-[13px] font-medium tabular-nums", CHG_TONE[aiChgTone(pick.chg)])}>{aiSignedPct(pick.chg)}</span>
           </button>
           {pick.reasons.length > 0 && (
             <div className="mt-1 flex gap-1.5 text-muted-foreground">
@@ -155,7 +154,7 @@ const PickRow = memo(function PickRow({ pick, rank, onPick }: { pick: AiPickWire
             <b className="font-mono text-[13px] text-foreground tabular-nums">{aiPct(pick.prob)}</b>
           </span>
           <span className={cn("h-1.5 overflow-hidden rounded-full", top ? "bg-bg-row" : "bg-card")}>
-            <i className={cn("block h-full rounded-full", top ? "bg-primary" : "bg-muted-foreground")} style={{ width: `${fill(pick.prob) * 100}%` }} />
+            <i className={cn("block h-full rounded-full", top ? "bg-primary" : "bg-muted-foreground")} style={{ width: `${aiFill(pick.prob) * 100}%` }} />
           </span>
         </div>
         <Spark pick={pick} />
@@ -174,8 +173,8 @@ function CalibCol({ c }: { c: AiCalibWire }) {
     <div className="flex min-w-0 flex-col gap-1.5 text-center text-[10.5px] text-text-faint">
       <b className="font-mono text-xs text-foreground tabular-nums">{c.n > 0 ? aiPct(c.happened) : "—"}</b>
       <div className="relative h-14 overflow-hidden rounded-[5px] bg-card" aria-hidden>
-        <i className="absolute inset-x-0 bottom-0 rounded-[5px] bg-muted-foreground/55" style={{ height: `${fill(c.happened) * 100}%` }} />
-        {c.said !== null && <u className="absolute inset-x-[3px] h-0.5 rounded-full bg-foreground" style={{ bottom: `calc(${fill(c.said) * 100}% - 1px)` }} />}
+        <i className="absolute inset-x-0 bottom-0 rounded-[5px] bg-muted-foreground/55" style={{ height: `${aiFill(c.happened) * 100}%` }} />
+        {c.said !== null && <u className="absolute inset-x-[3px] h-0.5 rounded-full bg-foreground" style={{ bottom: `calc(${aiFill(c.said) * 100}% - 1px)` }} />}
       </div>
       <span className="truncate">{aiBucketLabel(c)}</span>
     </div>
@@ -220,7 +219,7 @@ function Track({ panel }: { panel: AiPanelMessage }) {
             <span className="w-16 shrink-0">This week</span>
             <span className="flex flex-wrap gap-[5px]">
               {marks.map((m, i) => (
-                <span key={i} className={cn("size-3 rounded-[3px]", MARK[m])} />
+                <span key={i} className={cn("size-3 rounded-[3px]", MARK_TONE[aiMarkTone(m)])} />
               ))}
             </span>
           </div>
@@ -273,7 +272,7 @@ export function AiPicksPanelView({ state, onPick }: { state: AiState; onPick: (s
   const id = "ai-title";
   const panel = state.panel;
   if (!panel) return null;
-  const top = (panel.top ?? []).slice(0, ROWS);
+  const top = (panel.top ?? []).slice(0, AI_CARD_ROWS);
   const stale = !state.connected;
   let body: ReactNode;
   if (top.length === 0) {

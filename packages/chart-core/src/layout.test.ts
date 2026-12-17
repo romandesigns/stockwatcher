@@ -7,8 +7,6 @@ import { computeIndicators } from "./indicatorMath.ts";
 import { DEFAULT_CHART_THEME } from "./theme.ts";
 import { etToUtc } from "./time.ts";
 import { fixtureSnapshot, T0 } from "./testFixture.ts";
-import { sessionBands } from "./time.ts";
-import { layoutTimeline, timelineTimeAt, volumeBuckets } from "./timeline.ts";
 
 // Token NAMES as colors, so snapshots show which token each primitive uses.
 const theme = new Proxy({} as ChartTheme, { get: (_, k) => (k === "fontSans" ? "sans" : k === "fontMono" ? "mono" : String(k)) });
@@ -141,27 +139,12 @@ describe("hit testing and inspection", () => {
   });
 });
 
-describe("profile and timeline layouts", () => {
+describe("profile layout", () => {
   test("standalone profile marks POC and value area", () => {
     const list = layoutProfile({ profile: snap.profile! }, theme, { width: 200, height: 120 });
     expect(list.filter((p) => p.kind === "rect" && p.fill === "profilePoc")).toHaveLength(1);
     expect(list.some((p) => p.kind === "rect" && p.fill === "profileValueArea")).toBe(true);
     expect(round(list)).toMatchSnapshot();
-  });
-
-  test("timeline: four bands, minimap past/future split at the head", () => {
-    const bands = sessionBands({ year: 2026, month: 10, day: 15 });
-    const buckets = volumeBuckets(snap.candles, bands[0]!.start, bands[3]!.end, 15 * 60_000);
-    expect(buckets).toHaveLength(96);
-    expect(buckets.reduce((a, b) => a + b.v, 0)).toBe(snap.candles.reduce((a, c) => a + c.v, 0));
-    const list = layoutTimeline({ bands, buckets, bucketMs: 15 * 60_000, now: T0 + 10 * 60_000, variant: "full" }, theme, { width: 960, height: 104 });
-    expect(list.filter((p) => p.layer === "background")).toHaveLength(4);
-    const texts = list.flatMap((p) => (p.kind === "text" ? [p.text] : []));
-    expect(texts).toContain("Regular 09:30–16:00");
-    expect(texts).toContain("10:10");
-    expect(list.some((p) => p.kind === "rect" && p.fill === "minimapPastRegular")).toBe(true);
-    expect(list.some((p) => p.kind === "rect" && p.fill === "minimapFuture")).toBe(true);
-    expect(round(layoutTimeline({ bands, buckets, bucketMs: 15 * 60_000, now: T0, variant: "compact" }, theme, { width: 358, height: 64 }))).toMatchSnapshot();
   });
 });
 
@@ -187,16 +170,6 @@ test("session shading: candles outside regular hours sit on a faint band; regula
   const bands = list.filter((p) => p.layer === "background" && p.kind === "rect");
   expect(bands.length).toBe(1);
   expect((bands[0] as { fill?: string }).fill).toBe(theme.shadePre);
-});
-
-test("timelineTimeAt maps x back to the day, clamped", () => {
-  const bands = sessionBands({ year: 2026, month: 10, day: 15 });
-  const start = bands[0]!.start;
-  const end = bands[3]!.end;
-  expect(timelineTimeAt(bands, 1000, 0)).toBe(start);
-  expect(timelineTimeAt(bands, 1000, 500)).toBe(Math.round(start + (end - start) / 2));
-  expect(timelineTimeAt(bands, 1000, 5000)).toBe(end);
-  expect(timelineTimeAt([], 1000, 10)).toBeNull();
 });
 
 describe("auto scale leaves the overlay legend room", () => {

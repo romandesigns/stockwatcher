@@ -1,6 +1,6 @@
 import { themed, Icon, UI, useThemeVersion } from "@stockwatcher/chart-native";
 import { pathRing, rossLinePaths, rowLineOverlay, type FlameMark, type PathKind, type RossLineView, type RossTone, type RowMarks, type StageMark, type TailMark } from "@stockwatcher/shared";
-import { useEffect, useState, type ReactNode } from "react";
+import { type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import Svg, { Circle, Line, Path, Rect } from "react-native-svg";
 
@@ -31,21 +31,6 @@ const PATH_ICON: Record<PathKind, "pathRunner" | "pathBurst" | "pathFast" | "pat
   run: "pathRun",
   running: "pathRunning",
 };
-
-/**
- * A wall clock that ticks every `ms`, so a flame goes out and ages move without a new frame: only
- * against a server without clock.v1. With `serverClock` (the rocket state's `serverEvents`) the
- * ages are the server's clock frames', which re-render the panel themselves, so no timer runs.
- */
-export function useWall(ms = 15_000, serverClock = false): number {
-  const [wall, setWall] = useState(() => Date.now());
-  useEffect(() => {
-    if (serverClock) return;
-    const id = setInterval(() => setWall(Date.now()), ms);
-    return () => clearInterval(id);
-  }, [ms, serverClock]);
-  return wall;
-}
 
 /** "Look now": the flame before the ticker. */
 export function Flame({ flame }: { flame: FlameMark | null }) {

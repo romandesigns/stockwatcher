@@ -2,8 +2,8 @@
 // crates/server/src/notices.rs, "Pushed"). The open log used to refetch the whole day from
 // GET /api/notices every 15 s on every client; now today's log is one `notices.snapshot` and then a
 // `notices.append` per ledger line, carrying that notice's whole item, upserted here by event_id.
-// A past day stays a one-shot fetch (its file no longer changes), and against a server without the
-// feature the hooks keep polling as before.
+// A past day stays a one-shot fetch (its file no longer changes). Nothing polls: against a server
+// without the feature the log says it needs a server update.
 
 import { parseNoticeLog, parseNoticeSummary, type NoticeItemWire, type NoticeLogWire } from "./noticeLog.ts";
 
@@ -12,8 +12,8 @@ export const NOTICES_FEATURE = "notices.v1";
 
 /**
  * The server assembles the rows (crates/server/src/notices.rs `FEATURE_ROWS`): each item's
- * `status` / `reason` / `reason_text` and each body's day `summary`. The fields are additive and
- * the clients read them whenever present, so this only documents the contract.
+ * `status` / `reason` / `reason_text` and each body's day `summary`. The clients draw only
+ * what it assembled (noticeLog.ts `noticeRowsReady`), never a status or a count of their own.
  */
 export const NOTICES_ROWS_FEATURE = "notices.rows.v1";
 
@@ -43,7 +43,7 @@ export type NoticesMessage = NoticesSnapshotMessage | NoticesAppendMessage;
 export type NoticesClientMessage = { type: "notices.subscribe"; day?: string } | { type: "notices.unsubscribe" };
 
 export interface NoticesState {
-  /** Whether the connected server pushes the log: null until the first welcome. Not true = poll. */
+  /** Whether the connected server pushes the log: null until the first welcome (still loading, not missing). */
   available: boolean | null;
   /** Today's log on this connection, null until its snapshot. */
   log: NoticeLogWire | null;

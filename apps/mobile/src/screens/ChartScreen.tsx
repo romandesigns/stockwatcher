@@ -356,7 +356,6 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
         open={searchOpen}
         onClose={() => app.setSearchOpen(false)}
         symbols={candidates}
-        quotes={feed.quotes}
         search={feed.quoteSearch}
         mock={fixture}
         current={active ?? ""}

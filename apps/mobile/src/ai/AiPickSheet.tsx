@@ -1,12 +1,11 @@
 import { Icon, playHaptic, Sheet, themed, UI, useThemeVersion } from "@stockwatcher/chart-native";
-import { aiFact, aiPct, aiPrice, aiSignedPct, type AiChannel, type AiPickWire } from "@stockwatcher/shared";
+import { aiFact, aiFindPick, aiPct, aiPrice, aiSignedPct, type AiChannel, type AiPickWire } from "@stockwatcher/shared";
 import { useSyncExternalStore } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { openTickerChart } from "../navigation/ref";
 import { appActions, useApp } from "../state/store";
 import { fonts } from "../theme";
-import { aiFindPick } from "./aiView";
 import { chgColor, OddsBar, ReasonGlyph, useAi } from "./parts";
 
 // One pick's tap sheet (design phone-sheet-dark.png): odds, the reasons in words, the exact values

@@ -231,8 +231,8 @@ export interface ChartSnapshot {
  * (chart_engine::wire::ProfileDerivedWire): sent by servers since the
  * profile-figures change on every increment whose `profile` rows are
  * non-empty. `total` present = take all three as sent, as from a snapshot
- * (`poc`/`valueArea` null once cancels emptied the profile); absent (an
- * older server, or a frame that changed no rows) = recompute from the rows.
+ * (`poc`/`valueArea` null once cancels emptied the profile); absent (a
+ * frame that changed no rows) = the figures held stand.
  */
 export interface ProfileFigures {
   total?: number;
@@ -493,8 +493,8 @@ export interface ChartIndicatorIncrement {
  * (the symbol's, repeated per timeframe) and its timeframe's opening ranges, the whole state,
  * replacing what the client held. Sent after the slot's `chart.snapshot`, on every resync, and
  * whenever its content changes. `day` is null, and everything empty, before the symbol's first
- * candle. Same shapes as levels.ts `keyLevels` / `OpeningRange` read off the candles, which stay
- * only as the fallback for an older server (`serverKeyLevels`).
+ * candle. Drawn through levels.ts `serverKeyLevels`; `keyLevels` there is the same rule in TS, kept
+ * only to generate the parity fixtures the Rust tests check against.
  */
 export interface ChartLevels {
   type: "chart.levels";

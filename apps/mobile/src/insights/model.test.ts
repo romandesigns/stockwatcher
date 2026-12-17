@@ -15,7 +15,7 @@ describe("Insights row on the phone", () => {
   });
 
   test("measured cause and event context remain separate from history clock and old entry reasons", () => {
-    const item = { event_id: "runners-breakout-fixture", at: AT, symbol: "CJMB", notice: "runners.breakout", title: "immutable title", body: "immutable body", breakout: breakoutTestFixture, entry_context: ["original +20% reason"], phone: { decision: "held", held: "quiet_hours", devices: 1 } };
+    const item = { event_id: "runners-breakout-fixture", at: AT, symbol: "CJMB", notice: "runners.breakout", title: "immutable title", body: "immutable body", breakout: breakoutTestFixture, entry_context: ["original +20% reason"], status: "held" as const, reason: "quiet_hours", reason_text: "quiet hours", phone: { decision: "held", held: "quiet_hours", devices: 1 } };
     const r = noticeRowView(item);
     expect(r.time).toBe("8:23:47 AM");
     expect(r.kind).toBe("15s new high since alert");
@@ -35,7 +35,7 @@ describe("Insights row on the phone", () => {
     expect(legacy.noticeContext).toBeUndefined();
   });
   test("a held notice leads with the plain reason and marks the phone path", () => {
-    const r = noticeRowView({ event_id: "a", at: AT, symbol: "SRTM", notice: "runners.pullback", title: "SRTM · Pullback setting up", desk: { decision: "sent", held: null, devices: 1 }, phone: { decision: "held", held: "symbol_limit", devices: 1 } });
+    const r = noticeRowView({ event_id: "a", at: AT, symbol: "SRTM", notice: "runners.pullback", title: "SRTM · Pullback setting up", status: "held", reason: "symbol_limit", reason_text: "same stock notified moments earlier", desk: { decision: "sent", held: null, devices: 1 }, phone: { decision: "held", held: "symbol_limit", devices: 1 } });
     expect(r.time).toBe("8:23:47 AM");
     expect(r.status).toBe("Held");
     expect(r.detail).toBe("Held: same stock notified moments earlier");
@@ -49,13 +49,14 @@ describe("Insights row on the phone", () => {
 
   test("a merged notice names the alert it was folded into", () => {
     const into = { event_id: "runners-running-WFF-1", notice: "runners.running", secs: 1 };
-    const r = noticeRowView({ event_id: "f", at: AT, symbol: "WFF", notice: "runners.fast", title: "WFF · Fast move", phone: { decision: "held", held: "merged", devices: 1, merged_into: into, merged_devices: 1 } });
+    const r = noticeRowView({ event_id: "f", at: AT, symbol: "WFF", notice: "runners.fast", title: "WFF · Fast move", status: "held", reason: "merged", reason_text: "merged into the Running alert 1 s earlier", phone: { decision: "held", held: "merged", devices: 1, merged_into: into, merged_devices: 1 } });
     expect(r.detail).toBe("Held: merged into the Running alert 1 s earlier");
     expect(r.a11y).toContain("held, merged into the Running alert 1 s earlier");
+    expect(r.phone?.label).toBe("Phones: held: merged into the Running alert 1 s earlier");
   });
 
   test("a sent notice shows its text; the latency reaches the read-out", () => {
-    const r = noticeRowView({ event_id: "b", at: AT, symbol: "PLAG", notice: "runners.burst", title: "PLAG · Buying burst", body: "Alert $2.41", phone: { decision: "sent", held: null, devices: 1 }, latency: { trade_to_expo_ms: 1040 } });
+    const r = noticeRowView({ event_id: "b", at: AT, symbol: "PLAG", notice: "runners.burst", title: "PLAG · Buying burst", body: "Alert $2.41", status: "sent", phone: { decision: "sent", held: null, devices: 1 }, latency: { trade_to_expo_ms: 1040 } });
     expect(r.status).toBe("Sent");
     expect(r.detail).toBe("PLAG · Buying burst · Alert $2.41");
     expect(r.icon).toBe("pathBurst");

@@ -6,7 +6,7 @@
 // What stays here: fuzzy text matching, over a static list of the candidates' symbols and names
 // (`quotes.directory`, fetched once and again only when a candidate is missing from it). The
 // query's best matches go to the server as `pins`, so the rows drawn for them are live too.
-// Without the feature (an older server) the apps keep `quotes.subscribe` and searchTickers.
+// Without the feature (an older server) the search says it needs a server update.
 
 import { rankTickers } from "./fuzzy.ts";
 import type { TickerInfo } from "./mockTickers.ts";
@@ -143,6 +143,8 @@ export interface QuoteSearchHandle {
 export interface QuoteSearchMeta {
   /** The connected server ranks searches (`quotes.search.v1`). */
   available: boolean;
+  /** A welcome has said so either way. Until then a search is loading, not missing from the server. */
+  known: boolean;
   directory: TickerDirectory | null;
 }
 
@@ -164,7 +166,7 @@ const sameQuery = (a: QuoteSearchQuery, b: QuoteSearchQuery) =>
  * searches with the connection), and `apply` with every search frame.
  */
 export function createQuoteSearchChannel(io: { send(m: QuoteSearchClientMessage): void }): QuoteSearchChannel & { apply(m: QuoteSearchMessage): void; setAvailable(on: boolean): void; resend(): void } {
-  let meta: QuoteSearchMeta = { available: false, directory: null };
+  let meta: QuoteSearchMeta = { available: false, known: false, directory: null };
   const watchers = new Set<() => void>();
   const setMeta = (m: QuoteSearchMeta) => {
     meta = m;
@@ -218,7 +220,7 @@ export function createQuoteSearchChannel(io: { send(m: QuoteSearchClientMessage)
       for (const l of o.listeners) l();
     },
     setAvailable(on) {
-      if (on !== meta.available) setMeta({ ...meta, available: on });
+      if (on !== meta.available || !meta.known) setMeta({ ...meta, available: on, known: true });
     },
     resend() {
       for (const [id, o] of open) start(id, o);
@@ -282,9 +284,11 @@ export function quoteSearchQuery(universe: readonly TickerInfo[], query: string,
 }
 
 /**
- * The rows searchTickers would give, from the server's ranking: recents first (as there), then
- * the server's rank, then the mock rows that pass the filters (fixture sources only; never ahead
- * of a real one). With text the fuzzy ranking runs over `tickers` (the pool with quotes), and the
+ * The rows for a query, filters and the recents, from the server's ranking. No query lists the
+ * recently opened tickers first (RECENTS_COLLAPSED of them, or all when `recentsExpanded`; the
+ * last shown one carries `moreRecents`, the count "See more" reveals), whatever the filters: they
+ * are a shortcut back, not a result. Then the server's rank, then the mock rows that pass the
+ * filters (fixture sources only; never ahead of a real one). With text the fuzzy ranking runs over `tickers` (the pool with quotes), and the
  * chips are tested on the pinned matches' live quotes (a match without a quote drops out under a
  * price or mover chip, as before).
  */

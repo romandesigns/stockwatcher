@@ -71,7 +71,7 @@ describe("snapshot and increments", () => {
     expect(s.gaps.map((g) => g.t)).toEqual([g0 + 120_000]);
   });
 
-  test("profile rows are absolute totals: replace, idempotent on re-send; POC/VA recomputed with engine rules", () => {
+  test("profile rows are absolute totals: replace, idempotent on re-send", () => {
     let s = applySnapshot(undefined, fixtureSnapshot());
     const last = s.candles.at(-1)!;
     const rows = [{ p: 3.21, v: 9000 }, { p: 3.23, v: 50 }];
@@ -79,8 +79,6 @@ describe("snapshot and increments", () => {
     s = applyIncrement(s, update(last, rows));
     expect(s.profile!.rows.find((r) => r.p === 3.21)!.v).toBe(9000);
     expect(s.profile!.rows.map((r) => r.p)).toEqual([3.19, 3.2, 3.21, 3.22, 3.23, 3.24]);
-    expect(s.profile!.poc).toBe(3.21);
-    expect(s.profile!.total).toBe(1200 + 5400 + 9000 + 800 + 50 + 2000);
     // Float noise maps to the same bin.
     s = applyIncrement(s, update(last, [{ p: 3.2199999999, v: 900 }]));
     expect(s.profile!.rows.filter((r) => Math.abs(r.p - 3.22) < 1e-6)).toEqual([{ p: 3.22, v: 900 }]);
@@ -93,8 +91,9 @@ describe("snapshot and increments", () => {
     expect(s.profile!.anchor).toBe("2026-10-15/regular");
     expect(s.profile!.rows.some((r) => r.p === 3.5)).toBe(false);
     const after = Date.UTC(2026, 9, 15, 20, 0, 0);
-    s = applyIncrement(s, update(candle(after, 3.3, false), [{ p: 3.3, v: 100 }], "2026-10-15/after"));
-    expect(s.profile).toMatchObject({ anchor: "2026-10-15/after", rows: [{ p: 3.3, v: 100 }], total: 100, poc: 3.3 });
+    const figures = { total: 100, poc: 3.3, valueArea: { low: 3.3, high: 3.3, v: 100 } };
+    s = applyIncrement(s, { ...update(candle(after, 3.3, false), [{ p: 3.3, v: 100 }], "2026-10-15/after"), ...figures });
+    expect(s.profile).toMatchObject({ anchor: "2026-10-15/after", rows: [{ p: 3.3, v: 100 }], ...figures });
     expect(s.session!.id).toBe("2026-10-15/after");
   });
 
@@ -116,22 +115,22 @@ describe("snapshot and increments", () => {
     // Cancels emptied the profile: null POC and value area, sent as such.
     s = applyIncrement(s, { ...update(last, [{ p: 3.21, v: 0 }]), total: 0, poc: null, valueArea: null });
     expect(s.profile).toMatchObject({ total: 0, poc: null, valueArea: null });
-    // An older server's frame (no total) falls back to the local rules.
-    s = applyIncrement(s, update(last, [{ p: 3.21, v: 9000 }]));
-    expect(s.profile!.poc).toBe(3.21);
   });
 
-  test("serverProfileFigures (the web): no local recompute, a frame without figures keeps the held ones", () => {
-    const opts = { serverProfileFigures: true };
-    let s = applySnapshot(undefined, fixtureSnapshot(), opts);
+  test("the figures are never recomputed here: a frame without them keeps the held ones, a new session starts empty", () => {
+    let s = applySnapshot(undefined, fixtureSnapshot());
     const held = { total: s.profile!.total, poc: s.profile!.poc, valueArea: s.profile!.valueArea };
     const last = s.candles.at(-1)!;
-    s = applyIncrement(s, update(last, [{ p: 3.21, v: 9000 }]), opts);
+    s = applyIncrement(s, update(last, [{ p: 3.21, v: 9000 }]));
     expect(s.profile!.rows.find((r) => r.p === 3.21)!.v).toBe(9000);
     expect(s.profile).toMatchObject(held);
     const figures = { total: 9100, poc: 3.21, valueArea: { low: 3.21, high: 3.21, v: 9000 } };
-    s = applyIncrement(s, { ...update(last, [{ p: 3.21, v: 9000 }]), ...figures }, opts);
+    s = applyIncrement(s, { ...update(last, [{ p: 3.21, v: 9000 }]), ...figures });
     expect(s.profile).toMatchObject(figures);
+    const after = Date.UTC(2026, 9, 15, 20, 0, 0);
+    s = applyIncrement(s, update(candle(after, 3.3, false), [], "2026-10-15/after"));
+    s = applyIncrement(s, update(candle(after, 3.3, false), [{ p: 3.3, v: 100 }], "2026-10-15/after"));
+    expect(s.profile).toEqual({ bin: 0.01, anchor: "2026-10-15/after", rows: [{ p: 3.3, v: 100 }], total: 0, poc: null, valueArea: null });
   });
 
   test("ring buffer drops the oldest candles and their gaps", () => {

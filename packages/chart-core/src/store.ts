@@ -1,4 +1,4 @@
-import { normalizeRows, pointOfControl, profileTotal, valueArea } from "./profile.ts";
+import { canonicalRows, mergeRows } from "./profile.ts";
 import { sessionRefFromId, type SessionSchedule } from "./time.ts";
 import {
   TIMEFRAME_MS,
@@ -39,9 +39,9 @@ export interface Series {
   /** Sorted by t, non-overlapping. */
   gaps: Gap[];
   /**
-   * Current session's profile. total/poc/valueArea are the server's (snapshot, and every
-   * row-changing increment from a server that sends them); recomputed here only for an older
-   * server's increments.
+   * Current session's profile. total/poc/valueArea are always the server's (the snapshot, and
+   * every row-changing increment, crates/server/src/profile_frames.rs); nothing is recomputed
+   * here. The object is new on every change; `rows` is merged in place, like the candles.
    */
   profile: ProfileWire | null;
   /** From the last snapshot (increments do not carry counters). */
@@ -79,14 +79,6 @@ export interface StoreOptions {
    * new candle under the previous values. The hosts pass `frameScheduler`.
    */
   schedule?: (flush: () => void) => () => void;
-  /**
-   * The profile's total, POC and value area come only from the server (every increment with
-   * profile rows carries them since the profile-figures change). The web sets it: it always
-   * ships with its server, so the recompute in `withDerived` only ever ran against servers older
-   * than it. An increment without them keeps the figures held. The phone leaves it off while
-   * installed builds may meet an older server.
-   */
-  serverProfileFigures?: boolean;
 }
 
 /**
@@ -200,20 +192,6 @@ function supersedeGaps(gaps: Gap[], t: number, tfMs: number): void {
   gaps.splice(i, 1, ...pieces);
 }
 
-/**
- * The profile after a change. `figures` are the server's (an increment with `total`): taken as
- * sent, so the client only merges rows. Without them, `held` (the profile's figures so far) when
- * the host takes figures from the server only (StoreOptions.serverProfileFigures, the web), else
- * (a phone that may meet an older server) total, POC and value area are recomputed here, the
- * same rules as crates/chart-engine/src/profile.rs.
- */
-function withDerived(p: Omit<ProfileWire, "total" | "poc" | "valueArea">, figures?: ProfileFigures, held?: Pick<ProfileWire, "total" | "poc" | "valueArea"> | null): ProfileWire {
-  const rows = normalizeRows(p.rows, p.bin);
-  if (figures && typeof figures.total === "number") return { bin: p.bin, anchor: p.anchor, rows, total: figures.total, poc: figures.poc ?? null, valueArea: figures.valueArea ?? null };
-  if (held !== undefined) return { bin: p.bin, anchor: p.anchor, rows, total: held?.total ?? 0, poc: held?.poc ?? null, valueArea: held?.valueArea ?? null };
-  return { bin: p.bin, anchor: p.anchor, rows, total: profileTotal(rows), poc: pointOfControl(rows), valueArea: valueArea(rows, p.bin) };
-}
-
 const sameBin = (a: number, b: number) => Math.abs(a - b) < 1e-9;
 
 export function applySnapshot(prev: Series | undefined, snap: ChartSnapshot, opts: StoreOptions = {}): Series {
@@ -223,8 +201,9 @@ export function applySnapshot(prev: Series | undefined, snap: ChartSnapshot, opt
     session: snap.session,
     candles: [...snap.candles].sort((a, b) => a.t - b.t),
     gaps: [...snap.gaps].sort((a, b) => a.t - b.t),
-    // A snapshot is authoritative: its poc/valueArea are taken as sent.
-    profile: snap.profile ? { ...snap.profile, rows: [...snap.profile.rows] } : null,
+    // A snapshot is authoritative: its poc/valueArea are taken as sent. A copy of the rows, which
+    // the increments then merge into in place.
+    profile: snap.profile ? { ...snap.profile, rows: canonicalRows(snap.profile.rows, snap.profile.bin) } : null,
     quality: snap.quality,
     halts: [...(snap.halts ?? [])].sort((a, b) => a.start - b.start),
     luld: [...(snap.luld ?? [])].sort((a, b) => a.t - b.t),
@@ -241,8 +220,12 @@ export function applySnapshot(prev: Series | undefined, snap: ChartSnapshot, opt
  * `session`. Rows for an older session than the current one are ignored
  * (e.g. a late print from premarket arriving just after the open); rows for a
  * newer session start that session's profile.
+ *
+ * Total, POC and value area are the server's, taken as sent (`figures`: on every increment with
+ * rows since the profile-figures change). The client never recomputes them: its copy of the rule
+ * ran on whatever rows it held. A frame without them keeps the figures held.
  */
-function mergeProfile(s: Series, session: string, bin: number, rows: readonly ProfileRow[], figures?: ProfileFigures, serverOnly = false): void {
+function mergeProfile(s: Series, session: string, bin: number, rows: readonly ProfileRow[], figures: ProfileFigures): void {
   const current = s.profile;
   if (current && !sameBin(current.bin, bin)) return; // a stale subscription's bin
   if (!current || current.anchor !== session) {
@@ -250,14 +233,21 @@ function mergeProfile(s: Series, session: string, bin: number, rows: readonly Pr
     const curStart = s.session?.start ?? -Infinity;
     if (current && (!next || next.start <= curStart)) return;
     if (rows.length === 0 && current) return;
-    s.profile = withDerived({ bin, anchor: session, rows: [] }, undefined, serverOnly ? null : undefined);
+    s.profile = { bin, anchor: session, rows: [], total: 0, poc: null, valueArea: null };
     if (next) s.session = next;
   }
   if (rows.length === 0) return;
-  const byKey = new Map<number, ProfileRow>();
-  for (const r of s.profile!.rows) byKey.set(Math.round(r.p / bin), r);
-  for (const r of rows) byKey.set(Math.round(r.p / bin), { p: r.p, v: r.v });
-  s.profile = withDerived({ bin, anchor: session, rows: [...byKey.values()] }, figures, serverOnly ? s.profile : undefined);
+  const held = s.profile!;
+  mergeRows(held.rows, rows, bin);
+  const sent = typeof figures.total === "number";
+  s.profile = {
+    bin,
+    anchor: session,
+    rows: held.rows,
+    total: sent ? figures.total! : held.total,
+    poc: sent ? (figures.poc ?? null) : held.poc,
+    valueArea: sent ? (figures.valueArea ?? null) : held.valueArea,
+  };
 }
 
 /** Applies one increment, returning a new Series object. */
@@ -273,7 +263,7 @@ export function applyIncrement(prev: Series, inc: ChartIncrement, opts: StoreOpt
   } else {
     upsert(next.gaps, inc.gap);
   }
-  mergeProfile(next, inc.session, inc.profileBin, inc.profile, inc, opts.serverProfileFigures === true);
+  mergeProfile(next, inc.session, inc.profileBin, inc.profile, inc);
   trim(next, opts.maxCandles ?? DEFAULT_MAX);
   return next;
 }

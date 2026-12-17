@@ -168,3 +168,14 @@ export function createServerIndicators(send: (frame: ChartIndicatorsSet | ChartT
     },
   };
 }
+
+/**
+ * What a chart is handed for one server-computed answer: the value; null while it is on its way
+ * (also before the first welcome, when nobody knows yet what the server can do), which the chart
+ * draws as nothing, quietly; undefined only once a welcome said the server lacks the feature,
+ * which is the one case that earns a "needs a server update" note.
+ */
+export function serverAnswer<T>(on: boolean, known: boolean, value: T | null | undefined): T | null | undefined {
+  if (on) return value ?? null;
+  return known ? undefined : null;
+}

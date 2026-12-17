@@ -20,7 +20,7 @@ import {
   type Timeframe,
   type WireWish,
 } from "@stockwatcher/chart-core";
-import { createAiChannel, AI_FEATURE, type AiChannel, createDetectionChannel, createHodChannel, HOD_FEATURE, type HodChannel, createPendingChannel, PENDING_FEATURE, type PendingChannel, createPrewatchChannel, PREWATCH_FEATURE, type PrewatchChannel, isPracticeNoticeFrame, parsePracticeNotice, type NoticeStream, type PracticeNoticeMessage, type RunnersNoticeMessage, createFavoritesChannel, createMoversChannel, createPressureChannel, createQuoteChannel, createQuoteSearchChannel, createRocketChannel, createRossChannel, createNoticesChannel, createSymbolsChannel, createTickerChannel, createWsClient, hasFeature, CHART_COALESCE_FEATURE, CLOCK_FEATURE, INDICATORS_FEATURE, INSIGHTS_TICKER_FEATURE, INSIGHTS_TICKER_INDICATORS_FEATURE, INDICATORS_LIMIT_FEATURE, LEVELS_FEATURE, MACD_STYLES_FEATURE, NOTICES_FEATURE, QUOTE_SEARCH_FEATURE, RUNNERS_NOTICE_FEATURE, SYMBOLS_FEATURE, WIRE_COMPACT_FEATURE, ZONES_FEATURE, type AlertsServerMessage, type ConnectionStatus, type DetectionChannel, type FavoritesChannel, type MarketSource, type MoversChannel, type PressureChannel, type QuoteChannel, type QuoteSearchChannel, type RocketChannel, type RossChannel, type NoticesChannel, type SettingsSync, type SymbolsChannel, type TickerChannel, type WebSocketLike } from "@stockwatcher/shared";
+import { createAiChannel, AI_FEATURE, type AiChannel, createDetectionChannel, createHodChannel, HOD_FEATURE, type HodChannel, createPendingChannel, PENDING_FEATURE, type PendingChannel, createPrewatchChannel, PREWATCH_FEATURE, type PrewatchChannel, isPracticeNoticeFrame, parsePracticeNotice, type NoticeStream, type PracticeNoticeMessage, type RunnersNoticeMessage, createFavoritesChannel, createMoversChannel, createPressureChannel, createQuoteSearchChannel, createRocketChannel, createRossChannel, createNoticesChannel, createSymbolsChannel, createTickerChannel, createWsClient, hasFeature, CHART_COALESCE_FEATURE, CLOCK_FEATURE, INDICATORS_FEATURE, INSIGHTS_TICKER_FEATURE, INSIGHTS_TICKER_INDICATORS_FEATURE, INDICATORS_LIMIT_FEATURE, LEVELS_FEATURE, MACD_STYLES_FEATURE, NOTICES_FEATURE, QUOTE_SEARCH_FEATURE, RUNNERS_NOTICE_FEATURE, SYMBOLS_FEATURE, WIRE_COMPACT_FEATURE, ZONES_FEATURE, type AlertsServerMessage, type ConnectionStatus, type DetectionChannel, type FavoritesChannel, type MarketSource, type MoversChannel, type PressureChannel, type QuoteSearchChannel, type RocketChannel, type RossChannel, type NoticesChannel, type SettingsSync, type SymbolsChannel, type TickerChannel, type WebSocketLike } from "@stockwatcher/shared";
 
 import { deviceInfo, pushToken, subscribePushToken } from "../notifications/push";
 import type { PhoneNotices } from "../notifications/runnersNoticeModel";
@@ -59,13 +59,7 @@ export interface MobileFeed {
   paperLatest(): PaperState | null;
   onPaper(fn: (m: PaperMessage) => void): () => void;
   sendPaper(cmd: PaperCommand): void;
-  /** The server's live quote board for the ticker search; subscribing opts the connection in. */
-  quotes: QuoteChannel;
-  /**
-   * Searches ranked on the server (`quotes.search.v1`, crates/server/src/quote_search.rs): while
-   * `meta().available` the search sheet uses it instead of opening the whole `quotes` board
-   * (which every older server still needs).
-   */
+  /** Ticker searches ranked on the server (`quotes.search.v1`, crates/server/src/quote_search.rs). */
   quoteSearch: QuoteSearchChannel;
   /** The server's Halt watcher board (the dashboard's gauges); subscribing opts the connection in. */
   pressure: PressureChannel;
@@ -83,8 +77,7 @@ export interface MobileFeed {
    */
   symbols: SymbolsChannel;
   /**
-   * Today's notification log, pushed by a server with `notices.v1` (crates/server/src/notices.rs);
-   * the Insights tab polls `/api/notices` without it, as every older APK does.
+   * Today's notification log, pushed by a server with `notices.v1` (crates/server/src/notices.rs).
    */
   notices: NoticesChannel;
   /**
@@ -151,7 +144,6 @@ export function createMobileFeed(token: string | null, onStatus?: (s: Connection
   });
 
   // Late-bound: the channel is built before the client it drives.
-  const quotes = createQuoteChannel({ subscribe: () => client.subscribeQuotes(), unsubscribe: () => client.unsubscribeQuotes() });
   const quoteSearch = createQuoteSearchChannel({ send: (m) => client.send(m) });
   const pressure = createPressureChannel({ subscribe: () => client.subscribePressure(), unsubscribe: () => client.unsubscribePressure() });
   const ross = createRossChannel({ subscribe: () => client.subscribeRoss(), unsubscribe: () => client.unsubscribeRoss() });
@@ -222,7 +214,7 @@ export function createMobileFeed(token: string | null, onStatus?: (s: Connection
       // its toasts come as `runners.event`.
       rocket.setServerClock(hasFeature(w, CLOCK_FEATURE));
       // The server rings this phone's Runners banners as `runners.notice` (runners.notice.v1),
-      // read before the welcome's opt-in below is sent; older servers leave the card diffing.
+      // read before the welcome's opt-in below is sent.
       runnersNotices?.setServerSends(hasFeature(w, RUNNERS_NOTICE_FEATURE));
     },
     // Asked on every welcome and by refreshRunnersNotify (null: a push token, or an older server).
@@ -259,7 +251,6 @@ export function createMobileFeed(token: string | null, onStatus?: (s: Connection
         registerPush();
       }
     },
-    onQuotes: (m) => quotes.apply(m),
     onMessage: (m) => {
       if (m.type === "quotes.search.snapshot" || m.type === "quotes.search.update" || m.type === "quotes.directory") quoteSearch.apply(m);
       else if (m.type === "runners.event") rocket.applyEvent(m);
@@ -300,7 +291,7 @@ export function createMobileFeed(token: string | null, onStatus?: (s: Connection
           if (m) for (const l of practiceListeners) l(m);
           return;
         }
-        // A quotes.snapshot is hundreds of KB: skip the chart/paper parsers (the server writes
+        // A quotes.search.snapshot is large: skip the chart/paper parsers (the server writes
         // `type` first), which would each JSON.parse it again on the phone's JS thread. The
         // settings.* and pressure.* frames are shared's own too and take the same shortcut.
         if (typeof ev.data === "string" && (ev.data.startsWith('{"type":"quotes.') || ev.data.startsWith('{"type":"settings.') || ev.data.startsWith('{"type":"pressure.') || ev.data.startsWith('{"type":"ross.') || ev.data.startsWith('{"type":"favorites.') || ev.data.startsWith('{"type":"movers.') || ev.data.startsWith('{"type":"symbols.') || ev.data.startsWith('{"type":"notices.') || ev.data.startsWith('{"type":"insights.') || ev.data.startsWith('{"type":"rocket.') || ev.data.startsWith('{"type":"detection.') || ev.data.startsWith('{"type":"hod.') || ev.data.startsWith('{"type":"ai.') || ev.data.startsWith('{"type":"pending.') || ev.data.startsWith('{"type":"prewatch.') || ev.data.startsWith('{"type":"alert'))) {
@@ -361,7 +352,6 @@ export function createMobileFeed(token: string | null, onStatus?: (s: Connection
       };
     },
     sendPaper: (cmd) => sendRaw(cmd),
-    quotes,
     quoteSearch,
     pressure,
     ross,

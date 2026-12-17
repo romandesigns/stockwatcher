@@ -15,7 +15,7 @@ const panel: RocketPanelWire = {
   today: { date: "2026-10-15", alerts: 2, hits: 1, hits30: 1, known: 2 },
   days: [],
   rows: [
-    { id: "b", s: "FRSH", at: T - 10_000, p: 2, last: 2.1, pc: 2, score: 1.5, reasons: ["volume 8.2× 30-min avg"], outcome: { state: "pending", gain: null, drawdown: null, partial: false } },
+    { id: "b", s: "FRSH", fresh: true, at: T - 10_000, p: 2, last: 2.1, pc: 2, score: 1.5, reasons: ["volume 8.2× 30-min avg"], outcome: { state: "pending", gain: null, drawdown: null, partial: false } },
     { id: "a", s: "ROCK", at: T - 30 * 60_000, p: 1, last: 1.4, pc: 1, score: 2, reasons: ["grinding: 7 higher closes", "near premarket high", "third"], outcome: { state: "rocketed", gain: 34.2, drawdown: -1, partial: false } },
   ],
 };
@@ -174,6 +174,7 @@ describe("Buying bursts (2026-10-22)", () => {
     score: 0.61,
     reasons: ["$ rate 6.4× base", "12 new highs in 15 s", "3 sweeps"],
     outcome: { state: "pending", gain: null, drawdown: null, partial: false },
+    burst_live: o.state === undefined,
     burst: { start: at - 6 * 60_000, start_price: 1.7, gain_pct: 18, move_pct: 4.2, rate_x: 6.4, new_highs: 12, sweeps: 3, buy_pct: 88, outcome: { ...outcome, ...o } },
   });
   const detector: RocketPanelWire["burst"] = { enabled: true, threshold: 0.42, per_day: 20, today: 2, typical: { mfe30_med_pct: 13.4, mae_med_pct: -2.8, cont10_pct: 37, cont20_pct: 23, fires_after_min: [5, 9] } };

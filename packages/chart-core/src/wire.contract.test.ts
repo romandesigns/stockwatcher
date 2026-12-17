@@ -103,6 +103,8 @@ describe("wire contract with crates/chart-engine", () => {
     expect(store.applyIncrement(up)).toBe(true);
     const s = store.getSeries("SMPL", "15s")!;
     expect(s.candles).toEqual([up.candle]);
-    expect(s.profile).toMatchObject({ anchor: "2026-10-15/regular", bin: 0.01, total: 100, poc: 3.18, valueArea: { low: 3.18, high: 3.18, v: 100 } });
+    // The engine's bare increment carries rows only (the server's send path adds the figures), and the
+    // client never works them out itself.
+    expect(s.profile).toEqual({ anchor: "2026-10-15/regular", bin: 0.01, rows: [{ p: 3.18, v: 100 }], total: 0, poc: null, valueArea: null });
   });
 });

@@ -38,7 +38,7 @@ export function noticeRowView(item: NoticeItemWire): NoticeRowView {
   const label = context ? BREAKOUT_LABEL : kind.label;
   // Shared with the web row (packages/shared noticeEvidence): one plain line, the rest as details.
   const { line, details } = noticeEvidence(item, (ms) => formatEtTime12(ms, true));
-  // The server's row (notices.rows.v1) when it sent one, else derived as before (older servers).
+  // Sent or held, and why: the server's (notices.rows.v1).
   const sent = rowStatus(item) === "sent";
   const held = rowHeldText(item);
   const text = item.body ? `${item.title ?? ""} · ${item.body}` : (item.title ?? "");

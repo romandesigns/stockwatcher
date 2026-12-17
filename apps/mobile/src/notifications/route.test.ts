@@ -1,10 +1,9 @@
-// Runners phone pushes (owner, 2026-10-22): where a tapped notification goes, when the dashboard
-// still rings locally, and the wiring a bun test cannot render (source checks).
+// Runners phone pushes (owner, 2026-10-22): where a tapped notification goes, and the wiring a bun test cannot render (source checks).
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { notificationTarget, ringRunnersLocally } from "./route";
+import { notificationTarget } from "./route";
 import { breakoutTestFixture } from "../../../../packages/shared/src/breakoutTestFixture.ts";
 
 test("a measured Breakout tap retains producer event identity and unsafe optional evidence falls back to ticker-only", () => {
@@ -27,12 +26,6 @@ test("a notification about a ticker opens THAT ticker's chart; anything else the
   expect(notificationTarget({ kind: "runners.new" })).toEqual({ to: "alerts" });
   expect(notificationTarget(null)).toEqual({ to: "alerts" });
   expect(notificationTarget("junk")).toEqual({ to: "alerts" });
-});
-
-test("the dashboard rings locally only while the phone has no push token (no double banner)", () => {
-  expect(ringRunnersLocally(true, null)).toBe(true);
-  expect(ringRunnersLocally(true, "ExponentPushToken[x]")).toBe(false);
-  expect(ringRunnersLocally(false, null)).toBe(false);
 });
 
 test("taps route through notificationTarget, including the one that launched the app", () => {

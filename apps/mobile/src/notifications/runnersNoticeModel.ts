@@ -10,8 +10,7 @@ import { PUSH_PREF_OF, type RunnersPushPrefs } from "./runnersPushModel";
 // the dashboard's connection opts in with `runners.notify`, exactly as the desktop and web do
 // (apps/web/src/notify/runnersNotify.ts), and rings each notice the server let through: the push's
 // own title and body, under the same Settings → Alerts switches. Against a server without
-// `runners.notice.v1` (older) the Runners card keeps diffing panels itself (RocketPanel.tsx,
-// rocket.ts), which is why `serverSends` is asked before it does.
+// `runners.notice.v1` (older) no local banner rings: the phone never works out alerts itself.
 
 /** The phone's Settings → Alerts switches as the shared notification kinds. */
 export function phoneNotifyKinds(p: RunnersPushPrefs): RunnersNotifyKinds {
@@ -23,7 +22,7 @@ export function phoneNotifyKinds(p: RunnersPushPrefs): RunnersNotifyKinds {
 export interface PhoneNotices {
   /** The dashboard connection's welcome listed `runners.notice.v1` (false on close or an older server). */
   setServerSends(on: boolean): void;
-  /** The server rings for us: the Runners card must not diff panels for banners. */
+  /** The connected server sends `runners.notice` frames: the opt-in is kept up to date with it. */
   serverSends(): boolean;
   /** The opt-in the connection sends on welcome and on every change (null = none: a push token, or an older server). */
   notifyMessage(): RunnersNotifyMessage | null;

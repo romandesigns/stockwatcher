@@ -159,16 +159,6 @@ export interface ChartTheme {
   paneLegendBg: string;
   profileOverlayBar: string;
   profileOverlayPoc: string;
-  sessionOvernight: string;
-  sessionPre: string;
-  sessionRegular: string;
-  sessionAfter: string;
-  sessionText: string;
-  sessionTextStrong: string;
-  minimapPast: string;
-  minimapPastRegular: string;
-  minimapFuture: string;
-  replayHead: string;
   /**
    * Categorical slots for indicator lines, in this FIXED order (never cycled).
    * Validated all-pairs on the dark surface; see indicators.ts.

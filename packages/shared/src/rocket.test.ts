@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { rocketSectionCounts } from "./panels.ts";
 import { parseServerMessage } from "./protocol.ts";
-import { createRocketChannel, mergeRocketDayLines, newRocketFlags, rocketAge, rocketAttention, rocketFreshCount, rocketHeaderView, rocketNow, rocketRowsView, rocketServerNow, rocketRowView, rocketSectionsView, rocketSetupView, rocketShadowView, type RocketPanelWire, type RocketRowWire, type RocketSnapshotMessage } from "./rocket.ts";
+import { createRocketChannel, mergeRocketDayLines, rocketAge, rocketAttention, rocketHeaderView, rocketRowsView, rocketServerNow, rocketRowView, rocketSectionsView, rocketSetupView, rocketShadowView, type RocketPanelWire, type RocketRowWire, type RocketSnapshotMessage } from "./rocket.ts";
 
 const T = 1_792_075_200_000;
 
@@ -68,7 +68,7 @@ describe("rocket row view", () => {
     expect(v.aria).toContain("Then Run +20% 3m ago, Running just now");
   });
   test("a fresh flag is 'now' and the only accent", () => {
-    const v = rocketRowView(row({ at: T - 20_000 }), T);
+    const v = rocketRowView(row({ at: T - 20_000, fresh: true }), T);
     expect(v.age).toBe("now");
     expect(v.fresh).toBe(true);
   });
@@ -128,9 +128,9 @@ describe("rocket channel", () => {
     expect(ch.get()).toMatchObject({ enabled: true, connected: true, receivedAt: 1000 });
     expect(ch.get().panel?.rows.length).toBe(1);
     expect((ch.get().panel as unknown as { type?: string }).type).toBeUndefined();
-    // Ages keep ticking between frames from the market clock.
+    // Ages are never moved by this device's clock: the frame's own `t` until the server's clock speaks.
     wall = 31_000;
-    expect(rocketNow(ch.get(), wall)).toBe(T + 30_000);
+    expect(rocketServerNow(ch.get())).toBe(T);
     ch.setConnected(false);
     expect(ch.get().connected).toBe(false);
     expect(ch.get().panel).not.toBeNull();
@@ -144,17 +144,12 @@ describe("rocket channel", () => {
     let renders = 0;
     ch.subscribe(() => renders++);
     ch.apply({ type: "rocket.snapshot", ...panel({ rows: [row({ id: "a", at: T - 10_000, fresh: false }), row({ id: "b", at: T - 90_000, fresh: true })] }) });
-    // Older servers (no clock.v1): the frame's `t` extrapolated by the wall time since it came.
-    expect(rocketNow(ch.get(), 31_000)).toBe(T + 31_000);
-    // The web's clock never extrapolates: the frame's own `t` until the server's clock speaks.
+    // Never extrapolated: the frame's own `t` until the server's clock speaks.
     expect(rocketServerNow(ch.get())).toBe(T);
     expect(rocketServerNow(undefined)).toBeNull();
     ch.setServerClock(true);
-    expect(ch.get().serverEvents).toBe(true);
     ch.applyClock(T + 5_000);
     expect(ch.get().clock).toBe(T + 5_000);
-    // Never advanced by this device's clock, however much wall time passed.
-    expect(rocketNow(ch.get(), 10 * 60_000)).toBe(T + 5_000);
     expect(rocketServerNow(ch.get())).toBe(T + 5_000);
     const before = renders;
     ch.applyClock(T + 5_000);
@@ -166,19 +161,19 @@ describe("rocket channel", () => {
     ch.applyClock(T + 6_250);
     ch.applyClock(T + 6_500);
     expect(renders).toBe(before + 1);
-    expect(rocketNow(ch.get(), 0)).toBe(T + 6_000);
+    expect(rocketServerNow(ch.get())).toBe(T + 6_000);
     ch.applyClock(T + 6_750);
     expect(renders).toBe(before + 2);
     ch.applyClock(T + 6_800);
     expect(renders).toBe(before + 2);
     ch.applyClock(T - 60_000);
     expect(renders).toBe(before + 3);
-    expect(rocketNow(ch.get(), 0)).toBe(T - 60_000);
+    expect(rocketServerNow(ch.get())).toBe(T - 60_000);
     ch.applyClock(T + 6_000);
-    // The server's `fresh` wins over the age.
-    expect(rocketFreshCount(ch.get(), 0)).toBe(1);
-    const rv = rocketRowView(row({ id: "b", at: T - 90_000, fresh: true }), T);
-    expect(rv.fresh).toBe(true);
+    // `fresh` and `burst_live` are the server's, whatever the age says; absent is off.
+    expect(rocketRowView(row({ id: "b", at: T - 90_000, fresh: true }), T).fresh).toBe(true);
+    expect(rocketRowView(row({ id: "a", at: T - 10_000, fresh: false }), T).fresh).toBe(false);
+    expect(rocketRowView(row({ id: "a", at: T - 10_000 }), T).fresh).toBe(false);
     const events: string[] = [];
     ch.onEvent?.((m) => events.push(`${m.kind}:${m.symbol}`));
     ch.applyEvent({ type: "runners.event", kind: "new_flag", id: "x", symbol: "ABC", at_ns: 1, path: "runner", price: 2 });
@@ -194,35 +189,9 @@ describe("rocket channel", () => {
     expect(ch.get().enabled).toBe(false);
     expect(ch.get().panel).toBeNull();
   });
-  test("fresh count and new flags (primed first, so opening the app announces nothing)", () => {
-    const ch = createRocketChannel({ subscribe() {}, unsubscribe() {} }, () => 0);
-    ch.subscribe(() => {});
-    ch.apply({ type: "rocket.update", ...panel({ rows: [row({ id: "a", at: T - 10_000 }), row({ id: "b" })] }) });
-    expect(rocketFreshCount(ch.get(), 0)).toBe(1);
-    const seen = new Set<string>();
-    expect(newRocketFlags(ch.get(), seen, false)).toEqual([]);
-    ch.apply({ type: "rocket.update", ...panel({ rows: [row({ id: "c" }), row({ id: "a" })] }) });
-    expect(newRocketFlags(ch.get(), seen, true).map((r) => r.id)).toEqual(["c"]);
-  });
   test("the frames parse", () => {
     const m = parseServerMessage(JSON.stringify({ type: "rocket.update", ...panel() }));
     expect(m?.type).toBe("rocket.update");
-  });
-
-  test("fresh badges stop exactly at one minute and stay off through reconnect without a frame", () => {
-    const ch = createRocketChannel({ subscribe() {}, unsubscribe() {} }, () => 0);
-    const off = ch.subscribe(() => {});
-    ch.apply({ type: "rocket.snapshot", ...panel({ rows: [row({ at: T })] }) });
-    expect(rocketFreshCount(ch.get(), 59_999)).toBe(1);
-    expect(rocketFreshCount(ch.get(), 60_000)).toBe(0);
-    expect(rocketFreshCount(ch.get(), 60_001)).toBe(0);
-    ch.setConnected(false);
-    expect(rocketFreshCount(ch.get(), 10_000)).toBe(0);
-    ch.setConnected(true);
-    expect(rocketFreshCount(ch.get(), 10_000)).toBe(0);
-    ch.apply({ type: "rocket.snapshot", ...panel({ rows: [row({ at: T })] }) });
-    expect(rocketFreshCount(ch.get(), 10_000)).toBe(1);
-    off();
   });
 });
 
@@ -293,6 +262,7 @@ describe("buying bursts (2026-10-22)", () => {
       id: "burst-1",
       s: "BRST",
       at: T - 2 * 60_000,
+      burst_live: true,
       reasons: ["$ rate 6.4× base", "12 new highs in 15 s", "3 sweeps", "88% up-tick volume"],
       burst: { start: T - 6 * 60_000, start_price: 0.9, gain_pct: 18.04, move_pct: 4.21, rate_x: 6.4, new_highs: 12, sweeps: 3, buy_pct: 88, outcome: outcome(), ...b },
       ...over,
@@ -307,9 +277,9 @@ describe("buying bursts (2026-10-22)", () => {
     expect(v.aria).toContain("Buying burst alerted 2m ago");
     // Never "buy" advice: the only buy-word is the headline's "Buying".
     expect(v.aria.toLowerCase()).not.toMatch(/\bbuy\b/);
-    // Older than BURST_LIVE_MS, or settled: no longer the live accent.
-    expect(rocketRowView(burst({ at: T - 6 * 60_000 }), T).burst?.live).toBe(false);
-    expect(rocketRowView(burst({}, { outcome: outcome({ state: "cont10", c10: true, settled: true }) }), T).burst?.live).toBe(false);
+    // The server says when it stops being live (5 minutes, or settled); absent is not live.
+    expect(rocketRowView(burst({ burst_live: false }), T).burst?.live).toBe(false);
+    expect(rocketRowView(burst({ burst_live: undefined }), T).burst?.live).toBe(false);
     // A Runners flag has no burst view; `kind: "burst"` without its block reads as a flag rather than breaking.
     expect(rocketRowView(row(), T).burst).toBeNull();
     expect(rocketRowView(row({ kind: "burst" }), T).burst).toBeNull();

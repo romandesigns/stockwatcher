@@ -29,12 +29,10 @@ test("rows: tap opens, press-and-hold opens the values sheet; no layout animatio
   expect(src).not.toMatch(/border(Width|Color|Top|Bottom|Left|Right)/);
 });
 
-test("new flags ring locally only while this phone has no push (the server's push rings otherwise)", () => {
-  const src = read("../notifications/rocket.ts");
-  // Flags under the "new flags" switch, buying bursts under their own (2026-10-22).
-  expect(src).toContain("ringRunnersLocally(isBurstRow(r) ? prefs.pushBurst : isRunningRow(r) ? prefs.pushRunning : isRunRow(r) ? prefs.pushRun : isFastRow(r) ? prefs.pushFast : prefs.pushNew, token)");
-  expect(src).toContain('kind: burst ? "runners.burst" : isRunningRow(r) ? "runners.running" : isRunRow(r) ? "runners.run" : isFastRow(r) ? "runners.fast" : "runners.new"');
-  expect(read("RocketPanel.tsx")).toContain("notifyRocketFlags(fresh)");
+test("the card never works out new flags or a clock itself: the server rings and its clock ages the rows", () => {
+  const src = read("RocketPanel.tsx");
+  expect(src).not.toMatch(/scheduleNotification|notifyRocketFlags|Date\.now|setInterval/);
+  expect(src).toContain("rocketServerNow(state) ?? 0");
   expect(read("../settings/SettingsHost.tsx")).toContain("rocketSection()");
 });
 

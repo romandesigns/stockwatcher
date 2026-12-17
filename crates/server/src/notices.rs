@@ -413,19 +413,30 @@ pub fn held_text(reason: Option<&str>, merged: Option<&Value>) -> String {
         };
         return format!("merged into the {} alert {ago}", kind_label(kind));
     }
-    match reason {
-        "symbol_limit" => "same stock notified moments earlier".into(),
-        "no_device" => "no device wanted it".into(),
-        "quiet_hours" => "quiet hours".into(),
-        "stale" => "too old by the time it was decided".into(),
-        "duplicate" => "already sent".into(),
-        "switched_off" => "detector switched off (recorded only)".into(),
-        "mp5_gate" => "not in play and no prior run (rw-mp5-1 gate)".into(),
-        "mp5_dedup" => "another alert on the stock within 5 s".into(),
-        "off" => "phone alerts off for it".into(),
-        "merged" => "merged into an earlier alert".into(),
-        other => other.replace('_', " "),
-    }
+    held_words(reason).map_or_else(|| reason.replace('_', " "), str::to_string)
+}
+
+/// The words for a hold code; `None` for one nobody worded, which the log would then show raw (as
+/// `grouped` and `repeat` did until 2026-12-17). `every_hold_code_has_words` walks every code the
+/// alert paths can write. packages/shared noticeLog.ts `HELD` words the same codes per path (phone,
+/// desktop) and its test reads this table: change both.
+fn held_words(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "symbol_limit" => "same stock notified moments earlier",
+        "no_device" => "no device wanted it",
+        "quiet_hours" => "quiet hours",
+        "stale" => "too old by the time it was decided",
+        "duplicate" => "already sent",
+        "switched_off" => "detector switched off (recorded only)",
+        "mp5_gate" => "not in play and no prior run (rw-mp5-1 gate)",
+        "mp5_dedup" => "another alert on the stock within 5 s",
+        "repeat" => "same stock sent less than 5 min earlier",
+        "grouped" => "grouped into the stock's earlier alert",
+        "budget" => "daily phone limit reached",
+        "off" => "phone alerts off for it",
+        "merged" => "merged into an earlier alert",
+        _ => return None,
+    })
 }
 
 /// Sent / held counts and the held ones by reason (the feed keeps one incrementally).
@@ -837,6 +848,52 @@ mod tests {
         assert!(
             items[0].get("trend").is_none(),
             "a null trend is not attached"
+        );
+    }
+
+    /// Every hold code the ledger can carry is worded. The two `next` functions match without a
+    /// wildcard, so a new `Hold` or `PhoneHold` does not compile here until it joins the walk, and
+    /// then fails below until [`held_words`] words it.
+    #[test]
+    fn every_hold_code_has_words() {
+        use crate::alerts::{delivery::PhoneHold, runners::Hold};
+        fn next(h: Hold) -> Option<Hold> {
+            Some(match h {
+                Hold::NoDevice => Hold::QuietHours,
+                Hold::QuietHours => Hold::Stale,
+                Hold::Stale => Hold::Duplicate,
+                Hold::Duplicate => Hold::SwitchedOff,
+                Hold::SwitchedOff => Hold::Mp5Gate,
+                Hold::Mp5Gate => Hold::Mp5Dedup,
+                Hold::Mp5Dedup => Hold::Repeat,
+                Hold::Repeat => Hold::Grouped,
+                Hold::Grouped => return None,
+            })
+        }
+        fn next_phone(h: PhoneHold) -> Option<PhoneHold> {
+            Some(match h {
+                PhoneHold::NoDevice => PhoneHold::QuietHours,
+                PhoneHold::QuietHours => PhoneHold::SymbolLimit,
+                PhoneHold::SymbolLimit => PhoneHold::Budget,
+                PhoneHold::Budget => return None,
+            })
+        }
+        let runners = std::iter::successors(Some(Hold::NoDevice), |h| next(*h)).map(Hold::code);
+        let phone = std::iter::successors(Some(PhoneHold::NoDevice), |h| next_phone(*h))
+            .map(PhoneHold::code);
+        // `off`: a price alert's own phone chip; `merged`: only on days before 2026-10-30.
+        for code in runners.chain(phone).chain(["off", "merged"]) {
+            let words = held_words(code);
+            assert!(words.is_some(), "hold code {code} has no words");
+            assert_ne!(words, Some(code), "hold code {code} is shown raw");
+        }
+        assert_eq!(
+            held_text(Some("grouped"), None),
+            "grouped into the stock's earlier alert"
+        );
+        assert_eq!(
+            held_text(Some("repeat"), None),
+            "same stock sent less than 5 min earlier"
         );
     }
 

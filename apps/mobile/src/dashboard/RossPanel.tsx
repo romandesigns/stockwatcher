@@ -1,11 +1,11 @@
 import { formatEtTime, withAlpha } from "@stockwatcher/chart-core";
 import { themed, UI, useThemeVersion } from "@stockwatcher/chart-native";
-import { detectionFamilyLabel, detectionLinkGlyphs, detectionStage, detectionStageGlyphKind, detectionStateLabel, groupDetections, rossRowGlyphs, type RossGlyphs, rocketNow, ROSS_NEAR_PREVIEW, rossAttention, rossFreshness, rossItemCount, rossNearView, rossPanelMode, rossRowMarks, rossRowView, runnersBySymbol, type DetectionChannel, type DetectionEpisode, type RocketChannel, type RossChannel, type RossNearRowView, type RossRowView, type RossTone, type RowMarks, type TailMark } from "@stockwatcher/shared";
+import { detectionFamilyLabel, detectionLinkGlyphs, detectionStage, detectionStageGlyphKind, detectionStateLabel, groupDetections, rossRowGlyphs, type RossGlyphs, rocketServerNow, ROSS_NEAR_PREVIEW, rossAttention, rossFreshness, rossItemCount, rossNearView, rossPanelMode, rossRowMarks, rossRowView, runnersBySymbol, type DetectionChannel, type DetectionEpisode, type RocketChannel, type RossChannel, type RossNearRowView, type RossRowView, type RossTone, type RowMarks, type TailMark } from "@stockwatcher/shared";
 import { memo, useEffect, useState } from "react";
 import { Animated, Linking, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { useDetection, useRocket, useRoss } from "../feed/hooks";
-import { Flame, MarksLine, RowLine, useWall } from "./RowMarks";
+import { Flame, MarksLine, RowLine } from "./RowMarks";
 import { Glyph } from "../glyphs/Glyph";
 import { useRowPress } from "../glyphs/ValuesSheet";
 import { Collapse } from "../motion/Collapse";
@@ -46,9 +46,9 @@ export function RossPanel({ channel, detection, runners, onPick, reducedMotion, 
   const { enabled, panel } = state;
   // Today's Runners row per member: its path and the burst behind the flame (shared rowMarks.ts).
   const rocket = useRocket(runners);
-  const wall = useWall(15_000, rocket.serverEvents === true);
   const byRunner = runnersBySymbol(rocket);
-  const nowMs = rocketNow(rocket, wall);
+  // The server's market clock (clock.v1): its frames re-render this, so ages move without a timer.
+  const nowMs = rocketServerNow(rocket) ?? 0;
   const rows =
     panel?.rows.map((w) => {
       const view = rossRowView(w, panel.cutoff, hhmm);

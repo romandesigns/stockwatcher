@@ -160,6 +160,10 @@ export interface KeyLevel {
 const level = (id: KeyLevelId, price: number, layer: LayerId): KeyLevel => ({ id, label: LEVEL_LABELS[id].tag, price, layer });
 
 /**
+ * No chart calls this any more: the server computes the levels (`serverKeyLevels`), and this is the
+ * TS statement of the rule that generates the Rust port's parity fixtures (levelFixtures.ts), as
+ * `openingRanges` below and autoZones.ts are.
+ *
  * The key levels of the trading day of the latest candle: premarket high
  * and low (04:00–09:30), regular-session high and low so far, the regular
  * open, and the previous close. A level with no candles behind it is left
@@ -222,6 +226,18 @@ export function serverKeyLevels(f: ChartLevels): KeyLevel[] {
   if (f.open !== null) out.push(level("open", f.open, "open"));
   if (f.prevClose !== null && f.prevClose > 0) out.push(level("prevClose", f.prevClose, "prevClose"));
   return out;
+}
+
+/**
+ * The chart's one-line note when this server lacks what it was asked to draw, or null. `missing`
+ * is what the server is known not to compute; a layer that is off needs nothing, and an answer
+ * still on its way is not missing (the caller passes null for that, and the chart stays quiet).
+ */
+export function serverUpdateNote(missing: { indicators: boolean; levels: boolean; zones: boolean }, layers: ChartLayers): string | null {
+  const levels = missing.levels && (layers.premarket || layers.dayRange || layers.open || layers.openingRange || layers.prevClose);
+  const context = levels || (missing.zones && layers.autoZones);
+  if (missing.indicators) return context ? "Indicators and levels need a server update" : "Indicators need a server update";
+  return context ? "Levels need a server update" : null;
 }
 
 /**
