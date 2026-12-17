@@ -1698,8 +1698,13 @@ mod tests {
             closes: &closes,
         };
 
-        let frame: serde_json::Value =
-            serde_json::from_str(&cx.panel_frame_with("ross.snapshot", None, Some(src))).unwrap();
+        let frame: serde_json::Value = serde_json::from_str(&cx.panel_frame_with(
+            "ross.snapshot",
+            None,
+            Some(src),
+            &Default::default(),
+        ))
+        .unwrap();
         let row = &frame["panel"]["rows"][0];
         assert_eq!(row["symbol"], SYM, "{frame}");
         assert_eq!(row["day_line_start"], t(9, 30, 0));
@@ -1716,7 +1721,7 @@ mod tests {
 
         // An update: the first one carries the whole line (nothing published yet)…
         let (first, _) = cx
-            .take_update_with(None, Some(src))
+            .take_update_with(None, Some(src), &Default::default())
             .expect("a first update");
         let first: serde_json::Value = serde_json::from_str(&first).unwrap();
         assert_eq!(first["panel"]["rows"][0]["day_line_from"], 0);
@@ -1727,7 +1732,9 @@ mod tests {
             engine: &charts,
             closes: &closes,
         };
-        let (next, _) = cx.take_update_with(None, Some(src)).expect("a new barrier");
+        let (next, _) = cx
+            .take_update_with(None, Some(src), &Default::default())
+            .expect("a new barrier");
         let next: serde_json::Value = serde_json::from_str(&next).unwrap();
         let row = &next["panel"]["rows"][0];
         assert_eq!(row["day_line_from"], 4);
@@ -2707,6 +2714,55 @@ mod tests {
         assert_eq!(json["readiness"]["observed_at"], t(9, 33, 5));
     }
 
+    /// A member's Runners row goes on its row, and a change of it (a new flag, a flame going out)
+    /// sends the panel again without counting as a new detection.
+    #[test]
+    fn a_members_runner_is_on_its_row_and_its_change_resends_the_panel() {
+        use crate::rocket::RunnerRef;
+        let dir = tempfile::tempdir().unwrap();
+        let a = archive(dir.path());
+        write_daily_world(&a);
+        write_collected(&a, t(7, 0, 0));
+        let log = Mutex::new(EvidenceLog::default());
+        let mut cx = board();
+        load(&a, &log, &mut cx);
+        trade(&mut cx, t(9, 30, 0), t(9, 32, 0));
+        let runner = |sym: &str, lit: bool| {
+            let r = RunnerRef {
+                kind: "burst",
+                at_ms: 7,
+                price: 1.5,
+                flame: Some(lit),
+            };
+            [(sym.to_string(), r)].into_iter().collect()
+        };
+        let row = |frame: &str| {
+            let v: serde_json::Value = serde_json::from_str(frame).unwrap();
+            v["panel"]["rows"][0]["runner"].clone()
+        };
+        let none = crate::context::Runners::new();
+        let (frame, snap) = cx.take_update_with(None, None, &none).expect("the panel");
+        assert!(snap.is_some());
+        assert_eq!(row(&frame), serde_json::Value::Null);
+        // Another stock's flag is not this panel's news.
+        assert!(
+            cx.take_update_with(None, None, &runner("OTHER", true))
+                .is_none()
+        );
+        for lit in [true, false] {
+            let now = runner(SYM, lit);
+            let (frame, snap) = cx.take_update_with(None, None, &now).expect("a resend");
+            assert!(snap.is_none(), "not a new detection");
+            assert_eq!(
+                row(&frame),
+                serde_json::json!({"kind": "burst", "at": 7, "p": 1.5, "flame": {"lit": lit}})
+            );
+            assert!(cx.take_update_with(None, None, &now).is_none(), "once");
+        }
+        let snap = cx.panel_frame_with("ross.snapshot", None, None, &runner(SYM, false));
+        assert_eq!(row(&snap)["flame"]["lit"], false);
+    }
+
     /// And when a panel does appear, the frame carries it and counts as a publication once.
     #[test]
     fn a_new_panel_is_published_once_and_a_resend_is_not() {
@@ -3450,6 +3506,8 @@ mod tests {
                 end_ns,
                 reason: reason.into(),
                 code: "H".into(),
+                reopen_est: None,
+                extended: None,
             },
         }
     }

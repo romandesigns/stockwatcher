@@ -204,6 +204,13 @@ describe("runners momentum and later moves (2026-10-22)", () => {
     // The strict hit keeps its green tag.
     expect(rocketRowView(row({ outcome: { state: "rocketed", gain: 34.2, drawdown: -1, partial: false, gain_2h: 60 } }), T).outcome).toEqual({ label: "+34% ✓", tone: "good" });
   });
+  test("ran later: the server's answer and threshold win over the rule kept here", () => {
+    const base = { state: "faded" as const, gain: 3, drawdown: -2, partial: false, gain_2h: 43.4 };
+    const tag = (over: Partial<RocketRowWire["outcome"]>) => rocketRowView(row({ outcome: { ...base, ...over } }), T).outcome?.label;
+    expect(tag({ ran_later: true, gain_2h: 12 })).toBe("ran later +12%"); // a lower threshold on the server
+    expect(tag({ ran_later: false })).toBe("faded");
+    expect(tag({})).toBe("ran later +43%"); // an older server
+  });
   test("states map to the Ross row language; pullback shows depth, trigger and the meter", () => {
     const v = (over: Partial<RocketRowWire>) => rocketRowView(row(over), T);
     expect(v({}).momentum).toMatchObject({ state: "watching", label: "Watching", tone: "muted", edge: null, pulse: false });

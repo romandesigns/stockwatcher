@@ -119,6 +119,16 @@ describe("Halt watcher", () => {
     expect(news.pause).toBeNull();
     expect(news.halted?.label).toBe("Trading halt (T1)");
   });
+  test("an extended pause keeps an empty ring and no time; one the close will reopen has none", () => {
+    const start = 1_000_000;
+    const of = (halt: object, now: number | null = start + 6 * MIN) => haltRowGlyphs({ ...card, halt: { start, reason: "LUDP", ...halt } } as PressureCard, now, t, p);
+    const ext = of({ extended: true });
+    expect(ringFrac(ext.pause)).toBe(0);
+    expect(ext.pause?.value).toBe("extended");
+    expect(of({ extended: false }).pause).toBeNull();
+    expect(ringFrac(of({ extended: false, reopenEst: start + 5 * MIN }, start + MIN).pause)).toBeCloseTo(0.8, 2);
+    expect(of({ extended: false, reopenEst: start + 5 * MIN, reason: "M" }, start).halted?.label).toBe("LULD pause");
+  });
   test("the order line stays on the row: band price and time to it, the band alone when halted", () => {
     const eta = { ...card, toBandSecs: 120 } as PressureCard;
     expect(haltRowGlyphs(eta, 0, t, p).bandText).toEqual({ long: "Upper band 3.36 · ~2 min at this pace", short: "↑ 3.36 · ~2 min" });

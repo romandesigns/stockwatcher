@@ -66,6 +66,8 @@ fn halt_and_resume_emit_chart_halt_and_land_in_every_snapshot() {
         end_ns: None,
         reason: "LUDP".into(),
         code: "H".into(),
+        reopen_est: Some(ms(at(10, 10, 0, 0))),
+        extended: Some(false),
     };
     assert_eq!(halts(&start), vec![open.clone()]);
     assert!(start.iter().all(|u| u.timeframe().is_none()));
@@ -73,6 +75,8 @@ fn halt_and_resume_emit_chart_halt_and_land_in_every_snapshot() {
     let closed = HaltWire {
         end: Some(ms(at(10, 6, 30, 0))),
         end_ns: Some(at(10, 6, 30, 0).0),
+        reopen_est: None,
+        extended: None,
         ..open
     };
     assert_eq!(halts(&end), vec![closed.clone()]);
@@ -83,6 +87,50 @@ fn halt_and_resume_emit_chart_halt_and_land_in_every_snapshot() {
         );
     }
     assert_eq!(unmatched(&e), 0);
+}
+
+/// A pause that runs past its five minutes is reported extended, once, with no new time; a resume
+/// on time never is.
+#[test]
+fn a_pause_past_five_minutes_is_extended_and_has_no_estimate() {
+    let mut e = ChartEngine::default();
+    e.apply(&ev(trade(at(10, 0, 0, 0), "3.38", 100, 1)));
+    e.apply(&status(at(10, 5, 0, 0), StatusKind::Halt));
+    assert!(halts(&e.advance_clock(at(10, 10, 1, 0))).is_empty());
+    let late = halts(&e.advance_clock(at(10, 10, 2, 0)));
+    assert_eq!(late.len(), 1);
+    assert_eq!((late[0].extended, late[0].reopen_est), (Some(true), None));
+    assert_eq!(late[0].end, None);
+    assert!(halts(&e.advance_clock(at(10, 12, 0, 0))).is_empty(), "once");
+    assert_eq!(
+        e.snapshot(SYM, Timeframe::M1, None).unwrap().halts,
+        vec![late[0].clone()]
+    );
+    let end = halts(&e.apply(&status(at(10, 15, 0, 0), StatusKind::Resume)));
+    assert_eq!((end[0].extended, end[0].reopen_est), (None, None));
+    // The next pause resumes on time: no extension, then or later.
+    e.apply(&status(at(10, 20, 0, 0), StatusKind::Halt));
+    e.apply(&status(at(10, 25, 0, 0), StatusKind::Resume));
+    assert!(halts(&e.advance_clock(at(10, 40, 0, 0))).is_empty());
+    // Open, resumed, and open again before the first one's time: only the second one's counts.
+    e.apply(&status(at(11, 0, 0, 0), StatusKind::Halt));
+    e.apply(&status(at(11, 1, 0, 0), StatusKind::Resume));
+    e.apply(&status(at(11, 2, 0, 0), StatusKind::Halt));
+    assert!(halts(&e.advance_clock(at(11, 5, 30, 0))).is_empty());
+    assert_eq!(halts(&e.advance_clock(at(11, 7, 2, 0))).len(), 1);
+}
+
+#[test]
+fn an_adopted_symbol_keeps_its_open_pause() {
+    let mut day = ChartEngine::default();
+    day.apply(&ev(trade(at(10, 0, 0, 0), "3.38", 100, 1)));
+    day.apply(&status(at(10, 5, 0, 0), StatusKind::Halt));
+    let mut live = ChartEngine::default();
+    live.advance_clock(at(10, 6, 0, 0));
+    live.adopt_symbol(&mut day, SYM);
+    let ups = halts(&live.advance_clock(at(10, 10, 5, 0)));
+    assert_eq!(ups.len(), 1);
+    assert_eq!(ups[0].extended, Some(true));
 }
 
 #[test]

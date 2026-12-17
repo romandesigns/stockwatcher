@@ -182,6 +182,10 @@ export interface Halt {
   endNs?: number | null;
   reason: string;
   code: string;
+  /** When an open LULD pause should reopen, epoch ms; absent while nobody knows (halts.reopen.v1; crates/chart-engine/src/pause.rs). */
+  reopenEst?: number;
+  /** On an open LULD pause: it ran past its five minutes and no new time is known. */
+  extended?: boolean;
 }
 
 /** LULD bands in effect from t until the next point; up/down null = no bands from t. */

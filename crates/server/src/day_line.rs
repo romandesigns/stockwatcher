@@ -120,7 +120,19 @@ pub(crate) fn decorate_by(
     src: Source<'_>,
     published: Option<&mut Published>,
 ) {
-    decorate_with(panel, key, published, |symbol, _| line(src, symbol));
+    decorate_with(panel, key, published, false, |symbol, _| line(src, symbol));
+}
+
+/// [`decorate`] for the Movers rows, which also get their last minute's move (`tail_1m_pct`,
+/// [`crate::movers::tail_1m_pct`]): it needs the whole line, which an update does not send.
+pub(crate) fn decorate_movers(
+    panel: &mut Value,
+    src: Source<'_>,
+    published: Option<&mut Published>,
+) {
+    decorate_with(panel, "symbol", published, true, |symbol, _| {
+        line(src, symbol)
+    });
 }
 
 /// One session's line for a Top Gainers by session row (`crate::movers`): the 30 s closes of
@@ -133,7 +145,7 @@ pub(crate) fn decorate_session(
     id: market_events::SessionId,
     published: Option<&mut Published>,
 ) {
-    decorate_with(panel, "symbol", published, |symbol, row| {
+    decorate_with(panel, "symbol", published, true, |symbol, row| {
         let l = engine.session_line(symbol, STEP, id)?;
         Some(Line {
             start: l.start.0,
@@ -143,11 +155,13 @@ pub(crate) fn decorate_session(
     });
 }
 
-/// The decoration itself, with the line of each row from `line_of(symbol, row)`.
+/// The decoration itself, with the line of each row from `line_of(symbol, row)`. `tail`: the row's
+/// last-minute move too ([`decorate_movers`]).
 fn decorate_with(
     panel: &mut Value,
     key: &str,
     published: Option<&mut Published>,
+    tail: bool,
     mut line_of: impl FnMut(&str, &Value) -> Option<Line>,
 ) {
     let Some(rows) = panel.get_mut("rows").and_then(Value::as_array_mut) else {
@@ -180,6 +194,12 @@ fn decorate_with(
             obj.insert("day_line".into(), json!(&l.closes[from..]));
             if let Some(pc) = l.prev_close {
                 obj.insert("prev_close".into(), json!(pc));
+            }
+            if tail
+                && let Some(price) = obj.get("price").and_then(Value::as_i64)
+                && let Some(pct) = crate::movers::tail_1m_pct(price, &l.closes)
+            {
+                obj.insert("tail_1m_pct".into(), json!(pct));
             }
         }
         if published.is_some() {

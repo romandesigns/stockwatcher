@@ -125,6 +125,7 @@ mod engine;
 pub mod indicators;
 pub mod levels;
 pub mod luld;
+pub mod pause;
 pub mod profile;
 mod quality;
 mod timeframe;

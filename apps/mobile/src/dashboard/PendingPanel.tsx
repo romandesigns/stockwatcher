@@ -38,8 +38,16 @@ function usePendingState(channel: PendingChannel) {
   return useSyncExternalStore(subscribe, useCallback(() => channel.get(), [channel]));
 }
 
-/** The wall clock, re-read once a second only while a card is on screen (timers come from timestamps). */
-function useSecondClock(on: boolean): number {
+/**
+ * The card's clock, once a second only while a card is on screen: the server's market time (the
+ * state's `clock`), else, from a server without clock.v1, this phone's own.
+ */
+function useSecondClock(on: boolean, serverNow: number | null): number {
+  const wall = useWallSecond(on && serverNow === null);
+  return serverNow ?? wall;
+}
+
+function useWallSecond(on: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!on) return;
@@ -65,7 +73,7 @@ const tone = (x: number | null) => (x === null ? UI.textFaint : x > 0 ? UI.good 
 export function PendingPanel({ channel, onPick, reducedMotion, gap = 0 }: { channel: PendingChannel; onPick: (symbol: string) => void; reducedMotion: boolean; gap?: number }) {
   useThemeVersion();
   const state = usePendingState(channel);
-  const now = useSecondClock(state.cards.length > 0);
+  const now = useSecondClock(state.cards.length > 0, state.clock);
   const cards = visiblePendingCards(state, now);
   const [width, setWidth] = useState(0);
   const two = width >= TWO_UP && cards.length > 1;

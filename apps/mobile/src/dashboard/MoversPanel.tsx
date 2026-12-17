@@ -19,6 +19,7 @@ import {
   nextMoverSort,
   parseMoverSort,
   rocketServerNow,
+  rowRunner,
   runnersBySymbol,
   sortMovers,
   type MoverRowWire,
@@ -28,6 +29,7 @@ import {
   type MoverSortKey,
   type RocketChannel,
   type RocketRowWire,
+  type RowRunnerWire,
 } from "@stockwatcher/shared";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
@@ -293,7 +295,12 @@ function MoverList({ label, rows, list, changeWord = "today", byRunner, nowMs, w
   const [all, setAll] = useState(false);
   const head = rows.slice(0, MOVERS_PREVIEW);
   const rest = rows.slice(MOVERS_PREVIEW);
-  const row = (r: MoverRowWire) => <MoverRow key={r.symbol} row={r} list={list} changeWord={changeWord} runner={byRunner.get(r.symbol)} nowMs={nowMs} width={width} onPick={onPick} />;
+  // Only a row with a Runners row has marks that age: the others need no clock, so a clock frame
+  // does not re-render them (memo; the web's MoversPanel does the same).
+  const row = (r: MoverRowWire) => {
+    const runner = rowRunner(r.runner, byRunner.get(r.symbol));
+    return <MoverRow key={r.symbol} row={r} list={list} changeWord={changeWord} runner={runner} nowMs={runner ? nowMs : 0} width={width} onPick={onPick} />;
+  };
   return (
     <View style={styles.rows} accessibilityLabel={`${label}, ${rows.length} rows`}>
       {head.map(row)}
@@ -312,10 +319,10 @@ function MoverList({ label, rows, list, changeWord = "today", byRunner, nowMs, w
 
 const ROWS_GAP = 6;
 
-const MoverRow = memo(function MoverRow({ row: r, changeWord, runner, nowMs, width, onPick }: { row: MoverRowWire; list: MoversList; changeWord: string; runner: RocketRowWire | undefined; nowMs: number; width: number; onPick: (symbol: string) => void }) {
+const MoverRow = memo(function MoverRow({ row: r, changeWord, runner, nowMs, width, onPick }: { row: MoverRowWire; list: MoversList; changeWord: string; runner: RowRunnerWire | undefined; nowMs: number; width: number; onPick: (symbol: string) => void }) {
   useThemeVersion();
   const price = r.price / 1_000_000;
-  const m = useMemo(() => moverRowMarks(price, runner, nowMs, hhmm, r.day_line), [price, runner, nowMs, r.day_line]);
+  const m = useMemo(() => moverRowMarks(price, runner, nowMs, hhmm, r.day_line, r.tail_1m_pct), [price, runner, nowMs, r.day_line, r.tail_1m_pct]);
   const g = useMemo(() => moverRowGlyphs(r, m, changeWord), [r, m, changeWord]);
   const press = useRowPress(r.symbol, () => onPick(r.symbol), g.values);
   const line = useMemo(() => moverLine(r), [r]);

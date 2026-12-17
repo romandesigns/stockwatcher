@@ -1,5 +1,6 @@
 use crate::config::{EngineConfig, ring_cap};
 use crate::luld::{LuldInputs, LuldPoint, LuldState, Print};
+use crate::pause;
 use crate::profile::{TickProfile, poc, value_area};
 use crate::quality::DataQuality;
 use crate::timeframe::Timeframe;
@@ -833,10 +834,17 @@ struct HaltRec {
     end: Option<i64>,
     reason: String,
     code: String,
+    /// An open LULD pause whose five minutes passed on the clock with no resume.
+    extended: bool,
 }
 
 impl HaltRec {
+    fn open_pause(&self) -> bool {
+        self.end.is_none() && pause::is_luld_pause(&self.reason, self.start)
+    }
+
     fn wire(&self) -> HaltWire {
+        let open = self.open_pause();
         HaltWire {
             start: ms(self.start),
             start_ns: self.start,
@@ -844,6 +852,10 @@ impl HaltRec {
             end_ns: self.end,
             reason: self.reason.clone(),
             code: self.code.clone(),
+            reopen_est: (open && !self.extended)
+                .then(|| pause::reopen_est(&self.reason, self.start).map(ms))
+                .flatten(),
+            extended: open.then_some(self.extended),
         }
     }
 }
@@ -1273,6 +1285,9 @@ pub struct ChartEngine {
     /// The previous closes and listing venues the LULD model needs (`None`: the model falls back
     /// to the first reference and any venue's official open; see [`crate::luld`]).
     luld_inputs: Option<Arc<dyn LuldInputs>>,
+    /// Open LULD pauses and when each counts as extended ([`crate::pause`]), checked on every
+    /// clock advance. A handful at most; an entry whose pause has resumed is simply dropped.
+    pauses: Vec<(i64, String)>,
 }
 
 impl Default for ChartEngine {
@@ -1316,6 +1331,7 @@ impl ChartEngine {
             pending: BinaryHeap::new(),
             drop_queue: VecDeque::new(),
             luld_inputs: None,
+            pauses: Vec::new(),
         })
     }
 
@@ -1407,7 +1423,12 @@ impl ChartEngine {
                     end: None,
                     reason: s.reason.clone(),
                     code: s.code.clone(),
+                    extended: false,
                 };
+                if halt.open_pause() {
+                    self.pauses
+                        .push((pause::extended_at(ts), symbol.to_string()));
+                }
                 out.push(ChartUpdate::Halt(HaltUpdate {
                     symbol: symbol.to_string(),
                     halt: halt.wire(),
@@ -1450,6 +1471,10 @@ impl ChartEngine {
         // Queued in `other`'s drop queue, if anywhere: this engine queues it at its next prune.
         st.drop_queued = false;
         Self::reschedule(&mut self.pending, &mut st);
+        if let Some(h) = st.halts.last().filter(|h| h.open_pause() && !h.extended) {
+            self.pauses
+                .push((pause::extended_at(h.start), symbol.to_string()));
+        }
         self.symbols.insert(symbol.to_string(), st);
         match self.clock {
             Some(c) => self.advance_clock(UnixNanos(c)),
@@ -1472,6 +1497,7 @@ impl ChartEngine {
         let now = now.0;
         self.clock = Some(self.clock.map_or(now, |c| c.max(now)));
         let mut out = Vec::new();
+        self.extend_pauses(now, &mut out);
         while let Some(Reverse((end, _))) = self.pending.peek()
             && *end <= now
         {
@@ -1527,6 +1553,33 @@ impl ChartEngine {
         }
         self.drain_prior_drops(PRIOR_DROPS_PER_ADVANCE);
         out
+    }
+
+    /// The open LULD pauses whose five minutes ran out with no resume: marked extended, one
+    /// `chart.halt` each. It is the clock that says so; the status feed sends nothing.
+    fn extend_pauses(&mut self, now: i64, out: &mut Vec<ChartUpdate>) {
+        if self.pauses.iter().all(|(due, _)| *due > now) {
+            return;
+        }
+        let symbols = &mut self.symbols;
+        self.pauses.retain(|(due, symbol)| {
+            if *due > now {
+                return true;
+            }
+            // The entry may be of an earlier pause: only an open one that is itself due counts.
+            if let Some(h) = symbols.get_mut(symbol).and_then(|st| st.halts.last_mut())
+                && h.open_pause()
+                && !h.extended
+                && pause::extended_at(h.start) <= now
+            {
+                h.extended = true;
+                out.push(ChartUpdate::Halt(HaltUpdate {
+                    symbol: symbol.clone(),
+                    halt: h.wire(),
+                }));
+            }
+            false
+        });
     }
 
     /// Drops the earlier trading date of up to `n` queued symbols.

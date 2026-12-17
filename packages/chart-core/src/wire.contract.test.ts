@@ -49,7 +49,7 @@ const TS_FIELDS: Record<string, string[]> = {
   ValueArea: ["low", "high", "v"],
   ProfileWire: ["bin", "anchor", "rows", "total", "poc", "valueArea"],
   SessionInfo: ["id", "start", "startNs", "end", "endNs"],
-  HaltWire: ["start", "startNs", "end", "endNs", "reason", "code"],
+  HaltWire: ["start", "startNs", "end", "endNs", "reason", "code", "reopenEst", "extended"],
   LuldWire: ["t", "tNs", "ref", "up", "down"],
   ClockInfo: ["mode", "now", "nowNs", "speed", "playing"],
   ChartSnapshot: ["type", "symbol", "timeframe", "session", "candles", "gaps", "profile", "quality", "clock", "halts", "luld", "prevClose", "sessions"],
@@ -82,7 +82,7 @@ describe("wire contract with crates/chart-engine", () => {
     // at(10, 0, 1, 250) on 2026-10-15 (EDT) and its 15 s interval start.
     const t = Date.UTC(2026, 9, 15, 14, 0, 1, 250);
     const start = Date.UTC(2026, 9, 15, 14, 0, 0);
-    const vars: Record<string, string> = { t: String(t), ns: (BigInt(t) * 1_000_000n).toString(), start: String(start), start_ns: (BigInt(start) * 1_000_000n).toString() };
+    const vars: Record<string, string> = { t: String(t), est: String(t + 300_000), ns: (BigInt(t) * 1_000_000n).toString(), start: String(start), start_ns: (BigInt(start) * 1_000_000n).toString() };
     const templates = [...golden.matchAll(/r#"(\{\{"type":[\s\S]*?\}\})"#/g)].map((m) => m[1]!);
     expect(templates.length).toBeGreaterThanOrEqual(2);
     const msgs = templates.map((tpl) => parseChartMessage(tpl.replace(/\{(\w+)\}/g, (all, k: string) => vars[k] ?? all).replaceAll("{{", "{").replaceAll("}}", "}")));

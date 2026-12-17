@@ -42,7 +42,7 @@ import {
 } from "./glyphs.ts";
 import type { DetectionGroup, DetectionRowView } from "./detection.ts";
 import type { FavoriteRowView, FavoriteRowWire } from "./favorites.ts";
-import { LULD_PAUSE_MS, bandLine, bandLineShort, type PressureCard } from "./pressure.ts";
+import { haltPause, bandLine, bandLineShort, type PressureCard } from "./pressure.ts";
 import type { AlertEventWire, MoverRowWire, RossRowWire } from "./protocol.ts";
 import type { RocketPanelWire, RocketRowView, RocketRowWire, RocketTone } from "./rocket.ts";
 import { ROSS_NEW_NS, type RossRowView, type RossTone } from "./ross.ts";
@@ -273,7 +273,7 @@ export interface HaltGlyphs {
   rise: GlyphSpec | null;
   band: GlyphSpec | null;
   halted: GlyphSpec | null;
-  /** A LULD pause draining over its 5 minutes; null for another halt (no expected end) or without a clock. */
+  /** A LULD pause draining over its 5 minutes, empty once extended; null for another halt (no expected end), one the closing auction will reopen, or without a clock. */
   pause: GlyphSpec | null;
   /**
    * The order line, always on the row (owner, 2026-12-06, kept from 2026-11-03: the band is the
@@ -292,10 +292,17 @@ export function haltRowGlyphs(c: PressureCard, nowMs: number | null, formatTime:
   const change = delta(c.changePct);
   const bandText = { long: bandLine(c, formatPrice), short: bandLineShort(c, formatPrice) };
   if (c.halt) {
-    const luld = c.halt.reason === "LUDP";
-    const end = c.halt.start + LULD_PAUSE_MS;
+    const { luld, reopenAt, extended } = haltPause(c.halt);
     const halted = haltedGlyph(`Halted ${formatTime(c.halt.start)}`, luld ? "LULD pause" : `Trading halt${c.halt.reason ? ` (${c.halt.reason})` : ""}`);
-    const pause = luld && nowMs !== null ? timeRingGlyph((end - nowMs) / LULD_PAUSE_MS, `reopens ~${formatTime(end)}`, "Time left in the pause (a pause can be extended)", { tone: "warning" }) : null;
+    // An extended pause keeps its ring, empty: its five minutes are gone and no new time is known.
+    const pause =
+      nowMs === null
+        ? null
+        : reopenAt !== null
+          ? timeRingGlyph((reopenAt - nowMs) / (reopenAt - c.halt.start), `reopens ~${formatTime(reopenAt)}`, "Time left in the pause (a pause can be extended)", { tone: "warning" })
+          : extended
+            ? timeRingGlyph(0, "extended", "The pause ran past its five minutes; no reopening time yet", { tone: "warning" })
+            : null;
     return { change, rise: null, band: null, halted, pause, bandText, values: [haltRiskLine(c), ...lines(change, halted, pause), { glyph: null, value: bandText.long, label: "As of the halt" }] };
   }
   const rise = pressureRiseGlyph(c.rise, c.riseSecs, c.side);

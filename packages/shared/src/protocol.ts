@@ -228,6 +228,20 @@ export type QuotesMessage = QuotesSnapshotMessage | QuotesUpdateMessage;
  * One movers row (crates/server/src/movers.rs): Top Gainers, Hot stocks Bull and Bear are ranked
  * on the server once a tick and pushed as these. Prices are micros.
  */
+/**
+ * A symbol's Runners row as a Movers or Ross row carries it (`rows.runner.v1`;
+ * crates/server/src/rocket RunnerRef): the Runners row's own fields, so the marks read either.
+ */
+export interface RowRunnerWire {
+  kind?: "runner" | "burst" | "running" | "run" | "fast";
+  /** Flag time, epoch ms. */
+  at: number;
+  /** Price at the flag, dollars. */
+  p: number;
+  /** Only on a buying burst: the "look now" flame, decided by the server. */
+  flame?: { lit: boolean };
+}
+
 export interface MoverRowWire {
   symbol: string;
   /** Last price (micros), the quote board's. */
@@ -245,6 +259,10 @@ export interface MoverRowWire {
   volume: number;
   trades: number;
   halted?: boolean;
+  /** Its Runners row today; null = none. Absent from a server without `rows.runner.v1`. */
+  runner?: RowRunnerWire | null;
+  /** The last minute's move in %, to 0.1; absent with under two line points, and from an older server. */
+  tail_1m_pct?: number;
   /** The day line, as `ross.*` rows carry it (crates/server/src/day_line.rs): whole in a snapshot, a slice in an update. */
   day_line_start?: number;
   day_line_step_s?: number;
@@ -361,6 +379,13 @@ export interface PressureHaltWire {
   start: number;
   /** Provider reason, e.g. "LUDP" (a LULD trading pause, normally 5 minutes). */
   reason: string;
+  /**
+   * When a LULD pause should reopen, epoch ms (`halts.reopen.v1`; crates/chart-engine/src/pause.rs).
+   * Absent while nobody knows: the pause was extended, or the closing auction will reopen it.
+   */
+  reopenEst?: number;
+  /** On every LULD pause from a newer server: whether it ran past its five minutes. No new time comes with it. */
+  extended?: boolean;
 }
 
 /** One card. Prices and the change-% rule are the quote row's (`p`, `pc`, `o`). */
@@ -536,6 +561,8 @@ export interface RossMembershipWire {
 
 export interface RossRowWire {
   symbol: string;
+  /** Its Runners row today; null = none. Absent from a server without `rows.runner.v1`. */
+  runner?: RowRunnerWire | null;
   membership: RossMembershipWire;
   counts: { pass: number; fail: number; unknown: number };
   price: number | null;

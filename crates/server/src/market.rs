@@ -5628,6 +5628,13 @@ impl Market {
         )
     }
 
+    /// Today's Runners row per symbol, for the Movers and Ross rows (`rows.runner.v1`): the panel's
+    /// own rows and quotes at market time `now`, whether or not anyone follows the panel.
+    fn runner_refs(core: &Core, now: i64) -> HashMap<String, crate::rocket::RunnerRef> {
+        core.rocket
+            .runner_refs(now, &|s| Self::rocket_quote(core, s))
+    }
+
     /// A Runners row's micro-pullback levels (`STOCK_CONTEXT=1` only).
     fn rocket_levels(&self, core: &Core, symbol: &str, tau: i64) -> Option<serde_json::Value> {
         core.context
@@ -6043,6 +6050,17 @@ impl Market {
         self.0.core().rocket.set_confidence(alert_id);
     }
 
+    /// Tests only: runs `f` on the HOD scanner, then sends its new rows as the rocket task does.
+    #[cfg(test)]
+    pub(crate) fn test_hod(&self, f: impl FnOnce(&mut crate::hod::HodScanner)) {
+        let update = {
+            let mut core = self.0.core();
+            f(&mut core.hod);
+            core.hod.take_update()
+        };
+        self.hod_work((None, Vec::new(), update));
+    }
+
     /// Tests only: [`Market::spike_facts`] answers `facts` for `symbol` from now on (see
     /// `Inner::spike_facts_for_tests` for why the alerts test does not print into the engine).
     #[cfg(test)]
@@ -6283,7 +6301,7 @@ impl Market {
             engine: &core.engine,
             closes: core.quotes.closes(),
         };
-        crate::day_line::decorate(&mut v, src, None);
+        crate::day_line::decorate_movers(&mut v, src, None);
         (board.generation, v.to_string())
     }
 
@@ -6338,7 +6356,9 @@ impl Market {
                 return false;
             }
             let halted = |s: &str| core.rocket.is_halted(s);
-            let next = crate::movers::rank(&core.quotes, halted);
+            let runners = Self::runner_refs(&core, clock.map_or(0, |c| c.0));
+            let mut next = crate::movers::rank(&core.quotes, halted);
+            next.attach_runners(&runners);
             let d = crate::movers::diff(&board.last, &next);
             let sessions = crate::movers::sessions_json(clock);
             let sessions_changed = sessions != board.sessions;
@@ -6349,7 +6369,7 @@ impl Market {
                     engine: &core.engine,
                     closes: core.quotes.closes(),
                 };
-                crate::day_line::decorate(&mut all, src, Some(&mut board.lines));
+                crate::day_line::decorate_movers(&mut all, src, Some(&mut board.lines));
                 frame =
                     crate::movers::update_frame(t, &d, all, sessions_changed.then_some(&sessions))
                         .map(|mut v| {
@@ -6375,10 +6395,11 @@ impl Market {
                 .unwrap_or_default();
             for kind in SessionKind::ALL {
                 let info = infos.iter().find(|i| i.id.kind == kind).copied();
-                let next = match info {
+                let mut next = match info {
                     Some(i) => crate::movers::rank_session(&core.quotes, i.id, halted),
                     None => crate::movers::Ranked::default(),
                 };
+                next.attach_runners(&runners);
                 let sb = &mut board.by_session[kind as usize];
                 let d = crate::movers::diff(&sb.last, &next);
                 let header_changed = info != sb.info;
@@ -6713,6 +6734,7 @@ impl Market {
     /// The Ross Panel as a `ross.snapshot` frame (`enabled: false` with `STOCK_CONTEXT` off), with
     /// the engine seq it is consistent with.
     pub fn ross_snapshot(&self) -> (u64, String) {
+        let now = self.clock().map_or(0, |c| c.now.0);
         let core = self.0.core();
         let readiness = self.0.readiness.lock().expect("readiness lock").clone();
         // The members' whole day lines (crate::day_line), read here at serialization time.
@@ -6725,7 +6747,12 @@ impl Market {
             .as_ref()
             .filter(|_| self.0.context_on.load(Ordering::Relaxed))
         {
-            Some(cx) => cx.panel_frame_with("ross.snapshot", readiness.as_ref(), Some(lines)),
+            Some(cx) => cx.panel_frame_with(
+                "ross.snapshot",
+                readiness.as_ref(),
+                Some(lines),
+                &Self::runner_refs(&core, now),
+            ),
             None => crate::context::disabled_frame(),
         };
         (core.seq, frame)
@@ -6932,12 +6959,14 @@ impl Market {
         {
             return;
         }
+        let now = self.clock().map_or(0, |c| c.now.0);
         let (seq, frame, snap) = {
             let mut core = self.0.core();
             if core.rebuilding {
                 return;
             }
             let seq = core.seq;
+            let runners = Self::runner_refs(&core, now);
             let readiness = self.0.readiness.lock().expect("readiness lock").clone();
             // Disjoint borrows: the board's day-line baseline moves, the candles are only read.
             let Core {
@@ -6952,7 +6981,7 @@ impl Market {
             };
             match context
                 .as_mut()
-                .and_then(|c| c.take_update_with(readiness.as_ref(), Some(lines)))
+                .and_then(|c| c.take_update_with(readiness.as_ref(), Some(lines), &runners))
             {
                 Some((frame, snap)) => (seq, frame, snap),
                 None => return,
@@ -7477,8 +7506,9 @@ impl Drop for PressureGuard {
 /// - `pressure` 0-100, the flow pressure itself, with `buyShare` (0-1, two decimals) and `pace`
 ///   (multiple of the symbol's average volume per minute so far this session, one decimal), its
 ///   inputs, for a tooltip;
-/// - `halt` `{start, reason}` while halted (`start` epoch ms, `reason` the provider's, e.g.
-///   `LUDP`); every reading above is then the one frozen at the halt.
+/// - `halt` `{start, reason, reopenEst?, extended?}` while halted (`start` epoch ms, `reason` the
+///   provider's, e.g. `LUDP`; the last two only for a LULD pause, `halts.reopen.v1`,
+///   [`chart_engine::pause`]); every reading above is then the one frozen at the halt.
 ///
 /// Rounded so a board that did not visibly change compares equal and sends nothing.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -8718,6 +8748,8 @@ mod tests {
             halt: Some(crate::pressure::HaltInfo {
                 start: 1,
                 reason: "LUDP".into(),
+                reopen_est: None,
+                extended: None,
             }),
             ..card.clone()
         };

@@ -70,10 +70,12 @@ fn halt_json_shapes() {
     let ups = e.apply(&halt(market_events::StatusKind::Halt, "H"));
     let t = ms(at(10, 0, 1, 250));
     let ns = at(10, 0, 1, 250).nanos();
+    // An open LULD pause carries its estimate; nothing else does (crate::pause).
+    let est = ms(at(10, 5, 1, 250));
     assert_eq!(
         serde_json::to_string(&ups[0]).unwrap(),
         format!(
-            r#"{{"type":"chart.halt","symbol":"SMPL","halt":{{"start":{t},"startNs":{ns},"end":null,"endNs":null,"reason":"LUDP","code":"H"}}}}"#
+            r#"{{"type":"chart.halt","symbol":"SMPL","halt":{{"start":{t},"startNs":{ns},"end":null,"endNs":null,"reason":"LUDP","code":"H","reopenEst":{est},"extended":false}}}}"#
         )
     );
     let ups = e.apply(&halt(market_events::StatusKind::Resume, "T"));

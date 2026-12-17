@@ -36,6 +36,7 @@ import {
   nextMoverSort,
   parseMoverSort,
   rocketServerNow,
+  rowRunner,
   runnersBySymbol,
   sortMovers,
   type MoverRowWire,
@@ -44,6 +45,7 @@ import {
   type MoverSort,
   type MoverSortKey,
   type RocketRowWire,
+  type RowRunnerWire,
   type RocketState,
 } from "@stockwatcher/shared";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
@@ -559,26 +561,29 @@ function MoverList({
   return (
     <ScrollArea className={cn("min-h-0", className)}>
       <ol aria-label={label} className="m-0 flex list-none flex-col gap-1 p-0">
-        {rows.map((r) => (
-          <li key={r.symbol} className="@container/row relative">
-            <MoverRowButton
-              row={r}
-              list={list}
-              changeWord={changeWord}
-              runner={byRunner.get(r.symbol)}
-              // Only a row joined to a Runners row has marks that age (its flame and path,
-              // moverRowMarks); the others read the same at any clock, so a clock frame need not
-              // re-render them (memo).
-              nowMs={byRunner.has(r.symbol) ? nowMs : 0}
-              onPick={onPick}
-            />
-            {/* Beside the row, not in it (a button cannot hold a button). */}
-            <StarButton
-              symbol={r.symbol}
-              className="absolute top-1/2 right-1 -translate-y-1/2"
-            />
-          </li>
-        ))}
+        {rows.map((r) => {
+          const runner = rowRunner(r.runner, byRunner.get(r.symbol));
+          return (
+            <li key={r.symbol} className="@container/row relative">
+              <MoverRowButton
+                row={r}
+                list={list}
+                changeWord={changeWord}
+                runner={runner}
+                // Only a row joined to a Runners row has marks that age (its flame and path,
+                // moverRowMarks); the others read the same at any clock, so a clock frame need not
+                // re-render them (memo).
+                nowMs={runner ? nowMs : 0}
+                onPick={onPick}
+              />
+              {/* Beside the row, not in it (a button cannot hold a button). */}
+              <StarButton
+                symbol={r.symbol}
+                className="absolute top-1/2 right-1 -translate-y-1/2"
+              />
+            </li>
+          );
+        })}
       </ol>
     </ScrollArea>
   );
@@ -595,14 +600,14 @@ const MoverRowButton = memo(function MoverRowButton({
   row: MoverRowWire;
   list: MoversList;
   changeWord: string;
-  runner: RocketRowWire | undefined;
+  runner: RowRunnerWire | undefined;
   nowMs: number;
   onPick: (symbol: string) => void;
 }) {
   const price = r.price / 1_000_000;
   const m = useMemo(
-    () => moverRowMarks(price, runner, nowMs, hhmm, r.day_line),
-    [price, runner, nowMs, r.day_line],
+    () => moverRowMarks(price, runner, nowMs, hhmm, r.day_line, r.tail_1m_pct),
+    [price, runner, nowMs, r.day_line, r.tail_1m_pct],
   );
   // "Visual, not numeric" (owner, 2026-12-06): the change is the Δ bar, the dollar volume the
   // $-traded pills, HALTED the pause glyph; each exact value is on hover and in the values card.

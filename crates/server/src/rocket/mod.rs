@@ -158,6 +158,35 @@ pub const MAX_ALERTS_PER_DAY: usize = 200;
 const SETTLE_NS: i64 = 45 * MIN_NS;
 /// Max gain / drawdown window after the alert.
 const GAIN_WINDOW_NS: i64 = 30 * MIN_NS;
+/// The welcome capability for `runner` on the Movers and Ross rows and `tail_1m_pct` on the Movers
+/// rows ([`RunnerRef`], `crate::movers`).
+pub const ROW_RUNNER_FEATURE: &str = "rows.runner.v1";
+
+/// A symbol's Runners row as another panel's row shows it: which path flagged it and when, and
+/// whether its buying burst's flame is lit. On the wire `runner {kind, at, p, flame?: {lit}}`, the
+/// Runners row's own fields, so a client draws the same marks from either; `null` when no path
+/// flagged it today, which tells a new server's "none" from an older server's silence.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunnerRef {
+    pub kind: &'static str,
+    /// Epoch ms.
+    pub at_ms: i64,
+    /// The price it was flagged at (dollars).
+    pub price: f64,
+    /// Only on a buying burst ([`crate::time_marks::flame_lit`]).
+    pub flame: Option<bool>,
+}
+
+impl RunnerRef {
+    pub fn json(&self) -> Value {
+        let mut v = json!({"kind": self.kind, "at": self.at_ms, "p": self.price});
+        if let Some(lit) = self.flame {
+            v["flame"] = json!({"lit": lit});
+        }
+        v
+    }
+}
+
 /// Rows sent to the panel: the most relevant ones when the day has more ([`row_rank`]), sent
 /// newest first. 80 full rows are about 75 KB of JSON before the market adds levels and day
 /// lines (`rocket::tests`, `the_row_limit_keeps_active_rows_then_the_newest`).
@@ -778,12 +807,16 @@ impl Alert {
     pub fn max_gain_session_pct(&self) -> Option<f64> {
         self.track.pct(self.track.high_day)
     }
-    /// Not a strict hit, but +15 % or more within 2 hours (the panel's "ran later").
+    /// The strict outcome is known and is not a hit, but the row gained +15 % or more within 2
+    /// hours: the panel's "ran later", on the row (`outcome.ran_later`) and in the day's count.
+    /// On the gain as shown (two decimals), so a row reading 15.00 is never left out. The clients
+    /// decided this per row themselves and the count here took pending rows too, so the two could
+    /// disagree for the first 45 minutes after a flag.
     pub fn ran_later(&self) -> bool {
-        !self.hit10()
+        !matches!(self.state(), "rocketed" | "pending")
             && self
                 .max_gain_2h_pct()
-                .is_some_and(|g| g >= track::RAN_LATER_PCT)
+                .is_some_and(|g| round2(g) >= track::RAN_LATER_PCT)
     }
 
     /// `pending` | `rocketed` | `late` | `moved` | `faded` (module docs, "Outcomes").
@@ -3567,15 +3600,9 @@ impl RocketBoard {
         v.to_string()
     }
 
-    /// The frame without its type and clock: what decides whether an update is due.
-    pub fn body(&self, quote: &dyn Fn(&str) -> Quote, levels: Levels<'_>) -> Value {
-        let today = self.date.map(|d| self.summary(d));
-        let known = self
-            .runners()
-            .filter(|a| a.outcome.settled || a.hit10())
-            .count();
-        // Each row's shown state once; the panel keeps the most relevant ROWS (`row_rank`),
-        // still sent newest first.
+    /// The panel's rows as they are listed: each one's shown state once, the most relevant
+    /// [`ROWS`] of them ([`row_rank`]), newest first.
+    fn shown_rows(&self, quote: &dyn Fn(&str) -> Quote) -> Vec<(usize, Quote, MState, bool)> {
         let mut shown: Vec<(usize, Quote, MState, bool)> = self
             .alerts
             .iter()
@@ -3598,7 +3625,48 @@ impl RocketBoard {
             shown.truncate(ROWS);
         }
         shown.sort_by(newest);
-        let rows: Vec<Value> = shown
+        shown
+    }
+
+    /// Each flagged symbol's row as the Movers and Ross rows show it ([`RunnerRef`]): the first
+    /// one the panel lists for it, i.e. its newest, at market time `now_ns`. The clients joined
+    /// the panel themselves, on every render, in every panel. Empty with the board off.
+    pub fn runner_refs(
+        &self,
+        now_ns: i64,
+        quote: &dyn Fn(&str) -> Quote,
+    ) -> HashMap<String, RunnerRef> {
+        let mut out = HashMap::new();
+        if !self.enabled {
+            return out;
+        }
+        for (i, (last, _), _, _) in self.shown_rows(quote) {
+            let a = &self.alerts[i];
+            out.entry(a.symbol.to_string()).or_insert_with(|| {
+                // The age from the ms the wire carries, as the Runners rows are stamped.
+                let at_ms = a.at_ns / 1_000_000;
+                RunnerRef {
+                    kind: a.kind.as_str(),
+                    at_ms,
+                    price: a.price,
+                    flame: (a.kind == AlertKind::Burst).then(|| {
+                        crate::time_marks::flame_lit(a.price, last, now_ns - at_ms * 1_000_000)
+                    }),
+                }
+            });
+        }
+        out
+    }
+
+    /// The frame without its type and clock: what decides whether an update is due.
+    pub fn body(&self, quote: &dyn Fn(&str) -> Quote, levels: Levels<'_>) -> Value {
+        let today = self.date.map(|d| self.summary(d));
+        let known = self
+            .runners()
+            .filter(|a| a.outcome.settled || a.hit10())
+            .count();
+        let rows: Vec<Value> = self
+            .shown_rows(quote)
             .into_iter()
             .map(|(i, (last, pc), state, provisional)| {
                 let a = &self.alerts[i];
@@ -3623,6 +3691,7 @@ impl RocketBoard {
                         "drawdown_2h": a.max_drawdown_2h_pct().map(round2),
                         "gain_session": a.max_gain_session_pct().map(round2),
                         "rocket_later": t.later.is_some(),
+                        "ran_later": a.ran_later(),
                     },
                     "state": state.as_str(),
                     "breakout_tracking": t.tracking_status(),
@@ -3716,6 +3785,7 @@ impl RocketBoard {
                 "known": known,
                 "ran_later": self.runners().filter(|a| a.ran_later()).count(),
             },
+            "ran_later_pct": track::RAN_LATER_PCT,
             "days": self.days,
             "rows": rows,
         });
@@ -3781,7 +3851,7 @@ pub fn disabled_frame(kind: &str) -> String {
         "type": kind, "t": null, "enabled": false, "strategy": null, "mode": "budget",
         "budget": 0, "threshold": null,
         "today": {"date": null, "alerts": 0, "hits": 0, "hits30": 0, "known": 0, "ran_later": 0},
-        "days": [], "rows": [],
+        "ran_later_pct": track::RAN_LATER_PCT, "days": [], "rows": [],
     })
     .to_string()
 }

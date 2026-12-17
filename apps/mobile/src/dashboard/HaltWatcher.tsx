@@ -54,7 +54,7 @@ export function HaltWatcher({ channel, onPick, reducedMotion, gap = 0 }: { chann
     <Collapse open={board.length > 0} reducedMotion={reducedMotion} gap={gap}>
       <View onLayout={(e) => setWidth(e.nativeEvent.layout.width)} accessibilityLabel={`Halt watcher, ${freshness || "pressure building toward a LULD band"}`}>
         {!!freshness && <Text accessibilityLiveRegion="polite" style={styles.freshness}>{freshness}</Text>}
-        <View style={styles.row}>{cellWidth > 0 && board.slice(0, SLOTS).map((c) => <MiniCard key={c.symbol} card={c} width={cellWidth} onPick={onPick} reducedMotion={reducedMotion} stale={!status.connected} freshness={freshness} nowMs={status.asOf} />)}</View>
+        <View style={styles.row}>{cellWidth > 0 && board.slice(0, SLOTS).map((c) => <MiniCard key={c.symbol} card={c} width={cellWidth} onPick={onPick} reducedMotion={reducedMotion} stale={!status.connected} freshness={freshness} nowMs={(c.halt ? status.now : undefined) ?? status.asOf} />)}</View>
       </View>
     </Collapse>
   );

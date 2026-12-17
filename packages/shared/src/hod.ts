@@ -6,6 +6,8 @@
 
 /** The welcome feature a server with the scanner lists (an older one would reject the subscribe). */
 export const HOD_FEATURE = "hod.v1";
+/** The feature of a server that filters the rows itself: `hod.subscribe` may carry `filtered` (crates/server/src/hod/filter.rs). */
+export const HOD_FILTER_FEATURE = "hod.filter.v1";
 /** The synced settings namespace of the category filter (per user, every device). */
 export const HOD_FILTER_NS = "hodFilter";
 
@@ -64,6 +66,8 @@ interface HodHead {
   since_ns: number | null;
   hi52_available: boolean;
   facts_loaded: boolean;
+  /** Every row today, before any filter (newer servers): what keeps the panel up when the filter leaves nothing. */
+  total?: number;
 }
 
 export interface HodSnapshotMessage extends HodHead {
@@ -79,7 +83,7 @@ export interface HodUpdateMessage extends HodHead {
 }
 
 export type HodMessage = HodSnapshotMessage | HodUpdateMessage;
-export type HodClientMessage = { type: "hod.subscribe" } | { type: "hod.unsubscribe" };
+export type HodClientMessage = { type: "hod.subscribe"; filtered?: true } | { type: "hod.unsubscribe" };
 
 export interface HodState {
   enabled: boolean;
@@ -91,20 +95,22 @@ export interface HodState {
   hi52Available: boolean;
   factsLoaded: boolean;
   policy: HodPolicyWire | null;
-  /** Newest first. */
+  /** Newest first; only the picked categories' from a server that filters. */
   rows: readonly HodRowWire[];
+  /** Every row today, before any filter; null from an older server (`rows` is then all of them). */
+  total: number | null;
   /** A frame has arrived on the connection open now. */
   connected: boolean;
   /** The server has the scanner (welcome `hod.v1`); false for an older server. */
   available: boolean;
 }
 
-export const EMPTY_HOD: HodState = { enabled: false, on: true, date: null, gen: 0, complete: true, sinceMs: null, hi52Available: false, factsLoaded: false, policy: null, rows: [], connected: false, available: true };
+export const EMPTY_HOD: HodState = { enabled: false, on: true, date: null, gen: 0, complete: true, sinceMs: null, hi52Available: false, factsLoaded: false, policy: null, rows: [], total: null, connected: false, available: true };
 
 /** Rows kept on the client (the server keeps 500). */
 export const HOD_MAX_ROWS = 500;
 
-const head = (m: HodHead): Pick<HodState, "enabled" | "on" | "date" | "gen" | "complete" | "sinceMs" | "hi52Available" | "factsLoaded"> => ({
+const head = (m: HodHead): Pick<HodState, "enabled" | "on" | "date" | "gen" | "complete" | "sinceMs" | "hi52Available" | "factsLoaded" | "total"> => ({
   enabled: m.enabled === true,
   on: m.on !== false,
   date: typeof m.date === "string" ? m.date : null,
@@ -113,6 +119,7 @@ const head = (m: HodHead): Pick<HodState, "enabled" | "on" | "date" | "gen" | "c
   sinceMs: typeof m.since_ns === "number" ? Math.floor(m.since_ns / 1e6) : null,
   hi52Available: m.hi52_available === true,
   factsLoaded: m.facts_loaded === true,
+  total: typeof m.total === "number" ? m.total : null,
 });
 
 const validRows = (v: unknown): HodRowWire[] => (Array.isArray(v) ? v.filter((r): r is HodRowWire => !!r && typeof r === "object" && typeof (r as HodRowWire).sym === "string" && typeof (r as HodRowWire).price === "number" && Array.isArray((r as HodRowWire).cats)) : []);
@@ -191,7 +198,7 @@ export function toggleHodFilter(cur: ReadonlySet<string>, id: string): { on: str
   return { on: [...next].sort() };
 }
 
-/** The rows with at least one shown category, each with only its shown tags. */
+/** The rows with at least one shown category, each with only its shown tags. A server with `hod.filter.v1` already left the other rows out; a category just switched off goes at once here. */
 export function filterHodRows(rows: readonly HodRowWire[], on: ReadonlySet<string>): { row: HodRowWire; cats: string[] }[] {
   const out: { row: HodRowWire; cats: string[] }[] = [];
   for (const row of rows) {

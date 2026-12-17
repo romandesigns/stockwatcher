@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { bandEtaShort, bandEtaText, bandLine, bandLineShort, bandEtaSentence, buildupCue, buildupWithEta, buildupCueShort, buildupSentence, createPressureChannel, gaugeCaption, gaugeGeometry, gaugeTone, haltLine, haltSentence, LULD_PAUSE_MS, NO_BUILDUPS, pressureBoardFrom, pressureFreshnessLine, riskPhrase } from "./pressure.ts";
+import { bandEtaShort, bandEtaText, bandLine, bandLineShort, bandEtaSentence, buildupCue, buildupWithEta, buildupCueShort, buildupSentence, createPressureChannel, gaugeCaption, gaugeGeometry, gaugeTone, haltLine, haltPause, haltSentence, LULD_PAUSE_MS, NO_BUILDUPS, pressureBoardFrom, pressureFreshnessLine, riskPhrase } from "./pressure.ts";
 import { parseServerMessage, type PressureMessage } from "./protocol.ts";
 import { createWsClient, type WebSocketLike } from "./ws.ts";
 
@@ -155,6 +155,47 @@ describe("halt lines", () => {
     expect(haltLine({ start, reason: "LUDP" }, hhmm)).toBe("Halted ~14:47");
     expect(start + LULD_PAUSE_MS).toBe(Date.UTC(2026, 9, 16, 14, 47));
     expect(haltSentence({ start, reason: "LUDP" }, hhmm)).toBe("halted at 14:42 by a LULD pause, reopening about 14:47");
+  });
+  test("a server that decides the reopening is taken at its word", () => {
+    const est = { start, reason: "LUDP", reopenEst: start + 300_000, extended: false };
+    expect(haltPause(est)).toEqual({ luld: true, reopenAt: start + 300_000, extended: false });
+    // Extended: never the old five minutes again, and no invented time.
+    const ext = { start, reason: "LUDP", extended: true };
+    expect(haltPause(ext)).toEqual({ luld: true, reopenAt: null, extended: true });
+    expect(haltLine(ext, hhmm)).toBe("Halted 14:42 · extended");
+    expect(haltSentence(ext, hhmm)).toBe("halted at 14:42 by a LULD pause, extended, no reopening time yet");
+    // The closing auction reopens it: a pause with no time.
+    const close = { start, reason: "LUDP", extended: false };
+    expect(haltLine(close, hhmm)).toBe("Halted 14:42");
+    expect(haltSentence(close, hhmm)).toBe("halted at 14:42 by a LULD pause");
+    // The CTA's own reason for the same pause.
+    expect(haltSentence({ ...est, reason: "M" }, hhmm)).toBe("halted at 14:42 by a LULD pause, reopening about 14:47");
+  });
+  test("the pause clock: once a second, only while a pause counts down, from the server alone", () => {
+    const ch = createPressureChannel({ subscribe() {}, unsubscribe() {} });
+    let seen = 0;
+    const off = ch.subscribe(() => seen++);
+    const board = (halt?: object) => [{ ...update.board[0]!, ...(halt ? { halt: { start, reason: "LUDP", ...halt } } : {}) }];
+    const frame = (halt?: object) => ch.apply({ ...update, t: start, board: board(halt) } as typeof update);
+    frame({ reopenEst: start + 300_000, extended: false });
+    ch.applyClock(start + 1_000);
+    expect(ch.status().now).toBeUndefined(); // an older server: no clock
+    ch.setServerClock(true);
+    seen = 0;
+    for (const ms of [1_000, 1_250, 1_900, 2_000]) ch.applyClock(start + ms);
+    expect([seen, ch.status().now]).toEqual([2, start + 2_000]);
+    ch.applyClock(start - 5_000); // a seek back
+    expect([seen, ch.status().now]).toEqual([3, start - 5_000]);
+    frame({ extended: true });
+    seen = 0;
+    ch.applyClock(start + 400_000);
+    frame();
+    seen = 0;
+    ch.applyClock(start + 500_000);
+    expect(seen).toBe(0);
+    ch.setServerClock(false);
+    expect(ch.status().now).toBeUndefined();
+    off();
   });
   test("any other halt shows when it started (it has no expected end)", () => {
     expect(haltLine({ start, reason: "T1" }, hhmm)).toBe("Halted 14:42");

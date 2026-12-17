@@ -1,10 +1,13 @@
 // The "News pending" card (owner, 2026-11-22): one card per stock the exchange halted because news
 // is pending (Nasdaq T1, NYSE "news pending"), walking through halted -> news found -> resumption
 // set -> resumed. The server (crates/server/src/pending) sends one frame per state change; every
-// timer here is computed from the card's timestamps, so nothing is broadcast per tick.
+// timer here is computed from the card's timestamps against the server's market clock (`clock`,
+// serverClock.ts), so nothing is broadcast per tick.
 //
 // Wire contract: `pending.subscribe` -> `pending.snapshot`, then `pending.update` (changed cards,
 // each a full replacement by id, plus removed ids). Gated on the welcome's `pending.v1`.
+
+import { createServerClock } from "./serverClock.ts";
 
 /** The welcome feature a server with the card lists (an older one would reject the subscribe). */
 export const PENDING_FEATURE = "pending.v1";
@@ -87,9 +90,11 @@ export interface PendingState {
   connected: boolean;
   /** The server has the card (welcome `pending.v1`); false for an older server. */
   available: boolean;
+  /** The market clock the timers run on, once a second while a card is up; null = use the device's (a server without clock.v1). */
+  clock: number | null;
 }
 
-export const EMPTY_PENDING: PendingState = { enabled: false, gen: 0, graceSecs: 120, band: null, cards: [], snapshot: false, connected: false, available: true };
+export const EMPTY_PENDING: PendingState = { enabled: false, gen: 0, graceSecs: 120, band: null, cards: [], snapshot: false, connected: false, available: true, clock: null };
 
 const PHASES: readonly PendingPhase[] = ["halted", "news", "resuming", "resumed"];
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -191,8 +196,9 @@ export interface PendingChannel {
 }
 
 /** Subscribed on demand like the HOD scanner: the first listener opts in, the last opts out. */
-export function createPendingChannel(io: { subscribe(): void; unsubscribe(): void }): PendingChannel & { apply(m: PendingMessage): void; setConnected(open: boolean): void; setAvailable(on: boolean): void } {
+export function createPendingChannel(io: { subscribe(): void; unsubscribe(): void }): PendingChannel & { apply(m: PendingMessage): void; setConnected(open: boolean): void; setAvailable(on: boolean): void; setServerClock(on: boolean): void; applyClock(nowMs: number): void } {
   let state: PendingState = EMPTY_PENDING;
+  const clock = createServerClock();
   const listeners = new Set<() => void>();
   const emit = () => {
     for (const l of listeners) l();
@@ -205,12 +211,24 @@ export function createPendingChannel(io: { subscribe(): void; unsubscribe(): voi
       return () => {
         if (!listeners.delete(fn) || listeners.size > 0) return;
         io.unsubscribe();
-        state = { ...EMPTY_PENDING, available: state.available };
+        state = { ...EMPTY_PENDING, available: state.available, clock: state.clock };
       };
+    },
+    setServerClock(on) {
+      if (!clock.setAvailable(on)) return;
+      state = { ...state, clock: null };
+      emit();
+    },
+    applyClock(nowMs) {
+      if (!clock.apply(nowMs, listeners.size > 0 && state.cards.length > 0)) return;
+      state = { ...state, clock: clock.shown() };
+      emit();
     },
     apply(m) {
       const next = applyPendingMessage(state, m);
-      state = next.state;
+      // A card that just came in is drawn at the clock as it is now, not at the last one drawn.
+      clock.sync();
+      state = { ...next.state, clock: clock.shown() };
       if (next.resync && listeners.size > 0) io.subscribe();
       emit();
     },
@@ -234,7 +252,7 @@ export function visiblePendingCards(s: PendingState, now: number): PendingCardWi
 }
 
 /** The panel's item count (0 hides it, like every dashboard panel). */
-export function pendingItemCount(s: PendingState, now: number = Date.now()): number {
+export function pendingItemCount(s: PendingState, now: number = s.clock ?? Date.now()): number {
   return visiblePendingCards(s, now).length;
 }
 

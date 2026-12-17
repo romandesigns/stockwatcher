@@ -40,6 +40,10 @@ use market_events::{MarketEvent, Price, Trade, UnixNanos};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
+
+/// Today's Runners row per symbol (`crate::rocket::RocketBoard::runner_refs`).
+pub(crate) type Runners = HashMap<String, crate::rocket::RunnerRef>;
+
 use stock_context::{
     Adoption, CloseBasis, CorrectedPrint, Coverage, DayHigh, Decision, Engine, Fidelity,
     InstrumentId, LastPrint, OutputTelemetry, PanelPolicy, PanelSnapshot, PillarId, Policy,
@@ -105,6 +109,8 @@ pub(crate) struct ContextBoard {
     /// The members' day lines the last `ross.update` carried (`crate::day_line`): the next
     /// update sends only what changed against them.
     day_lines: crate::day_line::Published,
+    /// The members' Runners rows the last `ross.update` carried.
+    published_runners: Runners,
     /// Ross and Signals push notices decided from the drained journals (`crate::cue_notices`).
     cue: crate::cue_notices::CueNotices,
     /// The drained cue transitions, held for the market to write off the core lock
@@ -342,6 +348,7 @@ impl ContextBoard {
             run_clock: 0,
             detection_epoch: None,
             day_lines: crate::day_line::Published::default(),
+            published_runners: Runners::new(),
             cue: crate::cue_notices::CueNotices::default(),
             setup_out: Vec::new(),
             runners_watched: Vec::new(),
@@ -1091,28 +1098,44 @@ impl ContextBoard {
     /// Without day lines: the tests' frame (the market always passes its candles).
     #[cfg(test)]
     pub(crate) fn panel_frame(&self, kind: &str, readiness: Option<&Readiness>) -> String {
-        self.panel_frame_with(kind, readiness, None)
+        self.panel_frame_with(kind, readiness, None, &Runners::new())
     }
 
     /// [`ContextBoard::panel_frame`] with each member's day line (`crate::day_line`) when `lines`
-    /// is given: whole lines, as a `ross.snapshot` sends them.
+    /// is given: whole lines, as a `ross.snapshot` sends them. `runners` as in [`Self::frame`].
     pub(crate) fn panel_frame_with(
         &self,
         kind: &str,
         readiness: Option<&Readiness>,
         lines: Option<crate::day_line::Source<'_>>,
+        runners: &Runners,
     ) -> String {
-        Self::frame(&self.engine, kind, readiness, lines, None)
+        Self::frame(&self.engine, kind, readiness, lines, None, runners)
     }
 
+    /// `runners`: today's Runners row per symbol; each member's goes on its row as `runner`
+    /// (`rows.runner.v1`, null for none), as on the Movers rows.
     fn frame(
         engine: &Engine,
         kind: &str,
         readiness: Option<&Readiness>,
         lines: Option<crate::day_line::Source<'_>>,
         published: Option<&mut crate::day_line::Published>,
+        runners: &Runners,
     ) -> String {
         let mut panel = serde_json::to_value(engine.panel()).unwrap_or(Value::Null);
+        for r in panel
+            .get_mut("rows")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            let of = r.get("symbol").and_then(Value::as_str);
+            let runner = of.and_then(|s| runners.get(s)).map(|r| r.json());
+            if let Some(m) = r.as_object_mut() {
+                m.insert("runner".into(), runner.unwrap_or(Value::Null));
+            }
+        }
         if let Some(src) = lines {
             crate::day_line::decorate(&mut panel, src, published);
         }
@@ -1139,23 +1162,35 @@ impl ContextBoard {
         &mut self,
         readiness: Option<&Readiness>,
     ) -> Option<(String, Option<PanelSnapshot>)> {
-        self.take_update_with(readiness, None)
+        self.take_update_with(readiness, None, &Runners::new())
     }
 
     /// [`ContextBoard::take_update`] with the members' day lines as deltas against the previous
-    /// update's (`crate::day_line`) when `lines` is given.
+    /// update's (`crate::day_line`) when `lines` is given. A member whose Runners row changed (a
+    /// new flag, a flame going out) sends the panel again too; like a readiness-only frame, that
+    /// is not a new detection and returns no snapshot.
     pub(crate) fn take_update_with(
         &mut self,
         readiness: Option<&Readiness>,
         lines: Option<crate::day_line::Source<'_>>,
+        runners: &Runners,
     ) -> Option<(String, Option<PanelSnapshot>)> {
         let at = self.engine.panel().map(|p| (p.revision, p.bar_end));
         let taken = readiness.map(|r| r.observed_at);
         let panel_new = at.is_some() && self.published != at;
         let readiness_new = taken.is_some() && self.published_readiness != taken;
-        if !panel_new && !readiness_new {
+        let mine: Runners = self
+            .engine
+            .panel()
+            .into_iter()
+            .flat_map(|p| &p.rows)
+            .filter_map(|r| Some((r.symbol.to_string(), runners.get(&*r.symbol)?.clone())))
+            .collect();
+        let runners_new = mine != self.published_runners;
+        if !panel_new && !readiness_new && !runners_new {
             return None;
         }
+        self.published_runners = mine;
         // The snapshot is returned **only** when the panel itself is new. A frame sent because
         // the readiness summary moved carries the same panel as before: it is not a new
         // detection and must not become a latency sample (`crate::observe`).
@@ -1172,6 +1207,7 @@ impl ContextBoard {
             readiness,
             lines,
             Some(&mut self.day_lines),
+            runners,
         );
         Some((frame, snap))
     }

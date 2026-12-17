@@ -11,9 +11,9 @@ import { groupDetections, type DetectionState } from "./detection.ts";
 import { isBurstRow, isShownRocketRow, type RocketState } from "./rocket.ts";
 import type { RossState } from "./ross.ts";
 
-/** The HOD Momentum scanner's rows today, unfiltered: the category menu narrows what is listed but never hides the panel. */
+/** The HOD Momentum scanner's rows today, unfiltered (a server that filters sends the count): the category menu narrows what is listed but never hides the panel. */
 export function hodItemCount(s: import("./hod.ts").HodState): number {
-  return s.enabled ? s.rows.length : 0;
+  return s.enabled ? (s.total ?? s.rows.length) : 0;
 }
 
 /** The Ross Panel's rows (its five-pillar members). */

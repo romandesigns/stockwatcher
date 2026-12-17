@@ -468,6 +468,136 @@ fn update_frames_carry_only_the_new_rows() {
     assert_eq!(snap["hi52_available"], false);
 }
 
+/// The category filter on the wire: only a connection that asks for it is filtered, and a changed
+/// `hodFilter` reaches its list at once, on the same connection.
+#[tokio::test]
+async fn a_filtered_subscription_gets_its_own_rows_and_follows_the_setting() {
+    use crate::settings::{Settings, SettingsOp};
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let day = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+    let t0 = market_events::session::et(day, 4, 0, 0, 0).unwrap().nanos();
+    let market = crate::Market::idle(market_providers::ClockMode::Live, "idle", None);
+    // `sym` prints a new high 20 minutes into the day: a low float at 10x its usual volume, +50 %.
+    let row = move |h: &mut HodScanner, sym: &str, minute: i64, float: u64| {
+        let print = |secs: i64, cents: i64, size: u64| {
+            let at = UnixNanos(t0 + (minute * 60 + secs) * SEC);
+            let t = Trade::new(sym, at, market_events::Price::from_cents(cents), size, 1);
+            let both = Counted {
+                ohlc: true,
+                volume: true,
+            };
+            (t, both)
+        };
+        for (t, c) in [print(0, 150, 300_000), print(30, 151, 100)] {
+            h.apply_trade(&t, c);
+        }
+        h.tick(t0 + (minute * 60 + 31) * SEC, |_| inp(float));
+    };
+    market.test_hod(|h| {
+        h.enable();
+        h.set_table(Table {
+            date: Some(day),
+            facts: ["LOWF", "MEDF", "LOW2", "MED2"]
+                .map(|s| (s.to_string(), facts(30_000.0)))
+                .into(),
+            ..Table::default()
+        });
+        row(h, "LOWF", 20, 3_000_000);
+        row(h, "MEDF", 21, 30_000_000);
+    });
+    let settings = Settings::in_memory();
+    let app = crate::router(
+        crate::AppState::with_parts(None, market.clone(), settings.clone()),
+        Path::new("no-static"),
+        Path::new("no-data"),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    type Ws = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+    async fn send(ws: &mut Ws, v: Value) {
+        ws.send(Message::Text(v.to_string().into())).await.unwrap();
+    }
+    /// The next HOD frame, or `None` when a pong for `ping` comes first.
+    async fn hod(ws: &mut Ws) -> Option<(String, Vec<String>, u64)> {
+        let deadline = std::time::Duration::from_secs(20);
+        tokio::time::timeout(deadline, async {
+            loop {
+                let Message::Text(t) = ws.next().await.unwrap().unwrap() else {
+                    continue;
+                };
+                let v: Value = serde_json::from_str(&t).unwrap();
+                match v["type"].as_str().unwrap() {
+                    "pong" => return None,
+                    k @ ("hod.snapshot" | "hod.update") => {
+                        let rows = v["rows"].as_array().unwrap();
+                        let syms = rows.iter().map(|r| r["sym"].as_str().unwrap().to_string());
+                        return Some((k.into(), syms.collect(), v["total"].as_u64().unwrap()));
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("a frame")
+    }
+    let frame = |k: &str, syms: &[&str], total: u64| {
+        let syms = syms.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        Some((k.to_string(), syms, total))
+    };
+    let mut mine = tokio_tungstenite::connect_async(&url).await.unwrap().0;
+    let mut older = tokio_tungstenite::connect_async(&url).await.unwrap().0;
+    for ws in [&mut mine, &mut older] {
+        send(ws, json!({"type": "hello", "client": "test"})).await;
+    }
+    // Nothing stored: the policy's defaults, which leave the medium float out.
+    send(
+        &mut mine,
+        json!({"type": "hod.subscribe", "filtered": true}),
+    )
+    .await;
+    assert_eq!(hod(&mut mine).await, frame("hod.snapshot", &["LOWF"], 2));
+    send(&mut older, json!({"type": "hod.subscribe"})).await;
+    let all = ["MEDF", "LOWF"];
+    assert_eq!(hod(&mut older).await, frame("hod.snapshot", &all, 2));
+    // New rows: the one outside the filter still moves the generation, with nothing in it.
+    market.test_hod(|h| row(h, "MED2", 22, 30_000_000));
+    assert_eq!(hod(&mut mine).await, frame("hod.update", &[], 3));
+    assert_eq!(hod(&mut older).await, frame("hod.update", &["MED2"], 3));
+    market.test_hod(|h| row(h, "LOW2", 23, 3_000_000));
+    assert_eq!(hod(&mut mine).await, frame("hod.update", &["LOW2"], 4));
+    assert_eq!(hod(&mut older).await, frame("hod.update", &["LOW2"], 4));
+    // Another device picks the medium floats: this connection gets that list at once.
+    let pick = |on: Value| SettingsOp::Set {
+        value: json!({ "on": on }),
+        if_absent: false,
+    };
+    settings
+        .apply(filter::NS, "op-1", pick(json!(["mf_hrv_u20"])))
+        .await
+        .unwrap();
+    let medium = ["MED2", "MEDF"];
+    assert_eq!(hod(&mut mine).await, frame("hod.snapshot", &medium, 4));
+    // The same choice again, and another setting, send nothing; nor does any of it here.
+    settings
+        .apply(filter::NS, "op-2", pick(json!(["mf_hrv_u20", "gone"])))
+        .await
+        .unwrap();
+    settings
+        .apply("detectors", "op-3", pick(json!([])))
+        .await
+        .unwrap();
+    for ws in [&mut mine, &mut older] {
+        send(ws, json!({"type": "ping", "ts": 1})).await;
+        assert_eq!(hod(ws).await, None);
+    }
+}
+
 /// The two Train replay days exported by the calibration (`55-hod/replay/<day>/`): every
 /// synthetic print through [`Sym::apply`] and [`evaluate`], deciding at each print, with the
 /// starting thresholds the fixture's `expected.json` was counted at, then the shipped ones.
