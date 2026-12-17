@@ -6,7 +6,7 @@ import type { ChartMessage, Timeframe } from "./types.ts";
 // (crates/server/src/ws.rs), so frames carry no slot id: they are routed here by what they
 // already say.
 // - chart.snapshot / chart.update / chart.remove / chart.gap: by (symbol, timeframe, bin);
-// - tape.trade / chart.halt / chart.luld: by symbol, whatever the slot's timeframe;
+// - tape.trade / tape.batch / chart.halt / chart.luld: by symbol, whatever the slot's timeframe;
 // - chart.indicators / chart.indicator (indicators.v1): by (symbol, timeframe), whatever the bin
 //   (they do not depend on it); the frame's `rth` keys the values in the slot's store, and the
 //   chart draws the set matching its own extended-hours setting;
@@ -62,6 +62,7 @@ function wants(sub: RoutedSubscription, m: ChartMessage): boolean {
     case "replay.clock":
       return true;
     case "tape.trade":
+    case "tape.batch":
     case "chart.halt":
     case "chart.luld":
       return m.symbol === sub.symbol;

@@ -7,6 +7,7 @@ import {
   type ChartIndicatorsSet,
   type ChartMessage,
   type ChartSubscribe,
+  type ChartTapeSet,
   type ChartUnsubscribe,
   type IndicatorDemand,
   type OrderCancel,
@@ -17,13 +18,22 @@ import {
   type ReplayControl,
   type ServerIndicatorsChannel,
   type Timeframe,
+  type WireWish,
 } from "@stockwatcher/chart-core";
-import { createAiChannel, AI_FEATURE, type AiChannel, createDetectionChannel, createHodChannel, HOD_FEATURE, type HodChannel, createPendingChannel, PENDING_FEATURE, type PendingChannel, createPrewatchChannel, PREWATCH_FEATURE, type PrewatchChannel, isPracticeNoticeFrame, parsePracticeNotice, type NoticeStream, type PracticeNoticeMessage, type RunnersNoticeMessage, createFavoritesChannel, createMoversChannel, createPressureChannel, createQuoteChannel, createQuoteSearchChannel, createRocketChannel, createRossChannel, createNoticesChannel, createSymbolsChannel, createTickerChannel, createWsClient, hasFeature, CLOCK_FEATURE, INDICATORS_FEATURE, INSIGHTS_TICKER_FEATURE, INSIGHTS_TICKER_INDICATORS_FEATURE, INDICATORS_LIMIT_FEATURE, LEVELS_FEATURE, MACD_STYLES_FEATURE, NOTICES_FEATURE, QUOTE_SEARCH_FEATURE, RUNNERS_NOTICE_FEATURE, SYMBOLS_FEATURE, ZONES_FEATURE, type AlertsServerMessage, type ConnectionStatus, type DetectionChannel, type FavoritesChannel, type MarketSource, type MoversChannel, type PressureChannel, type QuoteChannel, type QuoteSearchChannel, type RocketChannel, type RossChannel, type NoticesChannel, type SettingsSync, type SymbolsChannel, type TickerChannel, type WebSocketLike } from "@stockwatcher/shared";
+import { createAiChannel, AI_FEATURE, type AiChannel, createDetectionChannel, createHodChannel, HOD_FEATURE, type HodChannel, createPendingChannel, PENDING_FEATURE, type PendingChannel, createPrewatchChannel, PREWATCH_FEATURE, type PrewatchChannel, isPracticeNoticeFrame, parsePracticeNotice, type NoticeStream, type PracticeNoticeMessage, type RunnersNoticeMessage, createFavoritesChannel, createMoversChannel, createPressureChannel, createQuoteChannel, createQuoteSearchChannel, createRocketChannel, createRossChannel, createNoticesChannel, createSymbolsChannel, createTickerChannel, createWsClient, hasFeature, CHART_COALESCE_FEATURE, CLOCK_FEATURE, INDICATORS_FEATURE, INSIGHTS_TICKER_FEATURE, INSIGHTS_TICKER_INDICATORS_FEATURE, INDICATORS_LIMIT_FEATURE, LEVELS_FEATURE, MACD_STYLES_FEATURE, NOTICES_FEATURE, QUOTE_SEARCH_FEATURE, RUNNERS_NOTICE_FEATURE, SYMBOLS_FEATURE, WIRE_COMPACT_FEATURE, ZONES_FEATURE, type AlertsServerMessage, type ConnectionStatus, type DetectionChannel, type FavoritesChannel, type MarketSource, type MoversChannel, type PressureChannel, type QuoteChannel, type QuoteSearchChannel, type RocketChannel, type RossChannel, type NoticesChannel, type SettingsSync, type SymbolsChannel, type TickerChannel, type WebSocketLike } from "@stockwatcher/shared";
 
 import { deviceInfo, pushToken, subscribePushToken } from "../notifications/push";
 import type { PhoneNotices } from "../notifications/runnersNoticeModel";
 import { runnersRegisterFields, subscribeRunnersPush } from "../notifications/runnersPush";
 import { wsUrl } from "./server";
+
+/**
+ * How the phone takes its chart frames (chart-core serverIndicators.ts `WireWish`): merged over
+ * 150 ms, because one frame per print on four charts at a busy open is over 2,000 frames and
+ * 500 KB a second (crates/server/src/chart_flow.rs), trade rows only while Time and sales is open,
+ * and compact snapshots. What each merged frame leaves the chart with is what every print would.
+ */
+export const PHONE_WIRE: WireWish = { coalesceMs: 150, compact: true };
 
 export interface ChartSubscription {
   symbol: string;
@@ -158,11 +168,11 @@ export function createMobileFeed(token: string | null, onStatus?: (s: Connection
   const prewatch = createPrewatchChannel({ subscribe: () => client.subscribePrewatch(), unsubscribe: () => client.unsubscribePrewatch() });
   const detection = createDetectionChannel({ subscribe: () => client.subscribeDetection(), unsubscribe: () => client.unsubscribeDetection(), resync: () => client.subscribeDetection(), source });
 
-  const sendRaw = (msg: ChartSubscribe | ChartUnsubscribe | ChartIndicatorsSet | ReplayControl | PaperCommand) => {
+  const sendRaw = (msg: ChartSubscribe | ChartUnsubscribe | ChartIndicatorsSet | ChartTapeSet | ReplayControl | PaperCommand) => {
     if (raw && raw.readyState === 1) raw.send(JSON.stringify(msg));
   };
   // Server-computed indicators (indicators.v1): chart-core serverIndicators.ts, as on the web.
-  const serverIndicators = createServerIndicators(sendRaw, (id) => current.has(id));
+  const serverIndicators = createServerIndicators(sendRaw, (id) => current.has(id), PHONE_WIRE);
   // The default slot ("") goes without an id: exactly the single-chart protocol.
   const subscribeFrame = (id: string, s: Pick<ChartSubscription, "symbol" | "timeframe" | "profileBin">): ChartSubscribe => ({ type: "chart.subscribe", symbol: s.symbol, timeframe: s.timeframe, profileBin: s.profileBin, ...(id ? { id } : {}), ...serverIndicators.subscribeFields(id) });
 
@@ -198,6 +208,7 @@ export function createMobileFeed(token: string | null, onStatus?: (s: Connection
       // Key levels and zones computed on the server (levels.v1, zones.v1): asked on the resubscribe.
       serverIndicators.setContext(hasFeature(w, LEVELS_FEATURE), hasFeature(w, ZONES_FEATURE));
       serverIndicators.setLimitAvailable(hasFeature(w, INDICATORS_LIMIT_FEATURE));
+      serverIndicators.setWire(hasFeature(w, CHART_COALESCE_FEATURE), hasFeature(w, WIRE_COMPACT_FEATURE));
       serverIndicators.setMacdStyles(hasFeature(w, MACD_STYLES_FEATURE));
       symbols.setAvailable(hasFeature(w, SYMBOLS_FEATURE));
       notices.setAvailable(hasFeature(w, NOTICES_FEATURE));

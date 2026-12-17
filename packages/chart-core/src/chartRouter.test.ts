@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createChartRouter } from "./chartRouter.ts";
-import type { ChartMessage } from "./types.ts";
+import { parseChartMessage, type ChartMessage } from "./types.ts";
 
 const update = (symbol: string, timeframe: "1m" | "5m", profileBin = 0.01) =>
   ({ type: "chart.update", symbol, timeframe, session: "s", candle: { t: 1, o: 1, h: 1, l: 1, c: 1, v: 1, n: 1, final: false }, profileBin, profile: [] }) as unknown as ChartMessage;
@@ -45,6 +45,17 @@ test("tape and halts go by symbol whatever the timeframe; the clock goes everywh
   expect(got.a).toEqual(["tape.trade:AAL:", "replay.clock::"]);
   expect(got.b).toEqual(["tape.trade:AAL:", "replay.clock::"]);
   expect(got.c).toEqual(["replay.clock::"]);
+});
+
+test("a batch of trade rows goes by symbol and is a chart frame, its times read like a single print's", () => {
+  const { r, got, on } = rig();
+  r.add("a", { symbol: "AAL", timeframe: "1m", profileBin: 0.01 }, on("a"));
+  r.add("c", { symbol: "TSLA", timeframe: "1m", profileBin: 0.01 }, on("c"));
+  const row = { type: "tape.trade", symbol: "AAL", t: 1_700_000_000_123, tsNs: 1_700_000_000_123_456_789 };
+  const m = parseChartMessage(JSON.stringify({ type: "tape.batch", symbol: "AAL", rows: [row] }));
+  expect(m).toMatchObject({ rows: [parseChartMessage(JSON.stringify(row))] });
+  r.dispatch(m!);
+  expect(got).toEqual({ a: ["tape.batch:AAL:"], b: [], c: [] });
 });
 
 test("re-adding a slot replaces its subscription; removing stops it", () => {

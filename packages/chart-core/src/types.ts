@@ -306,6 +306,18 @@ export interface TapeTrade {
 }
 
 /**
+ * Server → client (`chart.coalesce.v1`, crates/server/src/chart_flow.rs): the trade rows of one
+ * coalescing window, oldest first, each exactly the `tape.trade` it stands for. `recent` marks the
+ * symbol's latest rows sent with a snapshot or when the tape is turned on: they replace the list.
+ */
+export interface TapeBatch {
+  type: "tape.batch";
+  symbol: string;
+  recent?: boolean;
+  rows: TapeTrade[];
+}
+
+/**
  * Replay/live clock tick. NOT produced by chart-engine: the server owns the
  * clock (crates/server/src/market.rs). Sent to every client on change and
  * about 4 Hz while replay plays; the snapshot carries `clock` too.
@@ -332,11 +344,12 @@ export interface ChartLuld {
 }
 
 export type ChartIncrement = ChartUpdate | ChartRemove | ChartGap;
-export type ChartMessage = ChartSnapshot | ChartIncrement | TapeTrade | ClockMessage | ChartHalt | ChartLuld | ChartIndicatorsSnapshot | ChartIndicatorIncrement | ChartLevels | ChartZones;
+export type ChartMessage = ChartSnapshot | ChartIncrement | TapeTrade | TapeBatch | ClockMessage | ChartHalt | ChartLuld | ChartIndicatorsSnapshot | ChartIndicatorIncrement | ChartLevels | ChartZones;
 
 // chart.indicators / chart.indicator come only to a client that sent `indicators` (indicators.v1),
-// chart.levels / chart.zones only to one that sent `levels` / `zones` (levels.v1, zones.v1).
-const CHART_TYPES = new Set(["chart.snapshot", "chart.update", "chart.remove", "chart.gap", "tape.trade", "replay.clock", "chart.halt", "chart.luld", "chart.indicators", "chart.indicator", "chart.levels", "chart.zones"]);
+// chart.levels / chart.zones only to one that sent `levels` / `zones` (levels.v1, zones.v1),
+// tape.batch only to one that sent `coalesce` (chart.coalesce.v1).
+const CHART_TYPES = new Set(["chart.snapshot", "chart.update", "chart.remove", "chart.gap", "tape.trade", "tape.batch", "replay.clock", "chart.halt", "chart.luld", "chart.indicators", "chart.indicator", "chart.levels", "chart.zones"]);
 
 /** Parses one frame (string or already-parsed object); null if it is not a chart message. */
 export function parseChartMessage(raw: unknown): ChartMessage | null {
@@ -384,6 +397,31 @@ export interface ChartSubscribe {
    * welcome advertised `indicators.limit.v1` (shared `INDICATORS_LIMIT_FEATURE`). Absent = every bar.
    */
   limit?: number;
+  /**
+   * Hold the slot's candle, indicator and levels frames for up to this many ms and send them
+   * merged (the state at each flush is the per-print state), sent ONLY when the welcome
+   * advertised `chart.coalesce.v1` (shared `CHART_COALESCE_FEATURE`). Absent = one frame per
+   * print. The phone asks for it; the web and desktop do not.
+   */
+  coalesce?: number;
+  /** `false`: no trade rows for this slot until `chart.tape.set` (`chart.coalesce.v1` only). Absent = rows. */
+  tape?: boolean;
+  /**
+   * Compact snapshots, sent ONLY when the welcome advertised `wire.compact.v1` (shared
+   * `WIRE_COMPACT_FEATURE`): bar times come without the ns twins that are just `t` × 1e6, and
+   * indicator values are rounded to 7 significant digits. Same frames otherwise.
+   */
+  compact?: boolean;
+}
+
+/**
+ * Client → server (`chart.coalesce.v1`): trade rows on or off for a held slot. On answers with a
+ * `tape.batch` marked `recent` (the symbol's latest rows), then the rows as they print.
+ */
+export interface ChartTapeSet {
+  type: "chart.tape.set";
+  id?: string;
+  tape: boolean;
 }
 
 /**

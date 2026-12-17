@@ -255,6 +255,33 @@ test("a demand's limit goes out only to a server that offers indicators.limit.v1
   expect(chartFrames(socket).at(-1)).toEqual({ type: "chart.indicators.set", id: "m0", indicators: demand.indicators, rth: false, limit: 1500 });
 });
 
+test("merged frames, trade rows only while the list is open, and compact snapshots: only from a server that offers them", async () => {
+  globalThis.WebSocket = Socket as unknown as typeof WebSocket;
+  const feed = createMobileFeed(null, undefined, undefined, "mobile", "replay");
+  cleanup = () => feed.close();
+  const chartFrames = (s: Socket) => s.sent.filter((m) => (m as { type: string }).type.startsWith("chart."));
+  const old = Socket.instances[0]!;
+  old.open();
+  old.receive(welcome);
+  const got: { type: string }[] = [];
+  const sub = { type: "chart.subscribe", symbol: "SMPL", timeframe: "1m", profileBin: 0.01, id: "d0" };
+  feed.subscribe({ symbol: "SMPL", timeframe: "1m", profileBin: 0.01, id: "d0" }, (m) => got.push(m));
+  feed.indicators.setTape("d0", true);
+  expect(chartFrames(old)).toEqual([sub]);
+  old.close();
+  await new Promise((resolve) => setTimeout(resolve, 550));
+  const next = Socket.instances.at(-1)!;
+  next.open();
+  next.receive({ ...welcome, features: ["chart.coalesce.v1", "wire.compact.v1"] });
+  // The list was open through the reconnect: rows (the default) with the merged frames.
+  expect(chartFrames(next)).toEqual([{ ...sub, coalesce: 150, compact: true }]);
+  feed.indicators.setTape("d0", false);
+  expect(chartFrames(next).at(-1)).toEqual({ type: "chart.tape.set", id: "d0", tape: false });
+  const row = { type: "tape.trade", symbol: "SMPL", t: 1, seq: 7 };
+  next.receive({ type: "tape.batch", symbol: "SMPL", rows: [row] });
+  expect(got as object[]).toEqual([{ type: "tape.batch", symbol: "SMPL", rows: [row] }]);
+});
+
 test("without a push token the dashboard opts in to runners.notice on a server with runners.notice.v1 and rings each notice once", async () => {
   globalThis.WebSocket = Socket as unknown as typeof WebSocket;
   const { createPhoneNotices } = await import("../notifications/runnersNoticeModel");

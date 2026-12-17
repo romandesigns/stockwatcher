@@ -70,7 +70,7 @@ export function useChartFeed(feed: ChartFeed, symbol: string, timeframe: Timefra
         store.applyLevels(m);
       } else if (m.type === "chart.zones") {
         store.applyZones(m);
-      } else if (m.symbol === symbol) {
+      } else if (m.type === "tape.trade" && m.symbol === symbol) {
         pending.push(m);
         if (!frame) frame = requestAnimationFrame(flush);
       }

@@ -70,6 +70,14 @@ export const INDICATORS_FEATURE = "indicators.v1";
  * that lists it.
  */
 export const INDICATORS_LIMIT_FEATURE = "indicators.limit.v1";
+/**
+ * Merged chart frames and trade rows on demand (crates/server/src/chart_flow.rs): `coalesce` and
+ * `tape` on `chart.subscribe`, `chart.tape.set`, and `tape.batch` from the server. The phone asks
+ * for them; the web and desktop take every print.
+ */
+export const CHART_COALESCE_FEATURE = "chart.coalesce.v1";
+/** Compact chart snapshots, `compact` on `chart.subscribe` (crates/server/src/wire_compact.rs). */
+export const WIRE_COMPACT_FEATURE = "wire.compact.v1";
 
 /**
  * The MACD styles (crates/server/src/indicators.rs `MACD_STYLES_FEATURE`, owner-approved

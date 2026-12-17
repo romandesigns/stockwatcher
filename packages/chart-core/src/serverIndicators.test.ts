@@ -205,6 +205,38 @@ test("the feed side sends nothing until the server offers the feature, then carr
   expect(indicatorDemand(ALL, { extendedHours: true, visibility: { indicators: false } })).toEqual({ indicators: [], rth: false, zones: false });
 });
 
+test("merged frames and trade rows on demand are asked only of a server that offers them, and only by a host that wants them", () => {
+  const sent: object[] = [];
+  const held = new Set<string>();
+  const phone = createServerIndicators((f) => sent.push(f), (id) => held.has(id), { coalesceMs: 150, compact: true });
+  // An older server: nothing new on the wire, whatever the list does.
+  held.add("d0");
+  phone.channel.setTape("d0", true);
+  expect(phone.subscribeFields("d0")).toEqual({});
+  expect(sent).toEqual([]);
+  // The list is open when the server offers them: rows are the default, so the field stays off.
+  phone.setWire(true, true);
+  expect(phone.subscribeFields("d0")).toEqual({ coalesce: 150, compact: true });
+  expect(phone.subscribeFields("d1")).toEqual({ coalesce: 150, tape: false, compact: true });
+  phone.channel.setTape("d0", false);
+  phone.channel.setTape("d0", false);
+  expect(sent).toEqual([{ type: "chart.tape.set", id: "d0", tape: false }]);
+  expect(phone.subscribeFields("d0")).toEqual({ coalesce: 150, tape: false, compact: true });
+  // Not subscribed yet: its chart.subscribe says it.
+  phone.channel.setTape("d1", true);
+  expect(sent).toHaveLength(1);
+  expect(phone.subscribeFields("d1")).toEqual({ coalesce: 150, compact: true });
+  // Each feature on its own.
+  phone.setWire(false, true);
+  expect(phone.subscribeFields("d0")).toEqual({ compact: true });
+  // The web passes no wish: today's subscription, whatever the server offers.
+  const web = createServerIndicators((f) => sent.push(f), () => true);
+  web.setWire(true, true);
+  web.channel.setTape("d0", true);
+  expect(web.subscribeFields("d0")).toEqual({});
+  expect(sent).toHaveLength(1);
+});
+
 test("known() tells \"no welcome yet\" from \"this server computes none\"", () => {
   const si = createServerIndicators(() => {}, () => true);
   let changes = 0;

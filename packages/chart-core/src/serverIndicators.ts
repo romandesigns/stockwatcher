@@ -1,5 +1,5 @@
 import { sameIndicatorDemand, type IndicatorDemand } from "./indicators.ts";
-import type { ChartIndicatorsSet, ChartSubscribe } from "./types.ts";
+import type { ChartIndicatorsSet, ChartSubscribe, ChartTapeSet } from "./types.ts";
 
 // The feed side of server-computed indicators (`indicators.v1`, crates/server/src/indicators.rs),
 // shared by the web and phone feeds so both speak it alike. It holds each slot's latest demand
@@ -15,6 +15,19 @@ import type { ChartIndicatorsSet, ChartSubscribe } from "./types.ts";
 //
 // A demand's `limit` (the phone's cellular budget) goes out only to a server that lists
 // `indicators.limit.v1`; an older one gets the request without it and answers with every bar.
+//
+// How the frames come rides here too (`WireWish`: the phone's; the web passes none and gets every
+// print). Merged frames and the trade rows only on demand need `chart.coalesce.v1`
+// (crates/server/src/chart_flow.rs), compact snapshots `wire.compact.v1`; from a server without
+// them the fields stay off the wire and the frames come as they always did, rows included.
+
+/** How a host wants its chart frames, sent with every subscription to a server that offers it. */
+export interface WireWish {
+  /** Merge candle, indicator and levels frames over this many ms, and send trade rows only while `setTape` is on. */
+  coalesceMs: number;
+  /** Snapshots without the derivable ns twins, indicator values at 7 significant digits. */
+  compact: boolean;
+}
 
 /** What a chart host reads and drives. */
 export interface ServerIndicatorsChannel {
@@ -32,6 +45,11 @@ export interface ServerIndicatorsChannel {
   subscribe(fn: () => void): () => void;
   /** A held slot's demand changed: `chart.indicators.set` when available; kept for the next resubscribe either way. */
   set(id: string | undefined, demand: IndicatorDemand): void;
+  /**
+   * Whether a slot shows its trade rows (a host with a `WireWish`: rows stream only while it
+   * does). Kept for the next resubscribe, like the demand; off until said otherwise.
+   */
+  setTape(id: string | undefined, on: boolean): void;
 }
 
 export interface ServerIndicators {
@@ -44,8 +62,10 @@ export interface ServerIndicators {
   setLimitAvailable(on: boolean): void;
   /** Likewise, for `indicators.macd.v2`. */
   setMacdStyles(on: boolean): void;
+  /** Likewise, for `chart.coalesce.v1` and `wire.compact.v1`. */
+  setWire(coalesce: boolean, compact: boolean): void;
   /** The optional `chart.subscribe` fields for slot `id` ("" = the default slot). */
-  subscribeFields(id: string): Pick<ChartSubscribe, "indicators" | "rth" | "levels" | "zones" | "limit">;
+  subscribeFields(id: string): Pick<ChartSubscribe, "indicators" | "rth" | "levels" | "zones" | "limit" | "coalesce" | "tape" | "compact">;
   /** A slot (re)subscribed with this demand (undefined = the host computes its own). */
   held(id: string, demand: IndicatorDemand | undefined): void;
   released(id: string): void;
@@ -53,13 +73,16 @@ export interface ServerIndicators {
 }
 
 /** `send` writes a frame when the socket is open (and drops it otherwise: the resubscribe heals it); `isHeld` says whether slot `id` is subscribed. */
-export function createServerIndicators(send: (frame: ChartIndicatorsSet) => void, isHeld: (id: string) => boolean): ServerIndicators {
+export function createServerIndicators(send: (frame: ChartIndicatorsSet | ChartTapeSet) => void, isHeld: (id: string) => boolean, wish?: WireWish): ServerIndicators {
   let on = false;
   let welcomed = false;
   let levelsOn = false;
   let zonesOn = false;
   let limitOn = false;
   let macdOn = false;
+  let coalesceOn = false;
+  let compactOn = false;
+  const tapes = new Set<string>();
   const limitField = (d: IndicatorDemand) => (limitOn && d.limit !== undefined ? { limit: d.limit } : {});
   const notify = () => {
     for (const l of listeners) l();
@@ -88,6 +111,14 @@ export function createServerIndicators(send: (frame: ChartIndicatorsSet) => void
         // sends its demand on chart.subscribe instead.
         if (on && isHeld(key)) send({ type: "chart.indicators.set", ...(key ? { id: key } : {}), indicators: demand.indicators, rth: demand.rth, ...(zonesOn ? { zones: demand.zones ?? false } : {}), ...limitField(demand) });
       },
+      setTape(id, show) {
+        const key = id ?? "";
+        if (show === tapes.has(key)) return;
+        if (show) tapes.add(key);
+        else tapes.delete(key);
+        // A slot not subscribed yet says it on chart.subscribe; without the feature the rows come anyway.
+        if (wish && coalesceOn && isHeld(key)) send({ type: "chart.tape.set", ...(key ? { id: key } : {}), tape: show });
+      },
     },
     setAvailable(next) {
       if (next === on && welcomed) return;
@@ -109,9 +140,15 @@ export function createServerIndicators(send: (frame: ChartIndicatorsSet) => void
       macdOn = next;
       notify();
     },
+    setWire(coalesce, compact) {
+      coalesceOn = coalesce;
+      compactOn = compact;
+    },
     subscribeFields(id) {
       const d = demands.get(id);
       return {
+        ...(wish && coalesceOn ? { coalesce: wish.coalesceMs, ...(tapes.has(id) ? {} : { tape: false }) } : {}),
+        ...(wish?.compact && compactOn ? { compact: true } : {}),
         ...(on && d ? { indicators: d.indicators, rth: d.rth, ...limitField(d) } : {}),
         ...(levelsOn ? { levels: true } : {}),
         ...(zonesOn && d?.zones ? { zones: true, rth: d.rth } : {}),
@@ -126,6 +163,7 @@ export function createServerIndicators(send: (frame: ChartIndicatorsSet) => void
     },
     clear() {
       demands.clear();
+      tapes.clear();
       listeners.clear();
     },
   };

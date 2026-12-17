@@ -1,4 +1,4 @@
-import { createChartRouter, createSnapshotWatch, dueControls, queueControl, type QueuedControl, parseChartMessage, parsePaperMessage, createServerIndicators, type ChartIndicatorsSet, type ChartSubscribe, type ChartUnsubscribe, type PaperMessage, type PaperState, type ReplayControl } from "@stockwatcher/chart-core";
+import { createChartRouter, createSnapshotWatch, dueControls, queueControl, type QueuedControl, parseChartMessage, parsePaperMessage, createServerIndicators, type ChartIndicatorsSet, type ChartSubscribe, type ChartTapeSet, type ChartUnsubscribe, type PaperMessage, type PaperState, type ReplayControl } from "@stockwatcher/chart-core";
 import { createAiChannel, AI_FEATURE, createDetectionChannel, createFavoritesChannel, createHodChannel, HOD_FEATURE, createPendingChannel, PENDING_FEATURE, createPrewatchChannel, PREWATCH_FEATURE, createMoversChannel, createPressureChannel, createQuoteSearchChannel, createRocketChannel, createRossChannel, createNoticesChannel, createSymbolsChannel, createTickerChannel, createWsClient, hasFeature, isPracticeNoticeFrame, parsePracticeNotice, type PracticeNoticeMessage, type RunnersNoticeMessage, CLOCK_FEATURE, INDICATORS_FEATURE, INSIGHTS_TICKER_FEATURE, INSIGHTS_TICKER_INDICATORS_FEATURE, INDICATORS_LIMIT_FEATURE, LEVELS_FEATURE, MACD_STYLES_FEATURE, NOTICES_FEATURE, QUOTE_SEARCH_FEATURE, serverWsUrl, SYMBOLS_FEATURE, ZONES_FEATURE, type AlertsServerMessage, type ConnectionStatus, type MarketSource, type SettingsSync, type WebSocketLike } from "@stockwatcher/shared";
 import { webNoticeCards } from "../notify/noticeCards.ts";
 import type { RunnersNotifier } from "../notify/runnersNotify.ts";
@@ -82,7 +82,7 @@ export function createServerFeed(opts: ServerFeedOptions = {}): ChartFeed {
   const prewatch = createPrewatchChannel({ subscribe: () => client.subscribePrewatch(), unsubscribe: () => client.unsubscribePrewatch() });
   const detection = createDetectionChannel({ source: opts.source, subscribe: () => client.subscribeDetection(), unsubscribe: () => client.unsubscribeDetection(), resync: () => client.subscribeDetection() });
 
-  const sendRaw = (msg: ChartSubscribe | ChartUnsubscribe | ChartIndicatorsSet | ReplayControl | PaperCommand): boolean => {
+  const sendRaw = (msg: ChartSubscribe | ChartUnsubscribe | ChartIndicatorsSet | ChartTapeSet | ReplayControl | PaperCommand): boolean => {
     if (!raw || raw.readyState !== 1) return false;
     raw.send(JSON.stringify(msg));
     return true;

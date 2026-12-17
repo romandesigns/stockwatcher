@@ -104,6 +104,9 @@ export function preferNsTimes(m: ChartMessage): ChartMessage {
     case "tape.trade":
       m.t = wireMs(m.t, m.tsNs);
       break;
+    case "tape.batch":
+      for (const r of m.rows) r.t = wireMs(r.t, r.tsNs);
+      break;
     case "chart.indicators":
       column(m.t, m.tNs);
       break;

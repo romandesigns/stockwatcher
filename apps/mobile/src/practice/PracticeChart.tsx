@@ -67,7 +67,9 @@ export const PracticeChart = memo(function PracticeChart({ index, slot, symbol, 
   // What the chart shows of its indicators (and whether its zones layer is on), for the server to
   // compute (indicators.v1, zones.v1).
   const demand = useMemo(() => indicatorDemand(indicators, chartSettings, layers), [indicators, chartSettings, layers]);
-  const { series, clock, tape, indicators: serverIndicators, loadIndicatorHistory, levels: serverLevels, zones: serverZones, macdStyles } = useChartFeed(feed, symbol, slot.timeframe, bin, `d${index}`, demand);
+  // The one trade list on this screen (Time and sales) is the selected chart's.
+  const tapeOpen = useApp((s) => selected && s.tapeOpen);
+  const { series, clock, tape, indicators: serverIndicators, loadIndicatorHistory, levels: serverLevels, zones: serverZones, macdStyles } = useChartFeed(feed, symbol, slot.timeframe, bin, `d${index}`, demand, tapeOpen);
   // This ticker's drawings, synced per drawing (another device's edit of a different drawing is never overwritten).
   const drawingsHandle = useMemo(() => getLoadedStore().drawingsFor(symbol), [symbol]);
   const drawings = useSyncExternalStore(drawingsHandle.subscribe, drawingsHandle.get);

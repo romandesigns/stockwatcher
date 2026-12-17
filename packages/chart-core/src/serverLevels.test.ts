@@ -5,7 +5,7 @@ import { keyLevels, openingRanges, serverKeyLevels } from "./levels.ts";
 import { buildSlots } from "./scale.ts";
 import { createServerIndicators } from "./serverIndicators.ts";
 import { ChartStore } from "./store.ts";
-import type { Candle, ChartIndicatorsSet, ChartLevels, ChartMessage, ChartZones } from "./types.ts";
+import type { Candle, ChartLevels, ChartMessage, ChartZones } from "./types.ts";
 
 // The client half of `levels.v1` / `zones.v1` (crates/server/src/chart_context.rs): the store keeps
 // the server's whole-state frames, the router hands them to the charts they belong to, the feed
@@ -67,7 +67,7 @@ test("levels and zones frames go to the slots on that symbol and timeframe, what
 });
 
 test("the channel asks for levels and zones only from a server that offers them", () => {
-  const sent: ChartIndicatorsSet[] = [];
+  const sent: object[] = [];
   const held = new Set<string>(["d0"]);
   const si = createServerIndicators((f) => sent.push(f), (id) => held.has(id));
   const settings = { extendedHours: false, visibility: { indicators: true } };

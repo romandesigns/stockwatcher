@@ -31,8 +31,11 @@ export const INDICATOR_BAR_LIMIT = 1500;
  * server's values for the chart to draw; against an older server `indicators` is undefined (the
  * chart draws none and notes that the server needs an update), and null before the first welcome.
  * `levels` and `zones` likewise (`levels.v1`, `zones.v1`; the web's hook says how).
+ *
+ * `tapeOpen`: this chart's trade list is on screen. Only then does the server send its rows
+ * (`chart.coalesce.v1`, as `tape.batch`); an older server sends every print regardless.
  */
-export function useChartFeed(feed: MobileFeed, symbol: string, timeframe: Timeframe, profileBin = 0.01, slot?: string, wanted?: IndicatorDemand) {
+export function useChartFeed(feed: MobileFeed, symbol: string, timeframe: Timeframe, profileBin = 0.01, slot?: string, wanted?: IndicatorDemand, tapeOpen = false) {
   // One notification per display frame (chart-core `frameScheduler`): a candle frame and the
   // indicator, levels and zones frames that follow it render together, once, instead of once per
   // socket message with the candle drawn over the previous values in between.
@@ -52,6 +55,12 @@ export function useChartFeed(feed: MobileFeed, symbol: string, timeframe: Timefr
     demandRef.current = demand;
   });
   const sent = useRef<IndicatorDemand | undefined>(undefined);
+  // Before the subscribe below, so a chart that mounts with its list open asks for the rows there.
+  useEffect(() => {
+    if (!tapeOpen) return;
+    feed.indicators.setTape(slot, true);
+    return () => feed.indicators.setTape(slot, false);
+  }, [feed, slot, tapeOpen]);
   useEffect(() => {
     let pending: TapeTrade[] = [];
     let frame = 0;
@@ -75,7 +84,12 @@ export function useChartFeed(feed: MobileFeed, symbol: string, timeframe: Timefr
       else if (m.type === "chart.levels") store.applyLevels(m);
       else if (m.type === "chart.zones") store.applyZones(m);
       else if (m.symbol === symbol) {
-        pending.push(m);
+        // The latest rows, sent when the list opens: they replace whatever it last held.
+        if (m.type === "tape.batch" && m.recent) {
+          pending = [];
+          setTape([]);
+        }
+        for (const row of m.type === "tape.batch" ? m.rows : [m]) pending.push(row);
         if (!frame) frame = requestAnimationFrame(flush);
       }
     };
