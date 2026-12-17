@@ -380,7 +380,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::extract::State;
-use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
+use axum::extract::ws::{CloseFrame, Message, WebSocketUpgrade, close_code};
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, interval_at, timeout};
@@ -402,6 +402,26 @@ use tokio::sync::broadcast::error::RecvError;
 pub const HEARTBEAT: Duration = Duration::from_secs(15);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+
+/// The connection's socket, counting what it is sent by frame type (crate::wire_traffic). It
+/// carries axum's name because it stands in for it everywhere in this file.
+struct WebSocket {
+    raw: axum::extract::ws::WebSocket,
+    traffic: crate::wire_traffic::Traffic,
+}
+
+impl WebSocket {
+    async fn send(&mut self, msg: Message) -> Result<(), axum::Error> {
+        if let Message::Text(t) = &msg {
+            self.traffic.record(t.as_str());
+        }
+        self.raw.send(msg).await
+    }
+
+    async fn recv(&mut self) -> Option<Result<Message, axum::Error>> {
+        self.raw.recv().await
+    }
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -1460,7 +1480,10 @@ enum ServerMessage<'a> {
 
 pub async fn upgrade(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
     ws.max_message_size(MAX_MESSAGE_BYTES)
-        .on_upgrade(move |socket| session(socket, state))
+        .on_upgrade(move |raw| {
+            let traffic = crate::wire_traffic::Traffic::default();
+            session(WebSocket { raw, traffic }, state)
+        })
 }
 
 /// An `error` frame with a message built at run time (Alpaca's own rejection text).
@@ -1577,6 +1600,7 @@ async fn session(mut socket: WebSocket, state: AppState) {
         return fail(socket, "unauthorized", "invalid access token", 4401).await;
     }
     tracing::debug!(client = client.as_deref(), "ws client connected");
+    socket.traffic.client = client;
 
     let welcome = ServerMessage::Welcome {
         version: VERSION,

@@ -62,6 +62,7 @@ pub mod tape;
 pub mod time_marks;
 pub mod trading;
 pub mod watchdog;
+pub mod wire_traffic;
 pub mod wires;
 pub mod ws;
 pub mod xfloat_live;
