@@ -50,6 +50,8 @@ pub mod profile_frames;
 pub mod quote_search;
 pub mod quotes;
 pub mod readiness;
+#[cfg(test)]
+mod relay_model;
 pub mod replay_alerts;
 pub mod rocket;
 #[cfg(test)]

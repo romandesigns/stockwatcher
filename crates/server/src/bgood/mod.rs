@@ -24,17 +24,8 @@
 //! - **15 s bars** from every print the Runners board counts, with the chart engine's verdict, on
 //!   the 04:00 ET grid: high / low / close in micro-dollars from OHLC-counted prints (the close is
 //!   the latest execution time, the later arrival on a tie), shares, dollars (`px × size`) and the
-//!   number of volume-counted prints. A bar is decided at its end + 2 s on the rocket task's clock
-//!   **and** once the ingest has applied every print the stream reader received by then (live,
-//!   [`BGoodLive::set_fed`]); a print applied after that is dropped and counted (`late`).
-//!
-//!   Why both (2026-12-17): under the 09:30 and 16:00 floods the ingest runs 25-58 s behind the
-//!   reader, and on the clock alone b-good decided bars before their prints were applied (17k-417k
-//!   `late` a day). NOT the main loss: on 2026-12-15 the day's file missed 3.38M prints and only
-//!   57k were `late` here. The rest never reach this module as counted: the live relay's idle
-//!   tick marks the chart engine's clock at the wall, ahead of the queued prints
-//!   (`market_providers::live`), and the engine excludes them (`excluded:late`). Until that is
-//!   fixed, the live time-of-day files stay short of [`rebuild`]'s.
+//!   number of volume-counted prints. A bar is decided at its end + 2 s on the rocket task's clock;
+//!   a print arriving after that is dropped and counted (`late`).
 //! - **Daily facts** (C1, H1, ADV20, DADV20, MDR20, runs90, runs365, prior_sessions) from the
 //!   archive's raw daily bars with the corporate-actions splits, the research rule
 //!   ([`logic::day_facts`]), read at 03:30 ET.
@@ -76,9 +67,6 @@ pub mod logic;
 pub mod rebuild;
 pub mod stage;
 pub mod xgb;
-
-#[cfg(test)]
-mod flood_replay;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
@@ -127,24 +115,6 @@ pub fn model2() -> Arc<XgbModel> {
 /// `SEALS.sha256`), first 12 hex digits.
 pub fn version(m: &XgbModel) -> String {
     m.finalist_sha256.chars().take(12).collect()
-}
-
-/// The ingest keeps up while its newest event waited at most this long ([`fed_through`]).
-pub const CAUGHT_UP_NS: i64 = logic::SEC / 4;
-
-/// The watermark for a tick at `now` ([`BGoodLive::set_fed`]) from the newest event the ingest
-/// started: `received`, the reader's stamp on it, and `lag`, how long it had waited. Stamps reach
-/// the ingest in order, so while it is behind, everything received by `received` is in and
-/// nothing later is known to be: that stamp is the watermark, even through a stall in the middle
-/// of the backlog (`wall - lag` would run ahead of it: it lost 8-16 % of the 15:55-16:00 volume
-/// in the 2026-12-15 replay). While it keeps up, the clock is, so a quiet market waits for no
-/// print. What is left: a stall that starts from caught up, until the next event is applied.
-pub fn fed_through(now: i64, received: i64, lag: i64) -> i64 {
-    if lag <= CAUGHT_UP_NS {
-        now
-    } else {
-        received.min(now)
-    }
 }
 
 /// The day's inputs ([`load_inputs`]).
@@ -640,10 +610,6 @@ pub struct BGoodLive {
     syms: HashMap<Arc<str>, SymLive>,
     /// The last slot every stock was advanced through.
     decided: i64,
-    /// Live: the instant through which the market's ingest has applied every print the stream
-    /// reader received ([`Self::set_fed`]); a slot is decided only once this is 2 s past its end
-    /// as well as the clock. `None`: the clock alone (replay, the rebuild, tests).
-    fed: Option<i64>,
     ctx: Ctx,
     seen: HashSet<(NoticeKind, Arc<str>, i64)>,
     picker: Picker,
@@ -946,14 +912,6 @@ impl BGoodLive {
         });
     }
 
-    /// Live: every print the stream reader received up to `fed` (epoch ns, its receive stamp) has
-    /// been applied ([`crate::market::Market`]'s ingest watermark). The next [`Self::tick`]
-    /// decides no slot that ended less than 2 s before it, so a print that reached the server on
-    /// time is in its bar however long it waited in the ingest's queue (module docs).
-    pub fn set_fed(&mut self, fed: Option<i64>) {
-        self.fed = fed;
-    }
-
     /// The clock reached `now`: every slot that ended 2 s ago or more is decided for every stock,
     /// the minute-end ones screened and scored for picks; tags whose scoring instant has come are
     /// handed over ([`Self::take_tag_requests`]).
@@ -971,10 +929,7 @@ impl BGoodLive {
             self.inputs_asked = Some(d.date);
             self.inputs_wanted = Some(d.date);
         }
-        // Slots are due by the clock, but decided only through what the ingest has applied
-        // (`fed`, module docs): a print received on time but still queued is not late.
-        let upto = self.fed.map_or(now, |f| f.min(now));
-        let target = logic::slot_for_ns(upto, d.t0).min(NSLOT - 1);
+        let target = logic::slot_for_ns(now, d.t0).min(NSLOT - 1);
         let wait = self.waiting(now, d, target);
         while !wait && self.decided < target {
             let s = self.decided + 1;

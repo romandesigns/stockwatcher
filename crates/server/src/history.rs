@@ -80,7 +80,7 @@ pub const QUOTES_CHECKPOINT_TICKS: u64 = 10;
 const LOOKBACK_DAYS: usize = 30;
 
 pub(crate) fn wall_now() -> UnixNanos {
-    UnixNanos::from_utc(chrono::Utc::now()).unwrap_or_default()
+    UnixNanos::from_utc(crate::observe::utc_now()).unwrap_or_default()
 }
 
 /// The archive history of a live market.

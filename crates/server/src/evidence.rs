@@ -1085,7 +1085,7 @@ impl Market {
         let Some(ev) = self.0.evidence.get() else {
             return;
         };
-        let wall = Utc::now();
+        let wall = crate::observe::utc_now();
         let day = match (day, self.mode()) {
             (Some(d), _) => d,
             (None, ClockMode::Live) => {
@@ -1169,7 +1169,7 @@ impl Market {
         if all.is_empty() {
             return;
         }
-        let now = Utc::now();
+        let now = crate::observe::utc_now();
         let mut rep = RefreshReport::default();
         let records = {
             let mut l = ev.loader.lock().expect("evidence loader lock");
@@ -1254,7 +1254,7 @@ impl Market {
                 None => return,
             }
         };
-        let now = Utc::now();
+        let now = crate::observe::utc_now();
         let mut s = WarmupStats {
             candidates: missing.len() as u64,
             ..WarmupStats::default()

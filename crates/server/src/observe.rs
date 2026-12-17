@@ -92,8 +92,23 @@ impl Observation {
 /// The wall clock in UTC nanoseconds. Only ever compared with a **live** run's clock: a replay's
 /// own clock is the simulated day, and the difference is not a latency.
 pub(crate) fn wall_now() -> i64 {
-    chrono::Utc::now().timestamp_nanos_opt().unwrap_or(i64::MAX)
+    utc_now().timestamp_nanos_opt().unwrap_or(i64::MAX)
 }
+
+/// The wall clock, or the recorded day's in a replay of one (`TEST_WALL_NS`).
+pub(crate) fn utc_now() -> chrono::DateTime<chrono::Utc> {
+    #[cfg(test)]
+    match TEST_WALL_NS.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => {}
+        t => return chrono::DateTime::from_timestamp_nanos(t),
+    }
+    chrono::Utc::now()
+}
+
+/// The wall of a test that plays a recorded day as if live (`market_relay_replay`); 0: the real
+/// one. Process-wide: only a test that runs alone may set it.
+#[cfg(test)]
+pub(crate) static TEST_WALL_NS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 /// A bounded segment of timed samples, newest `SAMPLE_WINDOW` kept.
 #[derive(Clone, Debug, Default)]

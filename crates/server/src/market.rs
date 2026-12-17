@@ -975,8 +975,6 @@ pub(crate) struct Inner {
     /// (wall at apply minus the reader's read time, ns; `i64::MIN` before the first).
     /// [`Market::ingest_lag_ms`].
     ingest_lag_ns: AtomicI64,
-    /// The reader's receive stamp (epoch ns) of the event `ingest_lag_ns` was measured on.
-    ingest_receive_ns: AtomicI64,
     /// The live latency budget's histograms (`crate::latency`), logged once a minute.
     pub(crate) latency: crate::latency::Budget,
     /// Profile reads and finished candle frames shared by the connections watching a chart
@@ -1064,6 +1062,9 @@ pub(crate) struct Inner {
     /// Benches only ([`Market::bench_freeze_clock`]): no wall-time extrapolation of the live
     /// clock, so a replayed decision does not depend on how long the bench took to get there.
     clock_frozen: AtomicBool,
+    /// Benches only, with the clock frozen: the wall time since it was set, in the bench's own
+    /// (virtual) time.
+    bench_since_ns: AtomicI64,
 }
 
 /// The core, locked, with every lane's state checked in (`crate::lanes`): what every reader of
@@ -1416,7 +1417,6 @@ impl Market {
             rocket_wake: Arc::new(tokio::sync::Notify::new()),
             rocket_print_sec: AtomicI64::new(i64::MIN),
             ingest_lag_ns: AtomicI64::new(i64::MIN),
-            ingest_receive_ns: AtomicI64::new(i64::MIN),
             latency: crate::latency::Budget::default(),
             frame_cache: Mutex::new(crate::profile_frames::FrameCache::default()),
             clock_set: Mutex::new(None),
@@ -1446,6 +1446,7 @@ impl Market {
             lanes: std::sync::OnceLock::new(),
             ingest_watch: Default::default(),
             clock_frozen: AtomicBool::new(false),
+            bench_since_ns: AtomicI64::new(0),
         }));
         let board = market.new_context_board();
         let rocket = market.new_rocket_board();
@@ -3428,19 +3429,6 @@ impl Market {
         (ns != i64::MIN).then(|| ns as f64 / 1e6)
     }
 
-    /// Live: the receive instant through which the ingest has applied every event, for b-good's
-    /// next tick at `now` ([`crate::bgood::fed_through`]); `None` in replay or before the first
-    /// event.
-    fn ingest_fed(&self, now: i64) -> Option<i64> {
-        if self.0.mode != ClockMode::Live {
-            return None;
-        }
-        let lag = self.0.ingest_lag_ns.load(Ordering::Relaxed);
-        let received = self.0.ingest_receive_ns.load(Ordering::Relaxed);
-        (lag != i64::MIN && received != i64::MIN)
-            .then(|| crate::bgood::fed_through(now, received, lag))
-    }
-
     fn decision_now(&self, clock: &ClockState) -> i64 {
         if self.0.mode != ClockMode::Live {
             let printed = self
@@ -3455,8 +3443,13 @@ impl Market {
             .clock_set
             .lock()
             .expect("clock stamp")
-            .filter(|_| !self.0.clock_frozen.load(Ordering::Relaxed))
-            .map_or(Duration::ZERO, |t| t.elapsed())
+            .map_or(Duration::ZERO, |t| {
+                if self.0.clock_frozen.load(Ordering::Relaxed) {
+                    Duration::from_nanos(self.0.bench_since_ns.load(Ordering::Relaxed) as u64)
+                } else {
+                    t.elapsed()
+                }
+            })
             .min(CLOCK_EXTRAPOLATION_MAX);
         clock.now.0.saturating_add(since.as_nanos() as i64)
     }
@@ -3900,7 +3893,6 @@ impl Market {
         {
             let l = crate::observe::wall_now().saturating_sub(r.nanos());
             self.0.ingest_lag_ns.store(l, Ordering::Relaxed);
-            self.0.ingest_receive_ns.store(r.nanos(), Ordering::Relaxed);
             self.0.latency.socket_to_apply.record(l);
             lag = Some(l);
         }
@@ -4154,7 +4146,6 @@ impl Market {
                 {
                     let lag = crate::observe::wall_now().saturating_sub(r.nanos());
                     self.0.ingest_lag_ns.store(lag, Ordering::Relaxed);
-                    self.0.ingest_receive_ns.store(r.nanos(), Ordering::Relaxed);
                     self.0.latency.socket_to_apply.record(lag);
                     socket_lag = Some(lag);
                 }
@@ -5697,7 +5688,6 @@ impl Market {
             return false;
         };
         let now = self.decision_now(&clock);
-        let bgood_fed = self.ingest_fed(now);
         let (log, notices, adv_wanted, facts_wanted, n1_wanted, zones_log, mp5_hod, bgood) = {
             let mut core = self.0.core();
             if core.rebuilding || !core.rocket.enabled() {
@@ -5716,7 +5706,6 @@ impl Market {
             } = &mut *core;
             rocket.add_runs(zones.take_entries());
             rocket.add_shelf_entries(zones.take_shelf_entries());
-            rocket.set_bgood_fed(bgood_fed);
             rocket.tick(now, |s| {
                 quotes.get(s).and_then(|r| r.prev_close).map(|p| p.to_f64())
             });
@@ -7969,6 +7958,10 @@ mod latency_tests;
 #[cfg(test)]
 #[path = "lanes_tests.rs"]
 mod lanes_tests;
+
+#[cfg(test)]
+#[path = "market_relay_replay.rs"]
+mod relay_replay;
 
 // Not test-only: `tests/ingest_bench.rs` runs it under the production allocator (mimalloc), which
 // a lib unit test cannot set. Manual; does nothing unless its BENCH_* variables are set.
