@@ -336,6 +336,10 @@ pub struct StreamStats {
     /// Frames in the reader's queue now, and their bytes.
     pub queue_frames: AtomicU64,
     pub queue_bytes: AtomicU64,
+    /// Frames the reader queued whose events the parser has not all delivered yet: the queue,
+    /// and the frame in the parser's hands (`queue_frames` lets go of that one when it is taken).
+    /// What [`LiveFeed::backlog`] reads.
+    pub undelivered: AtomicU64,
     /// The most bytes the queue has held.
     pub queue_peak_bytes: AtomicU64,
     /// Frames the reader dropped because its queue was full.
@@ -489,6 +493,15 @@ impl LiveFeed for AlpacaStream {
         } else {
             Some(Arc::new(move || stats.dropped.load(Ordering::Relaxed)))
         }
+    }
+
+    /// Acquire pairs with the parser's Release: once this reads "nothing undelivered", every
+    /// event of those frames is already in the channel [`LiveFeed::connect`] returned.
+    fn backlog(&self) -> Option<crate::live::Backlog> {
+        let stats = self.stats.clone();
+        Some(Arc::new(move || {
+            stats.undelivered.load(Ordering::Acquire) > 0
+        }))
     }
 
     fn record_into(&mut self, rec: &Recorder) -> bool {
@@ -783,6 +796,7 @@ async fn parse(
                 if n <= 10 || n.is_multiple_of(1000) {
                     tracing::warn!(error = %e, malformed = n, "alpaca stream: unreadable frame");
                 }
+                stats.undelivered.fetch_sub(1, Ordering::Release);
                 continue;
             }
         };
@@ -816,6 +830,8 @@ async fn parse(
                 }
             }
         }
+        // Only now, with its last event in the channel (`LiveFeed::backlog`).
+        stats.undelivered.fetch_sub(1, Ordering::Release);
     }
 }
 
@@ -1009,6 +1025,7 @@ fn enqueue(
     }
     // Counted before it is visible to the parser, which subtracts it.
     stats.queue_frames.fetch_add(1, Ordering::Relaxed);
+    stats.undelivered.fetch_add(1, Ordering::AcqRel);
     let now = stats.queue_bytes.fetch_add(len, Ordering::Relaxed) + len;
     match frames.try_send(f) {
         Ok(()) => {
@@ -1036,6 +1053,7 @@ fn enqueue(
         }
         Err(e) => {
             stats.queue_frames.fetch_sub(1, Ordering::Relaxed);
+            stats.undelivered.fetch_sub(1, Ordering::AcqRel);
             stats.queue_bytes.fetch_sub(len, Ordering::Relaxed);
             match e {
                 TrySendError::Closed(_) => Err(Gone::Consumer),

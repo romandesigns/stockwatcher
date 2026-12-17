@@ -7,6 +7,17 @@
 //! what the server's per-symbol history load relies on (`chart_engine::ChartEngine::adopt_symbol`).
 //! The only change to an event is in the rare case the wall clock stepped back.
 //!
+//! # The clock never passes an undelivered event
+//!
+//! Once a second, with or without events, the clock is also moved by the wall, so quiet symbols
+//! and quiet markets still close their candles on time ([`LiveOptions::idle_tick`]). Only when
+//! nothing is waiting, though: if the feed still holds events it has read, or its channel does,
+//! the tick says the last delivered event's time instead, and the events themselves move the
+//! clock on as they are delivered. Until 2026-12-17 the tick always said the wall. Under the
+//! open and close floods the reader's queue is 20-100 s deep, so the mark went in front of all of
+//! it, and the chart engine, told those seconds were over, refused every print of them as late:
+//! 1.75M prints on 2026-12-11 and 3.38M on 2026-12-15, for every consumer of its verdict.
+//!
 //! With [`LiveOptions::record`] the event then goes to the [`Recorder`] (a non-blocking queue;
 //! `crate::recorder`) before it is handed to the consumer, unless the feed records it itself,
 //! earlier, as the Alpaca stream does ([`LiveFeed::record_into`]: its reader's queue can drop
@@ -45,6 +56,12 @@ pub trait LiveFeed: Send {
     fn drop_counter(&self) -> Option<DropCounter> {
         None
     }
+    /// Says whether the feed holds events it has read but not yet put in the channel
+    /// [`LiveFeed::connect`] returns (a queue of its own in front of it). Taken once, before
+    /// [`LiveFeed::connect`]. `None`: it holds none, the channel is all there is.
+    fn backlog(&self) -> Option<Backlog> {
+        None
+    }
     /// A copy of every trading status (halt, resumption) the moment it is read, ahead of the
     /// ordered stream (`alpaca_stream::client`, "Status lane"). Taken once, before
     /// [`LiveFeed::connect`]; the ordered stream still carries each status in its place.
@@ -72,6 +89,10 @@ pub trait LiveFeed: Send {
     }
     fn connect(self: Box<Self>) -> Result<mpsc::Receiver<MarketEvent>, ProviderError>;
 }
+
+/// See [`LiveFeed::backlog`]. Read once a second from the forwarding task: must not block. When it
+/// turns false, the events it covered must already be in the feed's channel.
+pub type Backlog = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// A feed backed by a channel: tests, and capture-replay parity checks.
 pub struct ChannelFeed {
@@ -296,6 +317,7 @@ impl MarketDataProvider for LiveProvider {
                 r.note_link(LinkStatus::Up, Some("channel feed".into()));
             }
         }
+        let backlog = feed.backlog();
         let mut rx = feed.connect()?;
         let (out, items) = mpsc::channel(self.opts.channel.max(16));
         let state = watch::Sender::new(live_clock(wall_now(), 0));
@@ -307,6 +329,8 @@ impl MarketDataProvider for LiveProvider {
             let mut marks = MarkClock::new(opts.mark_step_ns);
             let mut events = 0u64;
             let mut last_d = i64::MIN;
+            // The last idle tick's time: everything read before it had been delivered.
+            let mut told = i64::MIN;
             let mut idle = opts.idle_tick.map(tokio::time::interval);
             // The state at start (usually "connecting") is news to the consumer too.
             if let Some(l) = link.as_mut() {
@@ -359,7 +383,20 @@ impl MarketDataProvider for LiveProvider {
                         }
                     }
                     _ = async { idle.as_mut().expect("guarded").tick().await }, if idle.is_some() => {
-                        let now = wall_now();
+                        // The wall first, then the queues, in the order events move through them: an
+                        // event read after `now` may go unseen here, one read before it cannot
+                        // (but for the microseconds between its stamp and the reader's queue).
+                        let wall = wall_now();
+                        let behind =
+                            backlog.as_ref().is_some_and(|b| b()) || !rx.is_empty();
+                        let now = match behind {
+                            false => wall,
+                            // Nothing delivered yet: no time to say, and the events are coming.
+                            true if last_d.max(told) == i64::MIN => continue,
+                            // Never back: after a quiet second the last tick is the later one.
+                            true => UnixNanos(last_d.max(told).min(wall.nanos())),
+                        };
+                        told = told.max(now.nanos());
                         if let Some(m) = marks.mark(now.nanos())
                             && out.send(FeedItem::Advance(m)).await.is_err()
                         {
@@ -511,55 +548,107 @@ mod tests {
         );
     }
 
-    /// Reproduction (2026-12-17, not a guarantee): with a backlog waiting in front of the relay,
-    /// the idle tick's mark carries the wall and overtakes the queued events, whose receive
-    /// stamps are 30 s old; the chart engine then excludes them as late.
-    #[tokio::test(flavor = "multi_thread")]
-    #[ignore]
-    async fn repro_idle_mark_overtakes_a_backlog() {
-        let (events, rx) = mpsc::channel(1000);
-        let old = wall_now().nanos() - 30_000_000_000;
-        for i in 0..400i64 {
-            let mut t = market_events::Trade::new(
-                "AAA",
-                UnixNanos(old + i * 1_000_000),
-                market_events::Price::from_micros(1_000_000),
-                100,
-                i as u64,
-            );
-            t.receive_ts = Some(UnixNanos(old + i * 1_000_000));
-            events.send(MarketEvent::Trade(t)).await.unwrap();
+    /// A feed with a queue of its own in front of the channel, as the Alpaca reader has.
+    struct QueuedFeed {
+        waiting: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        rx: mpsc::Receiver<MarketEvent>,
+    }
+
+    impl LiveFeed for QueuedFeed {
+        fn label(&self) -> String {
+            "test queued feed".into()
         }
-        let link = watch::Sender::new(Link {
-            state: LinkState::Up,
-            detail: None,
-        });
+        fn symbols(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn backlog(&self) -> Option<Backlog> {
+            let w = self.waiting.clone();
+            Some(std::sync::Arc::new(move || {
+                w.load(std::sync::atomic::Ordering::Acquire) > 0
+            }))
+        }
+        fn connect(self: Box<Self>) -> Result<mpsc::Receiver<MarketEvent>, ProviderError> {
+            Ok(self.rx)
+        }
+    }
+
+    fn print_at(i: u64, at: i64) -> MarketEvent {
+        let mut t = market_events::Trade::new(
+            "AAA",
+            UnixNanos(at),
+            market_events::Price::from_micros(1_000_000),
+            100,
+            i,
+        );
+        t.receive_ts = Some(UnixNanos(at));
+        MarketEvent::Trade(t)
+    }
+
+    /// The flood of 2026-12-15 in small: the consumer is slower than the feed, and events read
+    /// 30 s ago wait both in the feed's own queue and in its channel while the idle tick runs.
+    /// Neither a mark nor a clock may pass one of them; afterwards, with nothing waiting, the
+    /// clock is at the wall again although no further event comes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_idle_clock_never_passes_an_undelivered_event_and_then_keeps_the_wall() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        const N: u64 = 400;
+        let waiting = std::sync::Arc::new(AtomicU64::new(N));
+        let (tx, rx) = mpsc::channel(32);
         let opts = LiveOptions {
-            idle_tick: Some(Duration::from_millis(100)),
+            idle_tick: Some(Duration::from_millis(5)),
             channel: 16,
             ..LiveOptions::default()
         };
-        let mut s = Box::new(LiveProvider::with_feed(
-            Box::new(LinkFeed { link, rx }),
-            opts,
-        ))
-        .start()
-        .unwrap();
-        let (mut mark, mut behind, mut n) = (i64::MIN, 0, 0);
-        while n < 400 {
+        let feed = QueuedFeed {
+            waiting: waiting.clone(),
+            rx,
+        };
+        let mut s = Box::new(LiveProvider::with_feed(Box::new(feed), opts))
+            .start()
+            .unwrap();
+        let old = wall_now().nanos() - 30_000_000_000;
+        // 400 prints over 20 s of receive time, all waiting before the first one is delivered.
+        tokio::spawn(async move {
+            for i in 0..N {
+                tx.send(print_at(i, old + i as i64 * 50_000_000))
+                    .await
+                    .unwrap();
+                waiting.fetch_sub(1, Ordering::Release);
+            }
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+        let (mut told, mut n) = (i64::MIN, 0);
+        let mut ticks = 0;
+        while n < N {
             match s.items.recv().await.unwrap() {
-                FeedItem::Advance(m) => mark = mark.max(m.nanos()),
+                FeedItem::Advance(m) => told = told.max(m.nanos()),
+                FeedItem::Clock(c) => {
+                    ticks += 1;
+                    told = told.max(c.now.nanos());
+                }
                 FeedItem::Event(MarketEvent::Trade(t)) => {
                     n += 1;
-                    if mark > t.receive_ts.unwrap().nanos() + 12_000_000_000 {
-                        behind += 1;
-                    }
-                    tokio::time::sleep(Duration::from_millis(2)).await;
+                    let at = t.receive_ts.unwrap().nanos();
+                    assert!(told <= at, "clock {told} passed print {n} received at {at}");
+                    tokio::time::sleep(Duration::from_millis(1)).await;
                 }
                 _ => {}
             }
         }
-        println!("{behind} of {n} queued prints were overtaken by a mark over 12 s past them");
-        drop(events);
+        assert!(ticks > 20, "the idle tick ran during the backlog: {ticks}");
+        // Quiet now: the marks and the clock follow the wall without an event.
+        let (mut mark, mut clock) = (false, false);
+        while !(mark && clock) {
+            let i = tokio::time::timeout(Duration::from_secs(5), s.items.recv())
+                .await
+                .expect("a quiet market's clock still moves")
+                .unwrap();
+            let near = |t: i64| wall_now().nanos() - t < 2_500_000_000;
+            match i {
+                FeedItem::Advance(m) => mark |= near(m.nanos()),
+                FeedItem::Clock(c) => clock |= near(c.now.nanos()),
+                _ => {}
+            }
+        }
     }
 }
