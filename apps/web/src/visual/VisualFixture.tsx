@@ -34,7 +34,7 @@ import { DetectionPanelView } from "../dashboard/DetectionPanel.tsx";
 import { FavoritesPanelView } from "../favorites/FavoritesPanel.tsx";
 import { ActivityRow, AlertRow } from "../alerts/rows.tsx";
 import { CandleChart } from "@stockwatcher/chart-web";
-import type { Candle, EventMarker } from "@stockwatcher/chart-core";
+import type { Candle, ChartLevels, EventMarker, LevelOddsTable, LuldPoint } from "@stockwatcher/chart-core";
 
 // DEV ONLY (visual.html): all eight panels' visual rows on fixture data, for screenshots at every
 // width and in both themes. `?theme=light` sets the light theme (once the theme work is on this
@@ -209,7 +209,62 @@ function TapeChart({ ma200 }: { ma200: number }) {
   );
 }
 
+// ---------------------------------------------------------------- Levels with odds (levels.odds.v1)
+// The server's table for a 1-minute chart (crates/server/src/level_odds.rs), as a frame carries it.
+const st = (outcome: "reject" | "breakHold", rate: number, random: number, sameKind: number, tests: number) => ({ outcome, rate, random, sameKind, tests });
+const ODDS: LevelOddsTable = {
+  days: 118,
+  from: "2025-10-01",
+  to: "2026-03-20",
+  levels: {
+    luldUp: { grade: "strong", glyph: "bounce", fromBelow: st("reject", 70.8, 39.1, 42.1, 3482), fromAbove: null },
+    luldDown: { grade: "strong", glyph: "bounce", fromBelow: null, fromAbove: st("reject", 69.7, 39.8, 43.1, 3117) },
+    hvn: { grade: "strong", glyph: "wall", fromBelow: st("breakHold", 3.8, 32.5, 12.8, 125234), fromAbove: st("breakHold", 4.7, 31.9, 12.9, 101634) },
+    poc: { grade: "strong", glyph: "wall", fromBelow: st("breakHold", 15.4, 32.1, 20.8, 190631), fromAbove: st("breakHold", 16.6, 31.6, 20.2, 171069) },
+    prevClose: { grade: "weak", glyph: null, fromBelow: st("reject", 33.7, 44.3, 38.6, 55211), fromAbove: st("reject", 34.9, 45.2, 42.1, 57963) },
+    pmLow: { grade: "weak", glyph: null, fromBelow: st("reject", 36.9, 39.5, 36.8, 40162), fromAbove: st("reject", 36.1, 42.5, 39.5, 47137) },
+    pmHigh: { grade: "weak", glyph: null, fromBelow: st("breakHold", 37.1, 34.4, 36.5, 40387), fromAbove: null },
+    open: { grade: "weak", glyph: null, fromBelow: null, fromAbove: null },
+    orHigh: { grade: "weak", glyph: null, fromBelow: st("reject", 38.9, 41.0, 37.8, 52279), fromAbove: null },
+    orLow: { grade: "weak", glyph: null, fromBelow: null, fromAbove: st("reject", 39.6, 43.1, 40.4, 55123) },
+  },
+};
+const LEVELS: ChartLevels = {
+  type: "chart.levels",
+  symbol: "ROCK",
+  timeframe: "1m",
+  day: "2026-12-16",
+  pmHigh: 1.45,
+  pmLow: 1.18,
+  hod: 1.74,
+  lod: 1.17,
+  open: 1.31,
+  prevClose: 1.26,
+  openingRanges: [],
+  walls: [
+    { kind: "hvn", lo: 1.19, hi: 1.24 },
+    { kind: "poc", lo: 1.21, hi: 1.22 },
+    { kind: "hvn", lo: 1.66, hi: 1.7 },
+  ],
+  odds: ODDS,
+};
+const LULD: LuldPoint[] = [{ t: BAR0 + 30 * MIN, ref: 1.6, up: 1.84, down: 1.52 }];
+function LevelsChart() {
+  return (
+    <div data-levels-chart className="h-[clamp(260px,48vh,480px)] min-h-0 rounded-2xl bg-card p-3">
+      <CandleChart className="h-full" series={{ candles: BARS, gaps: [], profile: null, halts: [], luld: LULD }} serverLevels={LEVELS} timeframe="1m" symbol="ROCK" initialFocus={{ from: BAR0, to: BAR0 + 90 * MIN }} label="ROCK levels fixture chart" />
+    </div>
+  );
+}
+
 function Fixture() {
+  if (params.get("only") === "levels") {
+    return (
+      <main className="p-3">
+        <LevelsChart />
+      </main>
+    );
+  }
   return (
     <main className="mx-auto grid max-w-[120rem] grid-cols-[repeat(auto-fill,minmax(min(100%,22rem),1fr))] gap-3 p-3">
       <Panel id="gainers">
@@ -223,6 +278,9 @@ function Fixture() {
       </Panel>
       <Panel id="chart" wide>
         <TapeChart ma200={1.5} />
+      </Panel>
+      <Panel id="levels" wide>
+        <LevelsChart />
       </Panel>
       <Panel id="chart-off">
         <TapeChart ma200={0.9} />

@@ -84,6 +84,9 @@ export const DEFAULT_CHART_THEME: ChartTheme = {
   // The same structural tone, a touch fainter: a shelf is context under the candles, and two of
   // them (or one over the opening range) must still read as background.
   volumeShelf: "rgba(152, 162, 174, 0.07)",
+  // About twice a shelf: a wall is the strongest structure the chart draws under the candles,
+  // still a wash of the dim text tone and never a colour of its own.
+  volumeWall: "rgba(152, 162, 174, 0.13)",
   // Barely there: enough to see where the session changes, never enough to compete with candles.
   shadePre: "rgba(139, 156, 255, 0.045)",
   shadeAfter: "rgba(139, 156, 255, 0.045)",
@@ -168,6 +171,7 @@ export const LIGHT_CHART_THEME: ChartTheme = {
   levelStrong: "rgba(21, 26, 32, 0.55)",
   openingRange: "rgba(85, 96, 108, 0.08)",
   volumeShelf: "rgba(85, 96, 108, 0.07)",
+  volumeWall: "rgba(85, 96, 108, 0.12)",
   shadePre: "rgba(79, 95, 214, 0.05)",
   shadeAfter: "rgba(79, 95, 214, 0.05)",
   shadeOvernight: "rgba(85, 96, 108, 0.07)",

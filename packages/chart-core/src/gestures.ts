@@ -1,6 +1,7 @@
 import type { AlertPart } from "./alerts.ts";
 import { isOnePoint, type DrawingDraft, type DrawingKind, type DrawingPart } from "./drawings.ts";
 import { hitTest, type ChartModel, type HitRegion, type Point } from "./layout.ts";
+import type { LevelTag } from "./levelOdds.ts";
 import { autoScalePrice, followLatest, isAutoPrice, manualPrice, panSlots, scalePriceRange, shiftPriceRange, slotAt, zoom, type PriceScale, type Viewport } from "./scale.ts";
 
 // A pure gesture recognizer for the chart, shared by every renderer. It takes
@@ -199,10 +200,10 @@ export type GestureAction =
 export type HapticStyle = "selection" | "light" | "medium";
 
 /** What ctx.hitObject reports under a point. */
-export type ObjectHit = { kind: "drawing"; id: string; part: DrawingPart } | { kind: "order"; id: string; part: "drag" | "cancel" } | { kind: "place"; y: number } | AlertPart;
+export type ObjectHit = { kind: "drawing"; id: string; part: DrawingPart } | { kind: "order"; id: string; part: "drag" | "cancel" } | { kind: "place"; y: number } | { kind: "level"; tag: LevelTag } | AlertPart;
 
-/** Objects a press may drag (not the buttons). */
-const draggable = (o: ObjectHit) => o.kind !== "place" && o.kind !== "placeAlert" && !(o.kind === "order" && o.part === "cancel");
+/** Objects a press may drag (not the buttons, nor a level's odds tag, which only opens its card). */
+const draggable = (o: ObjectHit) => o.kind !== "place" && o.kind !== "placeAlert" && o.kind !== "level" && !(o.kind === "order" && o.part === "cancel");
 
 export interface GestureOptions {
   momentum?: boolean;

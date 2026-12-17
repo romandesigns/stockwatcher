@@ -472,6 +472,55 @@ export interface ChartLevels {
   prevClose: number | null;
   /** `tNs` / `endNs`: the exchange-time ns twins (newer servers; crates/chart-engine/src/wire.rs). */
   openingRanges: { day: string; t: number; tNs?: number; end: number; endNs?: number; high: number; low: number; forming: boolean }[];
+  /**
+   * Live market only (`levels.odds.v1`, crates/server/src/level_odds.rs): today's volume walls,
+   * the key-levels research's high-volume nodes and point of control, computed by the server.
+   */
+  walls?: VolumeWall[];
+  /** Live market only (`levels.odds.v1`): the research's measured odds per line (levelOdds.ts). */
+  odds?: LevelOddsTable;
+}
+
+/** A volume wall (`levels.odds.v1`): "hvn" a high-volume node, "poc" the point of control. */
+export interface VolumeWall {
+  kind: "hvn" | "poc";
+  lo: number;
+  hi: number;
+}
+
+/** The chart lines the research measured (crates/server/src/level_odds.rs `OddsWire.levels`). */
+export type OddsLevelId = "pmHigh" | "pmLow" | "open" | "prevClose" | "orHigh" | "orLow" | "luldUp" | "luldDown" | "hvn" | "poc";
+
+/** How price behaved when it came to a level from one side, on the research's sealed days. */
+export interface OddsStat {
+  /** "reject": turned back; "breakHold": broke through and held. */
+  outcome: "reject" | "breakHold";
+  /** Percent of tests with that outcome at this level. */
+  rate: number;
+  /** The same at random lines placed the same way. */
+  random: number;
+  /** The same at random lines of this kind and width (the honest comparison for zones). */
+  sameKind: number;
+  /** Tests behind `rate`. */
+  tests: number;
+}
+
+export interface LevelOdds {
+  /** "strong": beat random lines on the training years and the sealed test; "weak": did not. */
+  grade: "strong" | "weak";
+  /** A strong level's mark on the chart. */
+  glyph: "bounce" | "wall" | null;
+  /** Price came up to it from under it (null: not measured from this side). */
+  fromBelow: OddsStat | null;
+  fromAbove: OddsStat | null;
+}
+
+export interface LevelOddsTable {
+  /** Sealed trading days behind the figures, and their range. */
+  days: number;
+  from: string;
+  to: string;
+  levels: Partial<Record<OddsLevelId, LevelOdds>>;
 }
 
 /**

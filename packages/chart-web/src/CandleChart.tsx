@@ -29,6 +29,9 @@ import {
   hitTest,
   paneIdsOf,
   serverKeyLevels,
+  levelTagAt,
+  levelTags,
+  oddsCard,
   parseLayers,
   type ChartLayers,
   type Halt,
@@ -128,6 +131,7 @@ import { BrokerNotice } from "./AccountBadge.tsx";
 import { HoldRing } from "./HoldRing.tsx";
 import { QuickAlertCard, type QuickAlertDraft } from "./QuickAlertCard.tsx";
 import { PositionPlanCard } from "./PositionPlanCard.tsx";
+import { LevelOddsCard } from "./LevelOddsCard.tsx";
 import { Tip, TooltipProvider } from "./ui/tooltip.tsx";
 import { TradeMenu, TRADE_MENU_SIZES } from "./TradeMenu.tsx";
 import { PRICE_SCALE_LABELS, PriceAxisMenu } from "./PriceAxisMenu.tsx";
@@ -548,6 +552,8 @@ export function CandleChart({
   const [drag, setDrag] = useState<DragState | null>(null);
   const [ticket, setTicket] = useState<{ open: boolean; at: { x: number; y: number } | null; price: number | null }>({ open: false, at: null, price: null });
   const [cursor, setCursor] = useState<string | undefined>(undefined);
+  // The level tag under the mouse (levels.odds.v1): its card shows while hovered.
+  const [hoverLevel, setHoverLevel] = useState<string | null>(null);
   const gesturesRef = useRef<GestureController | null>(null);
   const [ownInspect, setOwnInspect] = useState<number | null>(null);
   const controlled = onInspectChange !== undefined;
@@ -619,9 +625,12 @@ export function CandleChart({
       luld: layers.luld ? (series?.luld ?? []) : [],
       fills: layers.fills ? fills : [],
       shelves: shownShelves(layers, volumeShelves),
+      // Live only (`levels.odds.v1`): the server's volume walls and the research's odds.
+      walls: layers.walls ? (serverLevels?.walls ?? []) : [],
+      odds: serverLevels?.odds ?? null,
       now,
     }),
-    [levels, ranges, zones, layers, series, fills, volumeShelves, now],
+    [levels, ranges, zones, layers, series, fills, volumeShelves, now, serverLevels],
   );
   const orders = useMemo(() => (trading?.state?.orders ?? []).filter((o) => o.symbol === symbol && isWorking(o)), [trading?.state, symbol]);
   const position = useMemo(() => trading?.state?.positions.find((p) => p.symbol === symbol) ?? null, [trading?.state, symbol]);
@@ -798,6 +807,9 @@ export function CandleChart({
       const a = hitAlert(m, alertLayer, x, y, tol, touch);
       if (a) return a;
     }
+    // A level's odds tag (levels.odds.v1): a tap pins its card, a hover shows it.
+    const lt = levelTagAt(m, context, x, y, touch ? 8 : 0);
+    if (lt) return { kind: "level", tag: lt };
     if (!visibility.drawings) return null;
     const d = hitDrawing(m, drawings, x, y, tol, selectedDrawing);
     return d ? { kind: "drawing", ...d } : null;
@@ -907,9 +919,12 @@ export function CandleChart({
           setTool(null);
           break;
         }
-        case "select":
-          setSelected(a.target);
+        case "select": {
+          const t = a.target;
+          // A second tap on the same level's tag closes its card.
+          setSelected(t?.kind === "level" && selected?.kind === "level" && selected.tag.id === t.tag.id ? null : t);
           break;
+        }
         case "objectDrag":
           onObjectDrag(a, m);
           break;
@@ -1023,6 +1038,7 @@ export function CandleChart({
     // Mouse cursor: what a press here would do.
     if (extra.pointerType === "mouse" && (type === "move" || type === "down" || type === "up")) {
       const hit = ctx.hitObject?.(p.x, p.y, false) ?? null;
+      setHoverLevel(type === "move" && hit?.kind === "level" ? hit.tag.id : null);
       setCursor(
         gestures.state === "paneResize" || (gestures.state === "idle" && hitTest(model, p.x, p.y).region === "paneBorder")
           ? "row-resize"
@@ -1034,7 +1050,7 @@ export function CandleChart({
               ? hit.kind === "order" && hit.part === "cancel"
                 ? "pointer"
                 : "ns-resize"
-              : hit?.kind === "place" || hit?.kind === "placeAlert"
+              : hit?.kind === "place" || hit?.kind === "placeAlert" || hit?.kind === "level"
                 ? "pointer"
                 : hit?.kind === "drawing"
                   ? hit.part === "body"
@@ -1131,6 +1147,7 @@ export function CandleChart({
       stopSlide();
       setMeasurement(null);
     }
+    if (type === "leave") setHoverLevel(null);
     if (type === "down" && (kind !== "mouse" || e.button === 0)) e.currentTarget.setPointerCapture(e.pointerId);
     // shiftKey: Shift+drag measures.
     feed(type, e, { pointerId: e.pointerId, pointerType: kind, button: e.button, shiftKey: e.shiftKey });
@@ -1211,6 +1228,10 @@ export function CandleChart({
   const selectedDrawingObj = selected?.kind === "drawing" ? drawings.find((d) => d.id === selected.id) : undefined;
   // The selected position tool, if any: its plan card shows over the chart.
   const selectedPosition = selected?.kind === "drawing" ? drawings.find((d) => d.id === selected.id && isPositionKind(d.kind)) : undefined;
+  // The odds card: the tapped (pinned) level's, else the hovered one's, at its tag as drawn now.
+  const oddsId = selected?.kind === "level" ? selected.tag.id : hoverLevel;
+  const oddsTag = oddsId && context.odds ? (levelTags(model, context).find((t) => t.id === oddsId) ?? null) : null;
+  const oddsShown = oddsTag ? { tag: oddsTag, card: oddsCard(context.odds, oddsTag) } : null;
   const placeBracket = (d: Drawing) => {
     const plan = positionPlan(d);
     if (!trading || !plan.valid) return;
@@ -1593,6 +1614,17 @@ export function CandleChart({
           onChange={(d) => setDrawings(drawings.map((x) => (x.id === d.id ? d : x)))}
           onPlace={trading ? () => placeBracket(selectedPosition) : undefined}
           account={trading?.state}
+        />
+      )}
+      {oddsShown?.card && (
+        <LevelOddsCard
+          card={oddsShown.card}
+          className="absolute z-[6]"
+          // Left of its tag, vertically on it, kept inside the plot.
+          style={{
+            left: Math.max(4, oddsShown.tag.x - 240 - 8),
+            top: Math.max(model.geometry.plot.y + 4, Math.min(model.geometry.plot.y + model.geometry.plot.h - 132, oddsShown.tag.y - 20)),
+          }}
         />
       )}
       {trading && (

@@ -9,7 +9,8 @@ import { withAlpha } from "./theme.ts";
 import { lowerBound } from "./store.ts";
 import { formatEtDateKey, sessionBands, sessionOf, tradingDayOf, type EtDate } from "./time.ts";
 import type { OrderRole, OrderSide } from "./trading.ts";
-import type { ChartLevels, Halt, LuldPoint, SessionRef } from "./types.ts";
+import type { ChartLevels, Halt, LevelOddsTable, LuldPoint, OddsLevelId, SessionRef, VolumeWall } from "./types.ts";
+import { GLYPH_TAG_PX, WEAK_LEVEL_ALPHA, layoutGlyph, layoutVolumeWalls, luldTags, oddsOf, scaleAlpha, sideOf, wallTags, type LevelTag } from "./levelOdds.ts";
 
 // Context layers for small-cap day trading (owner, 2026-10-17): the levels
 // traders watch (premarket high/low, high/low of day, the open, yesterday's
@@ -34,9 +35,9 @@ import type { ChartLevels, Halt, LuldPoint, SessionRef } from "./types.ts";
 // chart only (the bands, their "Volume shelf" label and the shelf caption above a chart); Runners
 // rows and shelf notifications have their own switches.
 
-export type LayerId = "profile" | "halts" | "luld" | "premarket" | "dayRange" | "open" | "openingRange" | "shelves" | "autoZones" | "prevClose" | "lastPrice" | "fills";
+export type LayerId = "profile" | "halts" | "luld" | "premarket" | "dayRange" | "open" | "openingRange" | "shelves" | "walls" | "autoZones" | "prevClose" | "lastPrice" | "fills";
 
-export const LAYER_IDS: readonly LayerId[] = ["profile", "halts", "luld", "premarket", "dayRange", "open", "openingRange", "shelves", "autoZones", "prevClose", "lastPrice", "fills"];
+export const LAYER_IDS: readonly LayerId[] = ["profile", "halts", "luld", "premarket", "dayRange", "open", "openingRange", "shelves", "walls", "autoZones", "prevClose", "lastPrice", "fills"];
 
 /**
  * The layers a chart can show. "profile" is the session profile drawn inside
@@ -56,6 +57,7 @@ export const LAYER_INFO: Readonly<Record<LayerId, { name: string; description: s
   open: { name: "Open", description: "First regular-session price" },
   openingRange: { name: "Opening range", description: "First candle's high–low, to the close" },
   shelves: { name: "Volume shelves", description: "Price bands where heavy volume traded" },
+  walls: { name: "Volume walls", description: "Today's heaviest-traded prices, rarely broken" },
   autoZones: { name: "Supply / demand zones", description: "Held ~6 in 10 retests, ~5 in 10 at random levels" },
   prevClose: { name: "Previous close", description: "The prior trading day's close" },
   lastPrice: { name: "Last price line", description: "A dotted line at the last price, across the chart" },
@@ -101,6 +103,12 @@ export const LAYER_SWATCHES: Readonly<Record<LayerId, IconDef>> = {
     { d: "M2 5h20v6H2z", paint: "fill", role: "secondary" },
     { d: "M4 7h8M4 9h5", role: "primary" },
   ]),
+  // The wall's wash (secondary) and its brick courses (primary), price stopping under it.
+  walls: swatch([
+    { d: "M2 2h20v6H2z", paint: "fill", role: "secondary" },
+    { d: "M2 5h20M9 2v3M15 5v3", role: "primary" },
+    PRICE("M3 14 8 11l4 1.5 4-3"),
+  ]),
   // A supply band above and a demand band below (their hues are the meaning), price between them.
   autoZones: swatch([
     { d: "M2 2h20v4H2z", paint: "fill", role: "primary", hue: "critical" },
@@ -125,7 +133,7 @@ export type ChartLayers = Readonly<Record<LayerId, boolean>>;
  * active"): a box over the whole session is too much to impose on everyone.
  * A stored set from before a layer existed falls back to these (parseLayers).
  */
-export const DEFAULT_LAYERS: ChartLayers = { profile: true, halts: true, luld: true, premarket: true, dayRange: true, open: false, openingRange: false, shelves: true, autoZones: false, prevClose: true, lastPrice: true, fills: true };
+export const DEFAULT_LAYERS: ChartLayers = { profile: true, halts: true, luld: true, premarket: true, dayRange: true, open: false, openingRange: false, shelves: true, walls: true, autoZones: false, prevClose: true, lastPrice: true, fills: true };
 
 export function parseLayers(raw: unknown): ChartLayers {
   const out: Record<LayerId, boolean> = { ...DEFAULT_LAYERS };
@@ -296,6 +304,13 @@ export interface ContextLayer {
   shelves?: readonly VolumeShelf[];
   /** Automatic supply/demand zones (autoZones.ts); absent or empty when the layer is off. */
   autoZones?: readonly AutoZone[];
+  /** Today's volume walls from the server (`levels.odds.v1`); absent or empty when the layer is off. */
+  walls?: readonly VolumeWall[];
+  /**
+   * The research's odds per line (`levels.odds.v1`, levelOdds.ts): strong lines heavier with a
+   * glyph, weak ones fainter, every measured tag tappable. Absent: everything draws as before.
+   */
+  odds?: LevelOddsTable | null;
   /** The clock, for an ongoing halt's length and the right end of open spans. */
   now: number | null;
 }
@@ -367,7 +382,9 @@ function duration(ms: number): string {
  * far as the session will. No label: the Levels menu swatch is its key, and
  * a word inside the box would sit under the candles it frames.
  */
-export function layoutOpeningRanges(model: ChartModel, ranges: readonly OpeningRange[], theme: ChartTheme): DisplayList {
+export function layoutOpeningRanges(model: ChartModel, ranges: readonly OpeningRange[], theme: ChartTheme, odds?: LevelOddsTable | null): DisplayList {
+  // Both edges tested weak in the research (levelOdds.ts): the box is drawn fainter.
+  const fill = oddsOf(odds, "orHigh")?.grade === "weak" ? scaleAlpha(theme.openingRange, WEAK_LEVEL_ALPHA + 0.25) : theme.openingRange;
   const out: DisplayList = [];
   const price = model.price;
   if (!price || !ranges.length) return out;
@@ -386,7 +403,7 @@ export function layoutOpeningRanges(model: ChartModel, ranges: readonly OpeningR
     const yBottom = Math.min(plot.y + plot.h, priceY(price, r.low));
     if (yBottom < plot.y || yTop > plot.y + plot.h) continue;
     // A doji-flat first candle (high = low) still gets a visible 1 px band.
-    out.push({ kind: "rect", x: x0, y: yTop, w: x1 - x0, h: Math.max(1, yBottom - yTop), fill: theme.openingRange, layer: "background" });
+    out.push({ kind: "rect", x: x0, y: yTop, w: x1 - x0, h: Math.max(1, yBottom - yTop), fill, layer: "background" });
   }
   return out;
 }
@@ -421,14 +438,20 @@ export function layoutHalts(model: ChartModel, halts: readonly Halt[], now: numb
   return out;
 }
 
-/** LULD bands as stepped dashed lines, with the current pair tagged at the right edge. */
-export function layoutLuld(model: ChartModel, luld: readonly LuldPoint[], theme: ChartTheme): DisplayList {
+/**
+ * LULD bands as stepped dashed lines, with the current pair tagged at the right edge. With odds
+ * (`levels.odds.v1`) the current pair is drawn heavier and its tags carry the bounce glyph: the
+ * research found price turned back at the bands far more often than at random lines.
+ */
+export function layoutLuld(model: ChartModel, luld: readonly LuldPoint[], theme: ChartTheme, odds?: LevelOddsTable | null): DisplayList {
   const out: DisplayList = [];
   const price = model.price;
   if (!price || !luld.length) return out;
   const plot = model.geometry.plot;
   const right = plot.x + plot.w;
+  const strong = (id: OddsLevelId) => oddsOf(odds, id)?.grade === "strong";
   for (const key of ["up", "down"] as const) {
+    const heavy = strong(key === "up" ? "luldUp" : "luldDown");
     for (let i = 0; i < luld.length; i++) {
       const p = luld[i]!;
       const v = p[key];
@@ -438,37 +461,41 @@ export function layoutLuld(model: ChartModel, luld: readonly LuldPoint[], theme:
       const x1 = next ? Math.min(right, xOfT(model, next.t)) : right;
       if (x1 <= plot.x || x0 >= right) continue;
       const y = priceY(price, v);
-      out.push({ kind: "line", x1: x0, y1: y, x2: x1, y2: y, stroke: theme.luld, lineWidth: 1.25, dash: [4, 3], clip: plot, layer: "overlay" });
+      // The band in force now is the one the odds are about.
+      const lw = heavy && !next ? 2 : 1.25;
+      out.push({ kind: "line", x1: x0, y1: y, x2: x1, y2: y, stroke: theme.luld, lineWidth: lw, dash: [4, 3], clip: plot, layer: "overlay" });
       const nv = next?.[key];
       if (next && nv !== null && nv !== undefined && x1 < right) out.push({ kind: "line", x1, y1: y, x2: x1, y2: priceY(price, nv), stroke: theme.luld, lineWidth: 1.25, dash: [4, 3], clip: plot, layer: "overlay" });
     }
   }
-  const cur = luld[luld.length - 1]!;
-  if (cur.up !== null && cur.down !== null) {
-    const fs = model.options.fontSize;
-    for (const [v, arrow] of [[cur.up, "▲"], [cur.down, "▼"]] as const) {
-      const raw = priceY(price, v);
-      // A band outside the visible range (±10% usually is, zoomed in) is pinned to the
-      // nearest edge with an arrow, so the limit is always readable.
-      const off = raw < plot.y + 8 ? "↑ " : raw > plot.y + plot.h - 8 ? "↓ " : "";
-      const y = Math.min(plot.y + plot.h - 10, Math.max(plot.y + 10 + model.options.topRightInset, raw));
-      const text = `${off}LULD ${arrow} ${formatPrice(v)}`;
-      const w = Math.ceil(text.length * fs * 0.62) + 10;
-      out.push({ kind: "rect", x: right - w - 4, y: y - 8, w, h: 16, radius: 3, fill: theme.crosshairLabelBg, layer: "axes" });
-      out.push({ kind: "text", x: right - w / 2 - 4, y, text, fill: theme.luldText, fontSize: fs, fontFamily: theme.fontMono, fontWeight: 600, align: "center", baseline: "middle", layer: "axes" });
-    }
+  const fs = model.options.fontSize;
+  for (const t of luldTags(model, luld, !!odds)) {
+    const glyph = oddsOf(odds, t.id)?.glyph;
+    out.push({ kind: "rect", x: t.x, y: t.y, w: t.w, h: t.h, radius: 3, fill: theme.crosshairLabelBg, layer: "axes" });
+    if (glyph) out.push(...layoutGlyph(glyph, t.id === "luldDown", t.x + 5, t.y + t.h / 2, theme.luldText));
+    const tx = glyph ? t.x + GLYPH_TAG_PX + (t.w - GLYPH_TAG_PX) / 2 : t.x + t.w / 2;
+    out.push({ kind: "text", x: tx, y: t.y + t.h / 2, text: t.text, fill: theme.luldText, fontSize: fs, fontFamily: theme.fontMono, fontWeight: 600, align: "center", baseline: "middle", layer: "axes" });
   }
   return out;
 }
 
-/** Key levels as quiet dashed lines with a label at the left edge; labels that would collide shift right. */
-export function layoutKeyLevels(model: ChartModel, levels: readonly KeyLevel[], theme: ChartTheme): DisplayList {
-  const out: DisplayList = [];
-  const price = model.price;
-  if (!price) return out;
+/** A key level's tag as placed at the right end of its line (layoutKeyLevels, keyLevelTags). */
+interface PlacedLevel {
+  level: KeyLevel;
+  y: number;
+  x: number;
+  w: number;
+  text: string;
+}
+
+const KEY_LEVEL_ODDS: Partial<Record<KeyLevelId, OddsLevelId>> = { pmHigh: "pmHigh", pmLow: "pmLow", open: "open", prevClose: "prevClose" };
+
+function placeKeyLevels(model: ChartModel, levels: readonly KeyLevel[]): { placed: PlacedLevel[]; above: KeyLevel[]; below: KeyLevel[] } {
+  const price = model.price!;
   const plot = model.geometry.plot;
   const fs = model.options.fontSize;
-  const placed: { y: number; x1: number }[] = [];
+  const placedY: { y: number; x1: number }[] = [];
+  const placed: PlacedLevel[] = [];
   // Levels off the visible range are pinned to the nearest edge as tags (no line), with an
   // arrow, so the day's high is never out of mind just because the view is zoomed in.
   const above: KeyLevel[] = [];
@@ -483,17 +510,63 @@ export function layoutKeyLevels(model: ChartModel, levels: readonly KeyLevel[], 
       below.push(l);
       continue;
     }
-    const strong = l.id === "hod" || l.id === "lod";
-    out.push({ kind: "line", x1: plot.x, y1: y, x2: plot.x + plot.w, y2: y, stroke: strong ? theme.levelStrong : theme.level, lineWidth: 1, dash: strong ? [6, 3] : [2, 3], layer: "grid" });
     // Labels sit at the right end of their line (the left edge is where the drawing tools
     // usually float); labels that would collide step left.
     const text = `${l.label} ${formatPrice(l.price)}`;
     const w = Math.ceil(text.length * fs * 0.62) + 10;
     let x = plot.x + plot.w - w - 4;
-    for (const p of placed) if (Math.abs(p.y - y) < fs + 6 && x + w > p.x1 - 4) x = p.x1 - 4 - w;
-    placed.push({ y, x1: x });
+    for (const p of placedY) if (Math.abs(p.y - y) < fs + 6 && x + w > p.x1 - 4) x = p.x1 - 4 - w;
+    placedY.push({ y, x1: x });
+    placed.push({ level: l, y, x, w, text });
+  }
+  return { placed, above, below };
+}
+
+/** The tags of the on-screen key levels the research measured (hit-testing and the card). */
+export function keyLevelTags(model: ChartModel, levels: readonly KeyLevel[], odds: LevelOddsTable | null | undefined): LevelTag[] {
+  if (!model.price || !odds) return [];
+  const last = lastCandleClose(model);
+  const out: LevelTag[] = [];
+  for (const p of placeKeyLevels(model, levels).placed) {
+    const id = KEY_LEVEL_ODDS[p.level.id];
+    if (!id || !oddsOf(odds, id)) continue;
+    out.push({ id, x: p.x, y: p.y - 8, w: p.w, h: 16, lo: p.level.price, hi: p.level.price, side: sideOf(p.level.price, p.level.price, last) });
+  }
+  return out;
+}
+
+const lastCandleClose = (model: ChartModel): number | null => {
+  for (let i = model.slots.length - 1; i >= 0; i--) {
+    const s = model.slots[i]!;
+    if (s.kind === "candle") return s.candle.c;
+  }
+  return null;
+};
+
+/**
+ * Key levels as quiet dashed lines with a label at the left edge; labels that would collide shift
+ * right. With odds (`levels.odds.v1`) a line the research found no better than random (or worse)
+ * is drawn at half strength, line and label: it is still there, it just does not shout.
+ */
+export function layoutKeyLevels(model: ChartModel, levels: readonly KeyLevel[], theme: ChartTheme, odds?: LevelOddsTable | null): DisplayList {
+  const out: DisplayList = [];
+  const price = model.price;
+  if (!price) return out;
+  const plot = model.geometry.plot;
+  const fs = model.options.fontSize;
+  const { placed, above, below } = placeKeyLevels(model, levels);
+  const weak = (l: KeyLevel) => {
+    const id = KEY_LEVEL_ODDS[l.id];
+    return !!id && oddsOf(odds, id)?.grade === "weak";
+  };
+  for (const { level: l, y, x, w, text } of placed) {
+    const strong = l.id === "hod" || l.id === "lod";
+    const k = weak(l) ? WEAK_LEVEL_ALPHA : 1;
+    const stroke = strong ? theme.levelStrong : theme.level;
+    out.push({ kind: "line", x1: plot.x, y1: y, x2: plot.x + plot.w, y2: y, stroke: k === 1 ? stroke : scaleAlpha(stroke, k), lineWidth: 1, dash: strong ? [6, 3] : [2, 3], layer: "grid" });
+    const fill = strong ? theme.text : theme.textDim;
     out.push({ kind: "rect", x, y: y - 8, w, h: 16, radius: 3, fill: withAlpha(theme.crosshairLabelBg, 0.92), layer: "axes" });
-    out.push({ kind: "text", x: x + 5, y, text, fill: strong ? theme.text : theme.textDim, fontSize: fs, fontFamily: theme.fontMono, fontWeight: 500, align: "left", baseline: "middle", layer: "axes" });
+    out.push({ kind: "text", x: x + 5, y, text, fill: k === 1 ? fill : scaleAlpha(fill, 0.7), fontSize: fs, fontFamily: theme.fontMono, fontWeight: 500, align: "left", baseline: "middle", layer: "axes" });
   }
   // Off-screen levels: a row of tags along the edge, right-aligned like the line labels, and one
   // row in from the edge so they never sit on a LULD tag pinned to the same edge.
@@ -512,6 +585,29 @@ export function layoutKeyLevels(model: ChartModel, levels: readonly KeyLevel[], 
   edge(above.reverse(), plot.y + 30 + model.options.topRightInset, "↑");
   edge(below, plot.y + plot.h - 30, "↓");
   return out;
+}
+
+/**
+ * Every tag the odds card can open, as drawn: the key levels', the current LULD pair's and the
+ * volume walls'. Empty without odds.
+ */
+export function levelTags(model: ChartModel, ctx: Pick<ContextLayer, "levels" | "luld" | "walls" | "odds">): LevelTag[] {
+  if (!ctx.odds || !model.price) return [];
+  const keys = keyLevelTags(model, ctx.levels, ctx.odds);
+  const luld = luldTags(model, ctx.luld, true).filter((t) => oddsOf(ctx.odds, t.id));
+  const taken = [...placeKeyLevels(model, ctx.levels).placed.map((p) => ({ x: p.x, y: p.y - 8, w: p.w, h: 16 })), ...luld];
+  const walls = wallTags(model, ctx.walls ?? [], taken).filter((t) => oddsOf(ctx.odds, t.id));
+  return [...keys, ...luld, ...walls];
+}
+
+/** The tag under a point (tol px of slack for a finger), or null. */
+export function levelTagAt(model: ChartModel, ctx: Pick<ContextLayer, "levels" | "luld" | "walls" | "odds">, x: number, y: number, tol = 0): LevelTag | null {
+  const tags = levelTags(model, ctx);
+  for (let i = tags.length - 1; i >= 0; i--) {
+    const t = tags[i]!;
+    if (x >= t.x - tol && x <= t.x + t.w + tol && y >= t.y - tol / 2 && y <= t.y + t.h + tol / 2) return t;
+  }
+  return null;
 }
 
 /** Fill markers: a buy is an up-arrow whose tip touches the fill price from below, a sell a down-arrow from above. */
@@ -535,7 +631,22 @@ export function layoutFills(model: ChartModel, fills: readonly FillMark[], theme
 }
 
 export function layoutContext(model: ChartModel, ctx: ContextLayer, theme: ChartTheme): DisplayList {
-  return [...layoutOpeningRanges(model, ctx.openingRanges ?? [], theme), ...layoutVolumeShelves(model, ctx.shelves ?? [], theme), ...layoutAutoZones(model, ctx.autoZones ?? [], theme), ...layoutHalts(model, ctx.halts, ctx.now, theme), ...layoutKeyLevels(model, ctx.levels, theme), ...layoutLuld(model, ctx.luld, theme), ...layoutFills(model, ctx.fills, theme)];
+  const odds = ctx.odds ?? null;
+  // Walls' tags step left past the key levels' and LULD tags, which keep their places.
+  const walls = ctx.walls?.length && model.price ? ctx.walls : [];
+  const wallTagList = walls.length
+    ? wallTags(model, walls, [...placeKeyLevels(model, ctx.levels).placed.map((p) => ({ x: p.x, y: p.y - 8, w: p.w, h: 16 })), ...luldTags(model, ctx.luld, !!odds)])
+    : [];
+  return [
+    ...layoutOpeningRanges(model, ctx.openingRanges ?? [], theme, odds),
+    ...layoutVolumeShelves(model, ctx.shelves ?? [], theme),
+    ...layoutVolumeWalls(model, walls, wallTagList, theme),
+    ...layoutAutoZones(model, ctx.autoZones ?? [], theme),
+    ...layoutHalts(model, ctx.halts, ctx.now, theme),
+    ...layoutKeyLevels(model, ctx.levels, theme, odds),
+    ...layoutLuld(model, ctx.luld, theme, odds),
+    ...layoutFills(model, ctx.fills, theme),
+  ];
 }
 
 /** Today's trading-day key of a time, for grouping fills in a trade list. */

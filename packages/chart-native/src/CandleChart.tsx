@@ -19,6 +19,9 @@ import {
   paneIdsOf,
   keyLevels,
   serverKeyLevels,
+  levelTagAt,
+  levelTags,
+  oddsCard,
   openingRanges,
   autoZones,
   type SessionRef,
@@ -121,6 +124,7 @@ import { recordPicture } from "./drawSkia.ts";
 import { CandleInspector } from "./CandleInspector.tsx";
 import { DrawingToolbox } from "./DrawingToolbox.tsx";
 import { PositionPlanPanel } from "./PositionPlanPanel.tsx";
+import { LevelOddsPanel } from "./LevelOddsPanel.tsx";
 import { BrokerNotice } from "./AccountBadge.tsx";
 import { AxisSheet, IndicatorSheet, LayersSheet, OrderTicketSheet, QUICK_TRADE_SIZES, QuickTradeSheet, SCALE_LABELS } from "./sheets.tsx";
 import { useTween } from "./useTween.ts";
@@ -520,9 +524,12 @@ export function CandleChart({
       luld: layers.luld ? (series?.luld ?? []) : [],
       fills: layers.fills ? fills : [],
       shelves: shownShelves(layers, volumeShelves),
+      // Live only (`levels.odds.v1`): the server's volume walls and the research's odds.
+      walls: layers.walls ? (serverLevels?.walls ?? []) : [],
+      odds: serverLevels?.odds ?? null,
       now: clockNow,
     }),
-    [levels, ranges, zones, layers, series, fills, volumeShelves, clockNow],
+    [levels, ranges, zones, layers, series, fills, volumeShelves, clockNow, serverLevels],
   );
   const orders = useMemo(() => (trading?.state?.orders ?? []).filter((o) => o.symbol === symbol && isWorking(o)), [trading?.state, symbol]);
   const position = useMemo(() => trading?.state?.positions.find((p) => p.symbol === symbol) ?? null, [trading?.state, symbol]);
@@ -626,6 +633,9 @@ export function CandleChart({
         const a = hitAlert(m, alertLayer, x, y, tol, touch);
         if (a) return a;
       }
+      // A level's odds tag (levels.odds.v1): a tap opens its card.
+      const lt = levelTagAt(m, context, x, y, touch ? 10 : 0);
+      if (lt) return { kind: "level", tag: lt };
       if (!visibility.drawings) return null;
       const d = hitDrawing(m, drawings, x, y, tol, selectedDrawing);
       return d ? { kind: "drawing", ...d } : null;
@@ -714,9 +724,12 @@ export function CandleChart({
           setTool(null);
           break;
         }
-        case "select":
-          setSelected(a.target);
+        case "select": {
+          const t = a.target;
+          // A second tap on the same level's tag closes its card.
+          setSelected(t?.kind === "level" && selected?.kind === "level" && selected.tag.id === t.tag.id ? null : t);
           break;
+        }
         case "objectDrag":
           onObjectDrag(a, m);
           break;
@@ -949,6 +962,9 @@ export function CandleChart({
 
   const selectedDrawingObj = selected?.kind === "drawing" ? drawings.find((d) => d.id === selected.id) : undefined;
   const selectedPosition = selected?.kind === "drawing" ? drawings.find((d) => d.id === selected.id && isPositionKind(d.kind)) : undefined;
+  // The tapped level's odds card, at its tag as drawn now (gone when the tag scrolls away).
+  const oddsTag = selected?.kind === "level" && context.odds ? (levelTags(model, context).find((t) => t.id === selected.tag.id) ?? null) : null;
+  const oddsShown = oddsTag ? oddsCard(context.odds, oddsTag) : null;
   const placeBracket = (d: Drawing) => {
     const plan = positionPlan(d);
     if (!trading || !plan.valid) return;
@@ -1132,6 +1148,18 @@ export function CandleChart({
           <Text pointerEvents="none" accessibilityRole="text" numberOfLines={1} style={[s.indicatorNote, { left: model.geometry.plot.x + 6, top: model.geometry.plot.y + model.geometry.plot.h - 24, maxWidth: Math.max(0, model.geometry.plot.w - 64) }]}>
             Indicators need a server update
           </Text>
+        )}
+        {oddsTag && oddsShown && (
+          <LevelOddsPanel
+            card={oddsShown}
+            // Left of its tag when there is room (an unfolded Fold), else across the plot's top.
+            style={[
+              { position: "absolute", zIndex: 6 },
+              oddsTag.x - 244 >= model.geometry.plot.x
+                ? { left: oddsTag.x - 244, top: Math.max(model.geometry.plot.y + 4, Math.min(model.geometry.plot.y + model.geometry.plot.h - 140, oddsTag.y - 24)) }
+                : { left: model.geometry.plot.x + 6, top: oddsTag.y > model.geometry.plot.y + model.geometry.plot.h / 2 ? model.geometry.plot.y + 6 : model.geometry.plot.y + model.geometry.plot.h - 146, maxWidth: model.geometry.plot.w - 12 },
+            ]}
+          />
         )}
         {isPannedBack(vp) && (
           <Animated.View

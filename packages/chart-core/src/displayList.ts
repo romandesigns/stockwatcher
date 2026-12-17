@@ -224,6 +224,12 @@ export interface ChartTheme {
    */
   volumeShelf: string;
   /**
+   * A volume wall (levelOdds.ts layoutVolumeWalls): today's heaviest-traded price bands, a
+   * structural wash a step stronger than a shelf (the research found price rarely breaks them),
+   * never the accent, never a stroke.
+   */
+  volumeWall: string;
+  /**
    * Faint backgrounds behind candles outside the regular session, so the
    * session a candle belongs to is visible in the chart itself. Regular
    * hours stay the plain background: it is the normal state.
