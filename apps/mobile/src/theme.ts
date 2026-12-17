@@ -1,6 +1,6 @@
 import { ICON_SECONDARY_OPACITY } from "@stockwatcher/chart-core";
 import { liveTheme, themed } from "@stockwatcher/chart-native";
-import { paletteFor, SYSTEM_NAV_BAR, type Palette } from "@stockwatcher/shared";
+import { paletteFor, type Palette } from "@stockwatcher/shared";
 import { Platform } from "react-native";
 
 // Design tokens, mirroring apps/web/src/index.css `:root`. Change both
@@ -21,11 +21,12 @@ import { Platform } from "react-native";
 export const colors: Palette = themed(() => paletteFor(liveTheme().dark ? "dark" : "light"));
 
 /**
- * Android's system navigation bar under the app (ui/SystemNavBar.tsx): the accent's deepest shade,
- * the same in both themes, with white buttons (owner, 2026-12-16). Not a 60/30/10 surface of the
- * app itself: it is the base the app sits on, like the phone's own chrome.
+ * Android's system navigation bar under the app (ui/SystemNavBar.tsx): the tab bar's surface
+ * (bgPanel) one step lighter, which is the row surface: #1c222a dark, #ffffff light (owner,
+ * 2026-12-16: "the same colour as the tab bar but a little lighter"). Follows the theme; the bar's
+ * buttons are drawn light on the dark band and dark on the light one.
  */
-export const systemNavBar = SYSTEM_NAV_BAR;
+export const systemNavBar = (): string => colors.bgRow;
 
 /** iOS draws its keyboard light or dark; it follows the app's theme, not only the OS setting. */
 export const keyboardAppearance = (): "dark" | "light" => (liveTheme().dark ? "dark" : "light");
