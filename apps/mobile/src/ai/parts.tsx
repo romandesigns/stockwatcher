@@ -1,5 +1,5 @@
 import { Icon, themed, UI, useThemeVersion, type IconProps } from "@stockwatcher/chart-native";
-import { aiChgTone, aiFill, aiMarkTone, aiModelTag, type AiChannel, type AiPanelMessage, type AiPickState, type AiPickWire, type AiReasonWire } from "@stockwatcher/shared";
+import { aiCheck, aiChgTone, aiFill, aiMarkTone, aiModelTag, aiPct, type AiChannel, type AiPanelMessage, type AiPickState, type AiPickWire, type AiReasonWire } from "@stockwatcher/shared";
 import { useCallback, useSyncExternalStore } from "react";
 import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
 
@@ -62,12 +62,41 @@ export function chgColor(chg: number | null | undefined): string {
   return t === "good" ? UI.good : t === "critical" ? UI.critical : UI.textDim;
 }
 
-/** The odds bar: the top pick's spends the accent, every other one stays neutral. */
+/** The odds bar: the top pick's spends the accent (its track a step off the raised row), every other one stays neutral. */
 export function OddsBar({ prob, top, height = 4, style }: { prob: number | null; top: boolean; height?: number; style?: StyleProp<ViewStyle> }) {
   useThemeVersion();
   return (
-    <View style={[styles.track, { height, borderRadius: height / 2 }, style]}>
+    <View style={[styles.track, { height, borderRadius: height / 2 }, top && { backgroundColor: UI.row }, style]}>
       <View style={{ width: `${aiFill(prob) * 100}%`, height, borderRadius: height / 2, backgroundColor: top ? UI.accent : UI.textFaint }} />
+    </View>
+  );
+}
+
+/**
+ * What the AI said against what happened: two bars on one scale, above the picks, so its odds are
+ * never read without their record. The figures are the server's (ai.panel `check`).
+ */
+export function CheckBars({ panel }: { panel: AiPanelMessage | null }) {
+  useThemeVersion();
+  const c = aiCheck(panel);
+  if (!c) return null;
+  return (
+    <View style={styles.check} accessible accessibilityLabel={`The AI said ${aiPct(c.said)}, it happened ${aiPct(c.happened)}. ${c.caption}`}>
+      <CheckBar label="AI said" value={c.said} color={UI.textFaint} />
+      <CheckBar label="Happened" value={c.happened} color={UI.text} />
+      <Text style={styles.checkCaption}>{c.caption}</Text>
+    </View>
+  );
+}
+
+function CheckBar({ label, value, color }: { label: string; value: number; color: string }) {
+  return (
+    <View style={styles.checkRow}>
+      <Text style={styles.checkLabel}>{label}</Text>
+      <View style={styles.checkTrack}>
+        <View style={{ width: `${value * 100}%`, height: 10, borderRadius: 5, backgroundColor: color }} />
+      </View>
+      <Text style={styles.checkPct}>{aiPct(value)}</Text>
     </View>
   );
 }
@@ -137,6 +166,12 @@ const styles = themed(() =>
   StyleSheet.create({
     tile: { width: 28, height: 28, borderRadius: 8, alignItems: "center", justifyContent: "center", backgroundColor: UI.raised },
     track: { alignSelf: "stretch", backgroundColor: UI.raised, overflow: "hidden" },
+    check: { borderRadius: 12, backgroundColor: UI.row, padding: 12, gap: 8 },
+    checkRow: { flexDirection: "row", alignItems: "center", gap: 10 },
+    checkLabel: { width: 66, color: UI.textDim, fontFamily: fonts.regular, fontSize: 13 },
+    checkTrack: { flex: 1, height: 10, borderRadius: 5, backgroundColor: UI.bg, overflow: "hidden" },
+    checkPct: { width: 42, textAlign: "right", color: UI.text, fontFamily: fonts.semibold, fontSize: 15, fontVariant: ["tabular-nums"] },
+    checkCaption: { color: UI.textFaint, fontFamily: fonts.regular, fontSize: 12, fontVariant: ["tabular-nums"] },
     chip: { borderRadius: 6, paddingHorizontal: 7, paddingVertical: 2, backgroundColor: UI.raised },
     chipText: { color: UI.textDim, fontFamily: fonts.regular, fontSize: 11 },
     version: { minHeight: 24, justifyContent: "center", paddingHorizontal: 2 },

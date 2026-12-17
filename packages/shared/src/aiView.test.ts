@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { aiBlock, aiCalibCols, aiChgTone, aiEarlier, aiFill, aiFindPick, aiMarkTone, aiModelTag, type AiPanelMessage, type AiPickWire } from "./ai.ts";
+import { aiBlock, aiCalibCols, aiCheck, aiChgTone, aiEarlier, aiFill, aiFindPick, aiMarkTone, aiModelTag, type AiPanelMessage, type AiPickWire } from "./ai.ts";
 
 const pick = (symbol: string, at_ns: number, prob = 0.5): AiPickWire => ({
   symbol,
@@ -86,6 +86,14 @@ test("aiFindPick follows the newest frame", () => {
   expect(aiFindPick(panel({ top: [fresh] }), old)?.prob).toBe(0.6);
   expect(aiFindPick(panel({ top: [] }), old)?.prob).toBe(0.4);
   expect(aiFindPick(panel(), null)).toBeNull();
+});
+
+test("aiCheck hides until a pick has finished", () => {
+  expect(aiCheck(null)).toBeNull();
+  expect(aiCheck(panel())).toBeNull();
+  expect(aiCheck(panel({ check: null }))).toBeNull();
+  expect(aiCheck(panel({ check: { said: 0.43, happened: 0.2, n: 30, hits: 6, sessions: 1 } }))).toEqual({ said: 0.43, happened: 0.2, caption: "30 finished picks · 1 day" });
+  expect(aiCheck(panel({ check: { said: 0.4, happened: 0, n: 1, hits: 0, sessions: 1 } }))?.caption).toBe("1 finished pick · 1 day");
 });
 
 test("aiCalibCols marks empty buckets unknown", () => {

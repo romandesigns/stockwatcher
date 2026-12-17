@@ -65,6 +65,16 @@ export interface AiCounts {
   open: number;
 }
 
+/** What the AI said against what happened, over every finished pick of the last 20 sessions and today. */
+export interface AiCheckWire {
+  /** Mean odds it gave those picks, and the share that hit (0..1). */
+  said: number;
+  happened: number;
+  n: number;
+  hits: number;
+  sessions: number;
+}
+
 export interface AiPanelMessage {
   type: "ai.panel";
   v: number;
@@ -97,6 +107,8 @@ export interface AiPanelMessage {
   top?: AiPickWire[];
   empty?: { kind: "silent" | "none"; text: string; why: string } | null;
   today?: AiCounts;
+  /** Null until a pick has finished; absent from a server before 2026-12-18. */
+  check?: AiCheckWire | null;
   picks?: AiPickWire[];
   week?: { marks: AiPickState[]; counts: AiCounts };
   track?: { sessions: number; of: number; rule: string; calib: AiCalibWire[]; days: (AiCounts & { day: string })[]; week: AiCounts };
@@ -273,6 +285,14 @@ export function aiFindPick(p: AiPanelMessage | null, tapped: AiPickWire | null):
   if (!tapped) return null;
   const all = [...(p?.top ?? []), ...(p?.picks ?? [])];
   return all.find((x) => x.symbol === tapped.symbol && x.at_ns === tapped.at_ns) ?? tapped;
+}
+
+/** The "AI said / happened" bars with their caption, or null when the server has nothing to compare yet. */
+export function aiCheck(p: AiPanelMessage | null): { said: number; happened: number; caption: string } | null {
+  const c = p?.check;
+  if (!c || !(c.n > 0)) return null;
+  const picks = `${c.n} finished ${c.n === 1 ? "pick" : "picks"}`;
+  return { said: aiFill(c.said), happened: aiFill(c.happened), caption: `${picks} · ${c.sessions} ${c.sessions === 1 ? "day" : "days"}` };
 }
 
 /** Calibration columns to draw, all five even when a bucket is still empty. */

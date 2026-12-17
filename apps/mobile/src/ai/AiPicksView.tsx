@@ -6,15 +6,16 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import { StarToggle } from "../ui/StarToggle";
 import { fonts } from "../theme";
 import { openAiPick } from "./AiPickSheet";
-import { BetaChip, chgColor, OddsBar, pickA11y, ReasonTile, useAi, VersionTag, WeekMarks } from "./parts";
+import { BetaChip, CheckBars, chgColor, OddsBar, pickA11y, ReasonTile, useAi, VersionTag, WeekMarks } from "./parts";
 
 /** From this width the four picks under the best one sit two by two (the Fold unfolded, tablets). */
 const TWO_UP = 600;
 
 /**
  * The full AI picks view (design phone-list-*.png), the dashboard's "AI picks" segment: the model
- * line with its live dot and Beta chip, a card per open top pick (ticker, price, change, reason
- * glyphs, odds bar, a Watch star), the track record (what it said vs what happened, per odds
+ * line with its live dot and Beta chip, what the AI said against what happened (two bars), a card
+ * per open top pick (ticker, price, change, reason glyphs, odds bar, a Watch star; the percentage
+ * is in the sheet, because on every row it reads like a promise), the track record (what it said vs what happened, per odds
  * range), this week's marks, today's earlier picks with their outcome, and the framing footer.
  * Every number is the server's (crates/server/src/ai/panel.rs); a card opens the pick's sheet.
  */
@@ -41,6 +42,8 @@ export function AiPicksView({ channel }: { channel: AiChannel }) {
         <BetaChip />
         <VersionTag panel={p} />
       </View>
+
+      <CheckBars panel={p} />
 
       {block.kind === "empty" && (
         <View style={styles.empty}>
@@ -107,10 +110,7 @@ const PickCard = memo(function PickCard({ p, top }: { p: AiPickWire; top: boolea
         )}
       </View>
       <View style={styles.oddsCol}>
-        <View style={styles.oddsHead}>
-          <Text style={styles.oddsLabel}>odds</Text>
-          <Text style={styles.odds}>{odds}</Text>
-        </View>
+        <Text style={styles.oddsLabel}>odds</Text>
         <OddsBar prob={p.prob} top={top} height={6} />
       </View>
       <View style={styles.star}>
@@ -128,7 +128,7 @@ function TrackRecord({ p }: { p: AiPanelMessage }) {
     <View style={styles.track}>
       <View style={styles.trackHead}>
         <Text style={styles.sectionTitle}>Track record: when it said X, it happened</Text>
-        {sessions > 0 && <Text style={styles.trackMeta}>last {sessions} sessions</Text>}
+        {sessions > 0 && <Text style={styles.trackMeta}>last {sessions} {sessions === 1 ? "session" : "sessions"}</Text>}
       </View>
       {cols.length > 0 && (
         <View style={styles.cols}>
@@ -165,9 +165,8 @@ function EarlierRow({ p }: { p: AiPickWire }) {
   useThemeVersion();
   const tone = p.state === "hit" ? UI.good : p.state === "miss" ? UI.critical : UI.textDim;
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={`${p.symbol}, said ${aiPct(p.prob)}, ${aiStateLabel(p.state)}`} onPress={() => openAiPick(p)} style={({ pressed }) => [styles.earlierRow, pressed && { backgroundColor: UI.raised }]}>
+    <Pressable accessibilityRole="button" accessibilityLabel={`${p.symbol}, ${aiStateLabel(p.state)} ${aiSignedPct(p.ret)}`} onPress={() => openAiPick(p)} style={({ pressed }) => [styles.earlierRow, pressed && { backgroundColor: UI.raised }]}>
       <Text style={styles.earlierSym}>{p.symbol}</Text>
-      <Text style={styles.earlierSaid}>said {aiPct(p.prob)}</Text>
       <Text style={[styles.earlierState, { color: tone }]}>{aiStateLabel(p.state)}</Text>
       <Text style={[styles.earlierRet, { color: chgColor(p.ret) }]}>{aiSignedPct(p.ret)}</Text>
     </Pressable>
@@ -194,10 +193,8 @@ const styles = themed(() =>
     price: { color: UI.text, fontSize: 15, fontFamily: fonts.semibold },
     chg: { fontSize: 14, fontFamily: fonts.regular },
     tiles: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
-    oddsCol: { width: "34%", maxWidth: 180, gap: 6 },
-    oddsHead: { flexDirection: "row", alignItems: "baseline" },
+    oddsCol: { width: "22%", maxWidth: 180, gap: 6 },
     oddsLabel: { color: UI.textFaint, fontSize: 12, fontFamily: fonts.regular },
-    odds: { marginLeft: "auto", color: UI.text, fontSize: 15, fontFamily: fonts.semibold, fontVariant: ["tabular-nums"] },
     star: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
     track: { borderRadius: 12, backgroundColor: UI.row, padding: 12, gap: 12 },
     trackHead: { flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", columnGap: 8, rowGap: 2 },
@@ -217,8 +214,7 @@ const styles = themed(() =>
     legendText: { color: UI.textFaint, fontSize: 12, fontFamily: fonts.regular },
     earlier: { gap: 2, paddingHorizontal: 4 },
     earlierRow: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: 44, paddingHorizontal: 6, borderRadius: 8 },
-    earlierSym: { width: 58, color: UI.text, fontSize: 13, fontFamily: fonts.semibold },
-    earlierSaid: { flex: 1, color: UI.textDim, fontSize: 12, fontFamily: fonts.regular, fontVariant: ["tabular-nums"] },
+    earlierSym: { flex: 1, color: UI.text, fontSize: 13, fontFamily: fonts.semibold },
     earlierState: { fontSize: 12, fontFamily: fonts.semibold },
     earlierRet: { width: 64, textAlign: "right", fontSize: 12, fontFamily: fonts.regular, fontVariant: ["tabular-nums"] },
     empty: { alignItems: "center", gap: 4, paddingVertical: 24, paddingHorizontal: 12 },

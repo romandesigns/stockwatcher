@@ -14,7 +14,7 @@ const GLYPHS_FROM = 300;
 /**
  * The dashboard's minimized AI picks card (owner, 2026-12-16; design phone-home-*.png), first in
  * the scroll: up to five of the server's top picks (ticker, price, day change, two reason glyphs,
- * odds with a small bar; the best one on a raised row), then this week's hit/miss squares. "See
+ * the odds as a small bar, the percentage in the sheet; the best one on a raised row), then this week's hit/miss squares. "See
  * all" switches the dashboard to the full AI picks view; a row opens that pick's sheet. Live only;
  * hidden against a server without the panel. Beta: attention and ranking, not a profit signal.
  */
@@ -95,7 +95,6 @@ const PickRow = memo(function PickRow({ p, top, glyphs }: { p: AiPickWire; top: 
         </View>
       )}
       <View style={styles.oddsCol}>
-        <Text style={styles.odds}>{odds}</Text>
         <OddsBar prob={p.prob} top={top} />
       </View>
     </Pressable>
@@ -119,7 +118,6 @@ const styles = themed(() =>
     chg: { fontSize: 12, fontFamily: fonts.regular, fontVariant: ["tabular-nums"] },
     glyphs: { flexDirection: "row", alignItems: "center", gap: 8 },
     oddsCol: { width: 64, gap: 4, alignItems: "flex-end" },
-    odds: { color: UI.text, fontSize: 14, fontFamily: fonts.semibold, fontVariant: ["tabular-nums"] },
     empty: { paddingVertical: 10, paddingHorizontal: 4, gap: 2 },
     emptyTitle: { color: UI.text, fontSize: 13, fontFamily: fonts.semibold },
     emptyWhy: { color: UI.textDim, fontSize: 12, fontFamily: fonts.regular, lineHeight: 16 },

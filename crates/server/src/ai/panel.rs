@@ -8,6 +8,8 @@
 //! - **Track record:** the last [`TRACK_SESSIONS`] sessions' picks ([`History`], read from the
 //!   day files [`write_day`] leaves): a calibration strip (said vs happened, by probability
 //!   bucket) and each session's hits and misses.
+//! - **Check:** what the AI said against what happened, one pair of figures over those sessions
+//!   and today's finished picks ([`check_json`]).
 //! - **Empty state:** why there is nothing to show (no open pick, or b-good silent today).
 //! - **Model line:** [`crate::ai::registry::model_json`] and the loop's status.
 //!
@@ -332,6 +334,40 @@ pub fn track_json(h: &History) -> Value {
     })
 }
 
+/// What the AI said against what happened, in one pair of figures: every finished sent pick of the
+/// track record's sessions and of today. `said` is the mean probability it gave them, `happened`
+/// the share that hit. Flat picks count as not happened, like in the calibration strip; picks still
+/// open count in neither. `Null` until a pick has finished. Unlike the strip it includes today, so
+/// the panel never shows odds without what became of them.
+pub fn check_json(h: &History, today: &[(f32, State)]) -> Value {
+    let done = |p: &&(f32, State)| p.1 != State::Open;
+    let all: Vec<&(f32, State)> = h
+        .days
+        .iter()
+        .flat_map(|d| d.picks.iter())
+        .chain(today)
+        .filter(done)
+        .collect();
+    if all.is_empty() {
+        return Value::Null;
+    }
+    let n = all.len();
+    let hits = all.iter().filter(|p| p.1 == State::Hit).count();
+    let sessions = h
+        .days
+        .iter()
+        .filter(|d| d.picks.iter().any(|p| p.1 != State::Open))
+        .count()
+        + usize::from(today.iter().any(|p| p.1 != State::Open));
+    json!({
+        "said": all.iter().map(|p| p.0 as f64).sum::<f64>() / n as f64,
+        "happened": hits as f64 / n as f64,
+        "n": n,
+        "hits": hits,
+        "sessions": sessions,
+    })
+}
+
 /// Everything the frame needs besides today's cards.
 pub struct FrameCtx<'a> {
     pub day: Option<String>,
@@ -422,6 +458,7 @@ pub fn frame(cards: &[PickCard], c: &FrameCtx) -> String {
         "top": top_cards.iter().map(|p| with_note(p)).collect::<Vec<_>>(),
         "empty": empty,
         "today": counts(&today),
+        "check": check_json(c.history, &today),
         "picks": sent.iter().rev().map(|p| with_note(p)).collect::<Vec<_>>(),
         "week": {"marks": week, "counts": counts(&week.iter().map(|m| (0.0, State::parse(m))).collect::<Vec<_>>())},
         "track": track,
@@ -533,5 +570,35 @@ mod tests {
         let f: Value = serde_json::from_str(&frame(&[], &c)).unwrap();
         assert_eq!(f["empty"]["kind"], "none");
         assert_eq!(f["beta"], true);
+        assert_eq!(f["check"]["n"], 3);
+    }
+
+    #[test]
+    fn check_pools_finished_picks_with_today() {
+        assert!(check_json(&History::default(), &[]).is_null());
+        assert!(check_json(&History::default(), &[(0.4, State::Open)]).is_null());
+        let h = History {
+            days: vec![
+                DayRecord {
+                    day: "2026-12-15".into(),
+                    picks: vec![(0.5, State::Hit), (0.4, State::Miss)],
+                },
+                // A session without a sent pick is not a session the figures rest on.
+                DayRecord {
+                    day: "2026-12-16".into(),
+                    picks: vec![],
+                },
+            ]
+            .into(),
+        };
+        let c = check_json(
+            &h,
+            &[(0.4, State::Flat), (0.3, State::Miss), (0.9, State::Open)],
+        );
+        assert_eq!(c["n"], 4);
+        assert_eq!(c["hits"], 1);
+        assert_eq!(c["sessions"], 2);
+        assert_eq!(c["happened"], 0.25);
+        assert!((c["said"].as_f64().unwrap() - 0.4).abs() < 1e-6);
     }
 }

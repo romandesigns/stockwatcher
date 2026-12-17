@@ -2,6 +2,7 @@ import { cn, ScrollArea, Tip, Tooltip, TooltipContent, TooltipTrigger } from "@s
 import {
   AI_CARD_ROWS,
   aiBucketLabel,
+  aiCheck,
   aiChgTone,
   aiCountsLine,
   aiFact,
@@ -120,7 +121,7 @@ const PickRow = memo(function PickRow({ pick, rank, onPick }: { pick: AiPickWire
           <li
             data-ai-row={pick.symbol}
             className={cn(
-              "relative grid grid-cols-[minmax(0,1fr)_6.5rem_1.75rem] items-center gap-3 rounded-lg px-3 py-2.5 @[25rem]/ai:grid-cols-[0.75rem_minmax(0,1fr)_7rem_5rem_1.75rem]",
+              "relative grid grid-cols-[minmax(0,1fr)_3.5rem_1.75rem] items-center gap-3 rounded-lg px-3 py-2.5 @[25rem]/ai:grid-cols-[0.75rem_minmax(0,1fr)_5rem_5rem_1.75rem]",
               top ? "bg-bg-raised" : "bg-bg-row",
             )}
           />
@@ -149,10 +150,7 @@ const PickRow = memo(function PickRow({ pick, rank, onPick }: { pick: AiPickWire
           )}
         </div>
         <div className="flex flex-col gap-1.5">
-          <span className="flex items-baseline justify-between text-[11px] text-text-faint">
-            odds
-            <b className="font-mono text-[13px] text-foreground tabular-nums">{aiPct(pick.prob)}</b>
-          </span>
+          <span className="text-[11px] text-text-faint">odds</span>
           <span className={cn("h-1.5 overflow-hidden rounded-full", top ? "bg-bg-row" : "bg-card")}>
             <i className={cn("block h-full rounded-full", top ? "bg-primary" : "bg-muted-foreground")} style={{ width: `${aiFill(pick.prob) * 100}%` }} />
           </span>
@@ -166,6 +164,32 @@ const PickRow = memo(function PickRow({ pick, rank, onPick }: { pick: AiPickWire
     </Tooltip>
   );
 });
+
+/**
+ * What the AI said against what happened: two bars on one scale, above the picks, so its odds are
+ * never read without their record. The figures are the server's (ai.panel `check`).
+ */
+function CheckBars({ panel }: { panel: AiPanelMessage }) {
+  const c = aiCheck(panel);
+  if (!c) return null;
+  return (
+    <section aria-label={`The AI said ${aiPct(c.said)}, it happened ${aiPct(c.happened)}. ${c.caption}`} className="flex flex-col gap-2 rounded-lg bg-bg-row p-3">
+      <CheckBar label="AI said" value={c.said} fill="bg-muted-foreground/55" />
+      <CheckBar label="Happened" value={c.happened} fill="bg-foreground" />
+      <p className="m-0 font-mono text-[11px] text-text-faint tabular-nums">{c.caption}</p>
+    </section>
+  );
+}
+
+const CheckBar = ({ label, value, fill }: { label: string; value: number; fill: string }) => (
+  <div className="grid grid-cols-[4rem_minmax(0,1fr)_2.75rem] items-center gap-2.5 text-xs text-muted-foreground">
+    <span>{label}</span>
+    <span className="h-2.5 overflow-hidden rounded-full bg-card">
+      <i className={cn("block h-full rounded-full", fill)} style={{ width: `${value * 100}%` }} />
+    </span>
+    <b className="text-right font-mono text-sm text-foreground tabular-nums">{aiPct(value)}</b>
+  </div>
+);
 
 /** One calibration column: the fill is what happened, the line what the model said. */
 function CalibCol({ c }: { c: AiCalibWire }) {
@@ -263,7 +287,8 @@ function Header({ id, panel }: { id: string; panel: AiPanelMessage }) {
  * AI picks (owner, approved design 2026-12-16; C:\wavystack\outputs\stockwatcher-ai-panel\design):
  * the frozen b-good-2 model's (or its automatic successor's) top five stocks right now, ranked by
  * the odds it gives each of +10% before −5% within 30 minutes. Everything is computed and pushed
- * by the server (crates/server/src/ai/panel.rs); this only lays it out. Hovering a row shows the
+ * by the server (crates/server/src/ai/panel.rs); this only lays it out. Two bars on top say what
+ * the AI said and what happened; a row shows its odds as a bar only. Hovering a row shows the
  * exact values and how often the model's odds came true lately; the track record compares what
  * it said with what happened over the last 20 sessions. Live market only: replay never shows it.
  * Laid out by its own width (`@container/ai`): rank and sparkline drop out when narrow.
@@ -297,6 +322,7 @@ export function AiPicksPanelView({ state, onPick }: { state: AiState; onPick: (s
       <Header id={id} panel={panel} />
       <ScrollArea className={cn("min-h-0 flex-1 transition-opacity duration-200 motion-reduce:transition-none", stale && "opacity-60")} viewportClassName="h-full">
         <div className="flex flex-col gap-3.5">
+          <CheckBars panel={panel} />
           {body}
           <Track panel={panel} />
           <p className="m-0 flex items-center gap-1.5 px-1 text-[11px] text-text-faint">
