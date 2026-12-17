@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { filterNotices, noticeDayOptions, heldText, noticeEvidence, noticeIcon, latencyText, noticeKind, parseNoticeLog, pathText } from "./noticeLog.ts";
+import { readFileSync } from "node:fs";
+import { filterNotices, noticeDayOptions, HELD, heldText, noticeEvidence, noticeIcon, latencyText, noticeKind, parseNoticeLog, pathText } from "./noticeLog.ts";
 import { breakoutTestFixture } from "./breakoutTestFixture.ts";
 import { ALERT_SWITCH_SECTIONS, RUNNERS_NOTICE_KINDS, runnersNotifyKey } from "./runnersNotify.ts";
 
@@ -25,6 +26,43 @@ describe("notice log", () => {
     expect(pathText(item.phone)).toBe("held: merged into the Running alert 1 s earlier");
     // Sent only to the device the first push missed.
     expect(pathText({ decision: "sent", held: null, devices: 1, merged_into: into, merged_devices: 1 })).toBe("sent to 1 device · 1 already had the Running alert");
+  });
+
+  // A row as /api/notices sends it for a day before 2026-10-30: the phone folded the Fast move into
+  // the Running alert, the desk's send reached only the browser the first one missed.
+  test("the parser keeps what a merged path joined, on every path, and drops a malformed one", () => {
+    const into = { event_id: "runners-running-WFF-1761571500000", notice: "runners.running", secs: 1.2 };
+    const wire = {
+      event_id: "runners-fast-WFF-1761571501200",
+      at: 1761571501350,
+      symbol: "WFF",
+      price: 2.41,
+      notice: "runners.fast",
+      title: "WFF · Fast move",
+      body: "$2.41",
+      phone: { decision: "held", held: "merged", devices: 2, merged_into: into, merged_devices: 2 },
+      desk: { decision: "sent", held: null, devices: 1, merged_into: into, merged_devices: 1 },
+      status: "held",
+      reason: "merged",
+      reason_text: "merged into the Running alert 1 s earlier",
+    };
+    const parse = (item: object) => parseNoticeLog({ day: "2025-10-27", days: [], truncated: false, items: [item] })!.items[0]!;
+    const item = parse(wire);
+    expect(item.phone).toEqual(wire.phone);
+    expect(item.desk).toEqual(wire.desk);
+    expect(pathText(item.phone)).toBe("held: merged into the Running alert 1 s earlier");
+    expect(pathText(item.desk)).toBe("sent to 1 device · 1 already had the Running alert");
+    // Nothing to name: the plain words, and no empty fields on an ordinary path.
+    expect(pathText(parse({ ...wire, phone: { ...wire.phone, merged_into: { secs: 1 } } }).phone)).toBe("held: merged into an earlier alert");
+    expect(parse({ ...wire, phone: { decision: "sent", held: null, devices: 1 } }).phone).toEqual({ decision: "sent", held: null, devices: 1 });
+  });
+
+  test("a path's hold words are the server's, code for code", () => {
+    const rust = readFileSync(new URL("../../../crates/server/src/notices.rs", import.meta.url), "utf8");
+    const table = rust.slice(rust.indexOf("fn held_words("), rust.indexOf("_ => return None", rust.indexOf("fn held_words(")));
+    const server = Object.fromEntries([...table.matchAll(/"(\w+)" => "([^"]+)"/g)].map((m) => [m[1]!, m[2]!]));
+    expect(Object.keys(server).length).toBeGreaterThanOrEqual(13);
+    expect(HELD).toEqual(server);
   });
 
   test("new Breakout evidence survives history parsing without replacing decision chronology or stored text", () => {

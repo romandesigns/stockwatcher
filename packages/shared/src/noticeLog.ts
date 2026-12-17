@@ -111,7 +111,21 @@ const num = (v: unknown): number | undefined => (typeof v === "number" && Number
 
 function path(v: unknown): NoticePathWire | undefined {
   if (!isObj(v)) return undefined;
-  return { decision: str(v.decision) ?? null, held: str(v.held) ?? null, devices: num(v.devices) ?? null };
+  const merged = mergedInto(v.merged_into);
+  return {
+    decision: str(v.decision) ?? null,
+    held: str(v.held) ?? null,
+    devices: num(v.devices) ?? null,
+    // Only on the paths that have them: which alert this one joined, so pathText can name it.
+    ...(merged ? { merged_into: merged } : {}),
+    ...(num(v.merged_devices) !== undefined ? { merged_devices: num(v.merged_devices)! } : {}),
+  };
+}
+
+/** The alert a path was folded into, or undefined without a usable one (its kind is what is named). */
+function mergedInto(v: unknown): NoticeMergedWire | undefined {
+  if (!isObj(v) || typeof v.notice !== "string") return undefined;
+  return { event_id: str(v.event_id) ?? "", notice: v.notice, secs: num(v.secs) ?? 0 };
 }
 
 /** A /api/notices body, or null when it is not one. Malformed items are dropped. */
@@ -256,8 +270,9 @@ export function noticeKind(notice: string | undefined): { group: NoticeGroup; la
  */
 export type NoticeStatus = "sent" | "held";
 
-// The words for one path's hold code (pathText): the server words the row, not each path.
-const HELD: Record<string, string> = {
+// The words for one path's hold code (pathText): the server words the row, not each path. The same
+// words as crates/server/src/notices.rs `held_words`, which noticeLog.test.ts checks.
+export const HELD: Record<string, string> = {
   symbol_limit: "same stock notified moments earlier",
   no_device: "no device wanted it",
   quiet_hours: "quiet hours",
@@ -270,9 +285,14 @@ const HELD: Record<string, string> = {
   switched_off: "detector switched off (recorded only)",
   // "Hide repeat alerts" (alerts.prefs hideRepeats, default off; crates/server/src/alerts/runners.rs
   // "Limits" 4): the same stock was sent less than 5 min earlier.
-  repeat: "repeat: same stock sent less than 5 min earlier",
+  repeat: "same stock sent less than 5 min earlier",
   // "Group repeat alerts" (alerts.prefs groupRepeats, default on; runners.rs "Limits" 4a).
-  grouped: "grouped into the stock's card (already rang this session)",
+  grouped: "grouped into the stock's earlier alert",
+  // rw-mp5-1's gate and its 5 s window (crates/server/src/mp5_gate).
+  mp5_gate: "not in play and no prior run (rw-mp5-1 gate)",
+  mp5_dedup: "another alert on the stock within 5 s",
+  // A price alert past the day's phone budget (crates/server/src/alerts/delivery.rs).
+  budget: "daily phone limit reached",
 };
 
 /**

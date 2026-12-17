@@ -52,6 +52,7 @@ describe("Insights row on the phone", () => {
     const r = noticeRowView({ event_id: "f", at: AT, symbol: "WFF", notice: "runners.fast", title: "WFF · Fast move", status: "held", reason: "merged", reason_text: "merged into the Running alert 1 s earlier", phone: { decision: "held", held: "merged", devices: 1, merged_into: into, merged_devices: 1 } });
     expect(r.detail).toBe("Held: merged into the Running alert 1 s earlier");
     expect(r.a11y).toContain("held, merged into the Running alert 1 s earlier");
+    expect(r.phone?.label).toBe("Phones: held: merged into the Running alert 1 s earlier");
   });
 
   test("a sent notice shows its text; the latency reaches the read-out", () => {
