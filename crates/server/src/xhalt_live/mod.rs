@@ -267,7 +267,7 @@ impl XHaltLive {
                 // Every bar ending at or before the halt is complete: the halt facts read them.
                 sl.flush(start_ns);
                 let label = crate::alerts::halts::reason_label(reason);
-                sl.det.halt(start_ns, logic::typed_reason(&label));
+                sl.det.halt(start_ns, logic::takes(reason, &label));
                 sl.reasons.insert(start_ns, label);
                 self.waiting.insert(key);
             }

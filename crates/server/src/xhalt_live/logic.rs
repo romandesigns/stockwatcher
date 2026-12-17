@@ -43,8 +43,8 @@
 //!
 //! - **Halt typing.** The research typed the feed's halts by the NYSE historical list
 //!   (`is_luld`, `reason`, matched within 120 s). Live types each halt by its own status message
-//!   (Alpaca `rc`, `crate::alerts::halts::reason_label`: `LUDP`/`LUDS`/`P` → LULD pause, `T1` →
-//!   News pending). [`typed_reason`] is that rule.
+//!   (Alpaca `rc`, `crate::alerts::halts::reason_label`: `LUDP`/`LUDS` → LULD pause, `T1`/`P` →
+//!   News pending). [`takes`] is that rule; it leaves out NYSE's LULD pause, `M`.
 //! - **Listed resume.** The research used the feed's resume time; live uses the resume status
 //!   (`chart.halt` with an end), keyed by the halt's own start. **No resume status, no alert.**
 //!   The research's fallback for a feed row without a resume (look from `halt_ns + 5 min`) is
@@ -101,6 +101,15 @@ pub const VERSION: &str = "x-halt-1@cd040948/860e7af1";
 /// `crate::alerts::halts::reason_label` of the status's reason.
 pub fn typed_reason(label: &str) -> bool {
     label == "LULD pause" || label == "News pending"
+}
+
+/// Whether the stream takes a halt with this feed reason and its label. NYSE's LULD pause (`M`)
+/// stays out: the label did not know the code until 2026-12-17, so the detector has never run on
+/// those halts live, and correcting an alert's wording must not add alerts. The research's
+/// `is_luld` came from the NYSE list and may include them, so taking them is a change to measure
+/// first, not a wording fix.
+pub fn takes(reason: &str, label: &str) -> bool {
+    !reason.trim().eq_ignore_ascii_case("M") && typed_reason(label)
 }
 
 /// One bar. Prices in micro-dollars; `c == 0` means the bar has no OHLC-counted print (a
