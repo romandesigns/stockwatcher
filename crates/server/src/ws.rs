@@ -2404,7 +2404,13 @@ async fn session(mut socket: WebSocket, state: AppState) {
                                         let others = subs.iter().enumerate().filter(|(i, _)| Some(*i) != held).map(|(_, o)| o);
                                         chart_studies(others.chain([&s]), c)
                                     });
-                                    let rows = s.tape;
+                                    // With the trades if any slot on this chart shows them (as
+                                    // `resnapshot`): the client replaces its one copy of the
+                                    // chart, so a twin without the trade list would empty it.
+                                    let rows = s.tape
+                                        || subs.iter().enumerate().any(|(i, o)| {
+                                            Some(i) != held && o.tape && o.same_chart(&s)
+                                        });
                                     if !send_snapshot(&mut socket, &market, &mut s, union.as_ref(), rows).await {
                                         break;
                                     }

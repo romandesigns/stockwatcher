@@ -3169,6 +3169,33 @@ async fn trade_rows_are_streamed_only_while_asked_for() {
     );
 }
 
+/// Two slots on one chart, only the first with the trade list: the client keeps one copy of the
+/// chart, so the second's snapshot brings the trades too, or it would empty the open list.
+#[tokio::test]
+async fn a_twin_charts_snapshot_keeps_the_open_trade_list() {
+    let s = stack(&[]).await;
+    let mut ws = connect(&s.url).await;
+    wait_for_replay(&mut ws).await;
+    let ask = |id: &str, symbol: &str, tape: bool| {
+        json!({"type": "chart.subscribe", "id": id, "symbol": symbol, "timeframe": "1m",
+               "profileBin": 0.01, "coalesce": 150, "tape": tape})
+    };
+    // The recent trades come as one `tape.batch` right behind the snapshot.
+    for (id, tape) in [("a", true), ("b", false)] {
+        send(&mut ws, ask(id, "SMPL", tape)).await;
+        next(&mut ws, is("chart.snapshot")).await;
+        let batch = next(&mut ws, is("tape.batch")).await;
+        assert_eq!(batch["recent"], true, "{id}");
+        assert!(!batch["rows"].as_array().unwrap().is_empty(), "{id}");
+    }
+    // With no slot showing them, a chart still leaves them out.
+    send(&mut ws, json!({"type": "chart.unsubscribe", "id": "a"})).await;
+    send(&mut ws, ask("b", "SMPL", false)).await;
+    next(&mut ws, is("chart.snapshot")).await;
+    let seen = types_for(&mut ws, Duration::from_millis(1500)).await;
+    assert!(!seen.iter().any(|t| t.starts_with("tape.")), "{seen:?}");
+}
+
 /// `wire.compact.v1`, on the same paused chart as the full frames: the bar times' ns twins are
 /// gone and every one of them was the ms × 1e6; everything else in `chart.snapshot` is the same;
 /// each indicator value is within half a unit of the 7th significant digit of the full one. This
