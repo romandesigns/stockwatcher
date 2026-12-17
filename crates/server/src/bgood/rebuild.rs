@@ -409,6 +409,113 @@ mod tests {
         );
     }
 
+    /// The open's flood as the live market lives it (2026-12-17 fix): every print reaches the
+    /// reader on time (+16 ms) but the ingest applies it 25 s later, while the rocket task's
+    /// clock keeps to the wall. Gated on the ingest's watermark (what `Market::ingest_fed`
+    /// hands b-good before each tick, `fed_through`), the day's
+    /// file is the rebuild's, print for print, and nothing is late; on the clock alone (before
+    /// the fix) the flood's bars are decided before their prints are applied.
+    #[test]
+    fn an_ingest_backlog_drops_nothing_behind_the_watermark() {
+        let date = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        let d = day_of(date).unwrap();
+        let open = market_events::session::et(date, 9, 30, 0, 0).unwrap().0;
+        let ms = 1_000_000i64;
+        let mut prints = Vec::new();
+        // Quiet pre-market, then 09:29:50-09:30:40 at a print every 4 ms per stock, the opening
+        // crosses at 09:30:00.000 (big size), then quiet again until 09:40.
+        for i in 0..240i64 {
+            let ns = d.t0 + 300 * logic::SEC + i * 20 * logic::SEC;
+            prints.push(trade("AAA", ns, 1.0, 100));
+        }
+        for (k, sym) in ["AAA", "BBB", "CCC"].iter().enumerate() {
+            prints.push(trade(sym, open, 2.0 + k as f64, 250_000));
+        }
+        for i in 0..12_500i64 {
+            let ns = open - 10 * logic::SEC + i * 4 * ms + 1;
+            for (k, sym) in ["AAA", "BBB", "CCC"].iter().enumerate() {
+                let px = 2.0 + k as f64 + (i % 7) as f64 * 0.01;
+                prints.push(trade(sym, ns + k as i64, px, 100 + (i % 13) as u64));
+            }
+        }
+        for i in 0..120i64 {
+            let ns = open + 41 * logic::SEC + i * 5 * logic::SEC;
+            prints.push(trade("BBB", ns, 3.05, 200));
+        }
+        prints.sort_by_key(|t| t.event_ts.0);
+        for t in prints.iter_mut() {
+            t.receive_ts = Some(UnixNanos(t.event_ts.0 + 16 * ms));
+        }
+        // The ingest: one event at a time in FIFO order, 2.5 ms each (400 a second against the
+        // flood's 750), so from 09:29:50 a backlog builds to ~45 s and drains by ~09:31:25.
+        let mut applied = Vec::with_capacity(prints.len());
+        let mut free = i64::MIN;
+        for t in &prints {
+            let r = t.receive_ts.unwrap().0;
+            let a = r.max(free);
+            free = a + 2_500_000;
+            applied.push((a, r));
+        }
+        assert!(applied.iter().any(|(a, r)| a - r > 40 * logic::SEC));
+        let run = |watermark: bool| -> (TodDay, usize) {
+            let mut b = BGoodLive::new();
+            b.tick(d.t0 - FACTS_LEAD_NS);
+            b.set_inputs(Inputs {
+                date: Some(date),
+                ..Default::default()
+            });
+            // The rocket task decides once a wall second; the ingest applies in between.
+            let mut lag_last: Option<(i64, i64)> = None;
+            let mut next_tick = (d.t0 / logic::SEC + 1) * logic::SEC;
+            let tick = |b: &mut BGoodLive, w: i64, last: Option<(i64, i64)>| {
+                if watermark {
+                    b.set_fed(last.map(|(r, lag)| super::super::fed_through(w, r, lag)));
+                }
+                b.tick(w);
+            };
+            for (t, (a, r)) in prints.iter().zip(&applied) {
+                while next_tick <= *a {
+                    tick(&mut b, next_tick, lag_last);
+                    next_tick += logic::SEC;
+                }
+                lag_last = Some((*r, a - r));
+                b.apply_trade(t, Counted::from_effect(t));
+            }
+            while next_tick < d.end {
+                tick(&mut b, next_tick, lag_last);
+                next_tick += 60 * logic::SEC;
+            }
+            tick(&mut b, d.end - 1, lag_last);
+            let late = b.counts.late_prints;
+            (b.finish_now().expect("watched whole"), late)
+        };
+        let want = merge(
+            date,
+            ["AAA", "BBB", "CCC"]
+                .iter()
+                .map(|s| {
+                    rebuild_symbol(
+                        date,
+                        s,
+                        None,
+                        prints.iter().filter(|t| t.symbol == *s).cloned(),
+                    )
+                })
+                .collect(),
+        );
+        let (got, late) = run(true);
+        assert_eq!(late, 0);
+        assert_eq!(got.to_tsv(), want.to_tsv());
+        // The 09:30 bucket (66) holds every flood print and the crosses.
+        let shares = |t: &TodDay, b: u8| -> u64 {
+            t.rows.iter().filter(|r| r.1 == b).map(|r| r.3).sum::<u64>()
+        };
+        assert!(shares(&want, 66) > 750_000);
+        let (before, late_before) = run(false);
+        assert!(late_before > 20_000, "{late_before}");
+        assert!(shares(&before, 66) * 2 < shares(&want, 66));
+    }
+
     #[test]
     fn write_new_never_replaces_a_file() {
         let dir = std::env::temp_dir().join(format!("bgood-rebuild-{}", std::process::id()));

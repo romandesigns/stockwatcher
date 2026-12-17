@@ -975,6 +975,8 @@ pub(crate) struct Inner {
     /// (wall at apply minus the reader's read time, ns; `i64::MIN` before the first).
     /// [`Market::ingest_lag_ms`].
     ingest_lag_ns: AtomicI64,
+    /// The reader's receive stamp (epoch ns) of the event `ingest_lag_ns` was measured on.
+    ingest_receive_ns: AtomicI64,
     /// The live latency budget's histograms (`crate::latency`), logged once a minute.
     pub(crate) latency: crate::latency::Budget,
     /// Profile reads and finished candle frames shared by the connections watching a chart
@@ -1414,6 +1416,7 @@ impl Market {
             rocket_wake: Arc::new(tokio::sync::Notify::new()),
             rocket_print_sec: AtomicI64::new(i64::MIN),
             ingest_lag_ns: AtomicI64::new(i64::MIN),
+            ingest_receive_ns: AtomicI64::new(i64::MIN),
             latency: crate::latency::Budget::default(),
             frame_cache: Mutex::new(crate::profile_frames::FrameCache::default()),
             clock_set: Mutex::new(None),
@@ -3425,6 +3428,19 @@ impl Market {
         (ns != i64::MIN).then(|| ns as f64 / 1e6)
     }
 
+    /// Live: the receive instant through which the ingest has applied every event, for b-good's
+    /// next tick at `now` ([`crate::bgood::fed_through`]); `None` in replay or before the first
+    /// event.
+    fn ingest_fed(&self, now: i64) -> Option<i64> {
+        if self.0.mode != ClockMode::Live {
+            return None;
+        }
+        let lag = self.0.ingest_lag_ns.load(Ordering::Relaxed);
+        let received = self.0.ingest_receive_ns.load(Ordering::Relaxed);
+        (lag != i64::MIN && received != i64::MIN)
+            .then(|| crate::bgood::fed_through(now, received, lag))
+    }
+
     fn decision_now(&self, clock: &ClockState) -> i64 {
         if self.0.mode != ClockMode::Live {
             let printed = self
@@ -3884,6 +3900,7 @@ impl Market {
         {
             let l = crate::observe::wall_now().saturating_sub(r.nanos());
             self.0.ingest_lag_ns.store(l, Ordering::Relaxed);
+            self.0.ingest_receive_ns.store(r.nanos(), Ordering::Relaxed);
             self.0.latency.socket_to_apply.record(l);
             lag = Some(l);
         }
@@ -4137,6 +4154,7 @@ impl Market {
                 {
                     let lag = crate::observe::wall_now().saturating_sub(r.nanos());
                     self.0.ingest_lag_ns.store(lag, Ordering::Relaxed);
+                    self.0.ingest_receive_ns.store(r.nanos(), Ordering::Relaxed);
                     self.0.latency.socket_to_apply.record(lag);
                     socket_lag = Some(lag);
                 }
@@ -5679,6 +5697,7 @@ impl Market {
             return false;
         };
         let now = self.decision_now(&clock);
+        let bgood_fed = self.ingest_fed(now);
         let (log, notices, adv_wanted, facts_wanted, n1_wanted, zones_log, mp5_hod, bgood) = {
             let mut core = self.0.core();
             if core.rebuilding || !core.rocket.enabled() {
@@ -5697,6 +5716,7 @@ impl Market {
             } = &mut *core;
             rocket.add_runs(zones.take_entries());
             rocket.add_shelf_entries(zones.take_shelf_entries());
+            rocket.set_bgood_fed(bgood_fed);
             rocket.tick(now, |s| {
                 quotes.get(s).and_then(|r| r.prev_close).map(|p| p.to_f64())
             });

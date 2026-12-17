@@ -510,4 +510,56 @@ mod tests {
             GapReason::ProcessStopped
         );
     }
+
+    /// Reproduction (2026-12-17, not a guarantee): with a backlog waiting in front of the relay,
+    /// the idle tick's mark carries the wall and overtakes the queued events, whose receive
+    /// stamps are 30 s old; the chart engine then excludes them as late.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn repro_idle_mark_overtakes_a_backlog() {
+        let (events, rx) = mpsc::channel(1000);
+        let old = wall_now().nanos() - 30_000_000_000;
+        for i in 0..400i64 {
+            let mut t = market_events::Trade::new(
+                "AAA",
+                UnixNanos(old + i * 1_000_000),
+                market_events::Price::from_micros(1_000_000),
+                100,
+                i as u64,
+            );
+            t.receive_ts = Some(UnixNanos(old + i * 1_000_000));
+            events.send(MarketEvent::Trade(t)).await.unwrap();
+        }
+        let link = watch::Sender::new(Link {
+            state: LinkState::Up,
+            detail: None,
+        });
+        let opts = LiveOptions {
+            idle_tick: Some(Duration::from_millis(100)),
+            channel: 16,
+            ..LiveOptions::default()
+        };
+        let mut s = Box::new(LiveProvider::with_feed(
+            Box::new(LinkFeed { link, rx }),
+            opts,
+        ))
+        .start()
+        .unwrap();
+        let (mut mark, mut behind, mut n) = (i64::MIN, 0, 0);
+        while n < 400 {
+            match s.items.recv().await.unwrap() {
+                FeedItem::Advance(m) => mark = mark.max(m.nanos()),
+                FeedItem::Event(MarketEvent::Trade(t)) => {
+                    n += 1;
+                    if mark > t.receive_ts.unwrap().nanos() + 12_000_000_000 {
+                        behind += 1;
+                    }
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+                _ => {}
+            }
+        }
+        println!("{behind} of {n} queued prints were overtaken by a mark over 12 s past them");
+        drop(events);
+    }
 }

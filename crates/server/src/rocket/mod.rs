@@ -1608,6 +1608,13 @@ impl RocketBoard {
         }
     }
 
+    /// The live ingest's watermark for b-good's next tick ([`crate::bgood::BGoodLive::set_fed`]).
+    pub fn set_bgood_fed(&mut self, fed: Option<i64>) {
+        if let Some(b) = self.bgood.as_mut() {
+            b.set_fed(fed);
+        }
+    }
+
     pub fn bgood(&self) -> Option<&crate::bgood::BGoodLive> {
         self.bgood.as_ref()
     }
