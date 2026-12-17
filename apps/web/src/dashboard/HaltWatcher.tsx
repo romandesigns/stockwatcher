@@ -51,7 +51,7 @@ export function HaltWatcherView({ board, status, onPick }: { board: readonly Pre
         <ul className="m-0 grid list-none grid-cols-1 gap-1 p-0 @lg/hw:grid-cols-2">
           {board.map((c) => (
             <li key={c.symbol} className="@container/hwrow min-w-0">
-              <GaugeRow card={c} onPick={onPick} stale={!status.connected} freshness={freshness} nowMs={status.asOf} />
+              <GaugeRow card={c} onPick={onPick} stale={!status.connected} freshness={freshness} nowMs={(c.halt ? status.now : undefined) ?? status.asOf} />
             </li>
           ))}
         </ul>

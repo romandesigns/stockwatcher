@@ -3,6 +3,7 @@
 // geometry and colours, so the web and the phone draw the same card from the same numbers.
 
 import type { PressureCardWire, PressureHaltWire, PressureMessage } from "./protocol.ts";
+import { createServerClock } from "./serverClock.ts";
 import { quoteChangePct } from "./tickers/quotes.ts";
 
 export interface PressureCard {
@@ -41,6 +42,11 @@ export interface PressureStatus {
   connected: boolean;
   /** The wire's `t`, for a last-known label only; unchanged boards need no periodic frame. */
   asOf: number | null;
+  /**
+   * The market clock now (clock.v1), for a pause's ring; moves once a second while a pause with a
+   * reopening time is on the board. Absent from an older server: the ring stands at `asOf`.
+   */
+  now?: number;
 }
 
 export const EMPTY_PRESSURE_STATUS: PressureStatus = { connected: false, asOf: null };
@@ -92,11 +98,26 @@ export interface PressureChannel {
   subscribe(fn: () => void): () => void;
 }
 
-export function createPressureChannel(io: { subscribe(): void; unsubscribe(): void }): PressureChannel & { apply(m: PressureMessage): void; setConnected(open: boolean): void } {
+export function createPressureChannel(io: { subscribe(): void; unsubscribe(): void }): PressureChannel & { apply(m: PressureMessage): void; setConnected(open: boolean): void; setServerClock(on: boolean): void; applyClock(nowMs: number): void } {
   let board: PressureBoard = EMPTY_PRESSURE_BOARD;
   let status: PressureStatus = EMPTY_PRESSURE_STATUS;
   const listeners = new Set<() => void>();
+  const clock = createServerClock();
+  const withClock = ({ now: _now, ...s }: PressureStatus): PressureStatus => {
+    const now = clock.shown();
+    return now === null ? s : { ...s, now };
+  };
   return {
+    setServerClock(on) {
+      if (clock.setAvailable(on)) status = withClock(status);
+    },
+    applyClock(nowMs) {
+      // Only a pause counting down to a known time moves with the clock.
+      const counting = listeners.size > 0 && board.some((c) => c.halt !== undefined && haltPause(c.halt).reopenAt !== null);
+      if (!clock.apply(nowMs, counting)) return;
+      status = withClock(status);
+      for (const l of listeners) l();
+    },
     get: () => board,
     status: () => status,
     subscribe(fn) {
@@ -112,7 +133,8 @@ export function createPressureChannel(io: { subscribe(): void; unsubscribe(): vo
     },
     apply(m) {
       board = pressureBoardFrom(m);
-      if (!status.connected || status.asOf !== m.t) status = { connected: true, asOf: m.t };
+      clock.sync();
+      if (!status.connected || status.asOf !== m.t) status = withClock({ connected: true, asOf: m.t });
       for (const l of listeners) l();
     },
     // Retain last-known rows but mark them stale. A reopened socket is not fresh until apply.
@@ -232,23 +254,48 @@ export function buildupWithEta(c: Cue & BandCard, formatPrice: (p: number) => st
 
 // --- Halts --------------------------------------------------------------------------------
 
-/** A LULD trading pause lasts 5 minutes (it can be extended), so its reopening is an estimate. */
+/**
+ * A LULD trading pause lasts 5 minutes (it can be extended), so its reopening is an estimate. Only
+ * for a server without `halts.reopen.v1` ({@link haltPause}).
+ */
 export const LULD_PAUSE_MS = 5 * 60_000;
+
+export interface HaltPause {
+  /** A LULD trading pause, not a news or regulatory halt. */
+  luld: boolean;
+  /** When it should reopen, epoch ms; null when nobody knows. */
+  reopenAt: number | null;
+  /** It ran past its five minutes: the exchange extended it and has not said until when. */
+  extended: boolean;
+}
+
+/**
+ * What is known about a halt's end: the server's answer when it sends one (`extended` comes with
+ * every LULD pause, `reopenEst` only while the time is known), else the old rule here, five minutes
+ * from the start, which kept promising that time after an extension.
+ */
+export function haltPause(h: PressureHaltWire): HaltPause {
+  if (typeof h.extended === "boolean") return { luld: true, reopenAt: !h.extended && typeof h.reopenEst === "number" ? h.reopenEst : null, extended: h.extended };
+  const luld = h.reason === "LUDP";
+  return { luld, reopenAt: luld ? h.start + LULD_PAUSE_MS : null, extended: false };
+}
 
 /**
  * The card's amber line in place of the change %: "Halted ~10:47" for a LULD pause (its expected
- * reopening, approximate because a pause can be extended), "Halted 10:42" otherwise (the halt's
- * time: a news or regulatory halt has no expected end). `formatTime` renders epoch ms as ET HH:MM.
+ * reopening, approximate because a pause can be extended), "Halted 10:42 · extended" once it was,
+ * and "Halted 10:42" otherwise (the halt's time: a news or regulatory halt has no expected end).
+ * `formatTime` renders epoch ms as ET HH:MM.
  */
 export function haltLine(h: PressureHaltWire, formatTime: (ms: number) => string): string {
-  return h.reason === "LUDP" ? `Halted ~${formatTime(h.start + LULD_PAUSE_MS)}` : `Halted ${formatTime(h.start)}`;
+  const p = haltPause(h);
+  return p.reopenAt !== null ? `Halted ~${formatTime(p.reopenAt)}` : `Halted ${formatTime(h.start)}${p.extended ? " · extended" : ""}`;
 }
 
 /** The same for a screen reader or a tooltip, spelled out. */
 export function haltSentence(h: PressureHaltWire, formatTime: (ms: number) => string): string {
-  return h.reason === "LUDP"
-    ? `halted at ${formatTime(h.start)} by a LULD pause, reopening about ${formatTime(h.start + LULD_PAUSE_MS)}`
-    : `halted at ${formatTime(h.start)}${h.reason ? ` (${h.reason})` : ""}`;
+  const p = haltPause(h);
+  if (!p.luld) return `halted at ${formatTime(h.start)}${h.reason ? ` (${h.reason})` : ""}`;
+  return `halted at ${formatTime(h.start)} by a LULD pause${p.reopenAt !== null ? `, reopening about ${formatTime(p.reopenAt)}` : p.extended ? ", extended, no reopening time yet" : ""}`;
 }
 
 // --- The gauge ------------------------------------------------------------------------------

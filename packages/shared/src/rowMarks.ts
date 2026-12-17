@@ -6,7 +6,7 @@
 // and is not drawn (never a guessed value).
 
 import type { FavoriteRowWire } from "./favorites.ts";
-import type { RossRowWire } from "./protocol.ts";
+import type { RossRowWire, RowRunnerWire } from "./protocol.ts";
 import { rocketBreakoutTracking, type RocketRowWire, type RocketState } from "./rocket.ts";
 import { rossLineScale, rossNewsSource, rossPrice, type RossLineView, type RossTone } from "./ross.ts";
 
@@ -215,8 +215,16 @@ export function runnersBySymbol(state: RocketState | null | undefined): Map<stri
   return out;
 }
 
+/**
+ * The Runners row a Movers or Ross row shows: the one the server put on it (`rows.runner.v1`, null
+ * = none today), else, from an older server, the one joined here ({@link runnersBySymbol}).
+ */
+export function rowRunner(sent: RowRunnerWire | null | undefined, joined: RocketRowWire | undefined): RowRunnerWire | undefined {
+  return sent === undefined ? joined : (sent ?? undefined);
+}
+
 /** The burst a Runners row stands for (its own alert time and price), else null. */
-export function burstOf(r: RocketRowWire | null | undefined): { at: number; p: number; flame?: { lit: boolean } } | null {
+export function burstOf(r: RowRunnerWire | null | undefined): { at: number; p: number; flame?: { lit: boolean } } | null {
   return r && r.kind === "burst" && Number.isFinite(r.at) && r.p > 0 ? { at: r.at, p: r.p, ...(r.flame ? { flame: r.flame } : {}) } : null;
 }
 
@@ -277,8 +285,9 @@ export function marksReadout(m: RowMarks): string {
   return [m.flame?.label, m.pillars?.label, m.rvol?.label, m.news?.label, m.path?.label, m.zone?.label, m.stage?.label, m.tail?.label].filter(Boolean).join("\n");
 }
 
-/** A Ross member's marks, joined to its Runners row (`runner`) when it has one today. */
-export function rossRowMarks(r: RossRowWire, runner: RocketRowWire | null | undefined, nowMs: number, formatTime: (epochMs: number) => string): RowMarks {
+/** A Ross member's marks with its Runners row's: the one it carries, else `joined` ({@link rowRunner}). */
+export function rossRowMarks(r: RossRowWire, joined: RocketRowWire | null | undefined, nowMs: number, formatTime: (epochMs: number) => string): RowMarks {
+  const runner = rowRunner(r.runner, joined ?? undefined);
   const missing = r.missing ?? r.membership.nonpassing.map(([pillar, state]) => ({ pillar, state }));
   const newsMissing = missing.some((m) => m.pillar === "news");
   const m1 = r.move_1m_bp ?? (r.momentum.status === "ready" ? r.momentum.r_primary_bp : null);
@@ -357,10 +366,11 @@ export function favoriteRowMarks(r: FavoriteRowWire, runner: RocketRowWire | nul
  * price, change, volume and its day line, so it marks what joining today's Runners row adds (the
  * flame: a fresh Buying burst still holding, at the row's last price; the Runners path) and, given
  * `dayLine` (micros), the last minute's tail. Everything else stays null and is not drawn.
+ * `tailPct` is the server's last minute (`tail_1m_pct`, `rows.runner.v1`).
  */
-export function moverRowMarks(price: number, runner: RocketRowWire | null | undefined, nowMs: number, formatTime: (epochMs: number) => string, dayLine?: readonly number[]): RowMarks {
-  // The last minute, off the row's own day line (the close two 30 s points back against the live
-  // price, in micros), as a favorite's tail is read: the movers rows carry the line since 2026-10-30.
+export function moverRowMarks(price: number, runner: RowRunnerWire | null | undefined, nowMs: number, formatTime: (epochMs: number) => string, dayLine?: readonly number[], tailPct?: number): RowMarks {
+  // An older server sends no last minute: read here off the row's own day line (the close two 30 s
+  // points back against the live price, in micros), as a favorite's tail is.
   const back = dayLine && dayLine.length >= 2 ? dayLine[dayLine.length - 2]! : null;
   return {
     flame: flameMark(burstOf(runner), price, nowMs),
@@ -370,6 +380,6 @@ export function moverRowMarks(price: number, runner: RocketRowWire | null | unde
     path: runner ? pathMark(runner.kind ?? "runner", runner.at, nowMs, formatTime) : null,
     zone: null,
     stage: null,
-    tail: back ? tailMark((price * 1_000_000 / back - 1) * 100) : null,
+    tail: tailMark(tailPct ?? (back ? (price * 1_000_000 / back - 1) * 100 : null)),
   };
 }

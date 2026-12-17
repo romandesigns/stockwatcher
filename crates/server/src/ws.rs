@@ -219,8 +219,10 @@
 //!   `riseSecs` seconds; the modelled LULD band on that side and the distance to it (% of the
 //!   price) and, with `pressure.eta.v1`, the projected seconds to it at this pace (absent when not
 //!   moving toward it, over 10 minutes away, or halted); the flow pressure 0–100 with its buy share (0–1) and pace (× the symbol's average
-//!   volume per minute this session); `halt {start, reason}` while halted (everything frozen at
-//!   the halt).
+//!   volume per minute this session); `halt {start, reason, reopenEst?, extended?}` while halted
+//!   (everything frozen at the halt). With `halts.reopen.v1` a LULD pause always carries
+//!   `extended`; `reopenEst` (epoch ms) is there while the pause is inside its five minutes and
+//!   the exchange will reopen it (chart_engine::pause), so absent = say no time.
 //! - client `pressure.unsubscribe` stops the updates. Resubscribing after a reconnect is the
 //!   client's job; a seek or a lag sends a fresh snapshot, as for quotes.
 //!
@@ -229,7 +231,9 @@
 //! - client `ross.subscribe` -> server `ross.snapshot {enabled, panelPolicy, pillarPolicy, panel}`
 //!   at once, then `ross.update` (same shape, the WHOLE panel) when the panel changed, at most once
 //!   per second of wall time. `enabled: false` (feature off) carries `panel: null`: "not enabled",
-//!   never "nothing qualifies". `panel` is null until the first barrier with members, then
+//!   never "nothing qualifies". With `rows.runner.v1` each member's row carries `runner {kind, at,
+//!   p, flame?}` or null, its Runners row today (crate::rocket::RunnerRef), and a change of one
+//!   sends the panel too. `panel` is null until the first barrier with members, then
 //!   `{revision, runId, source, barEnd, cutoff, rows: [row]}` (snake_case fields, see
 //!   `stock_context::PanelSnapshot`): rows ranked by momentum first, unranked rows after.
 //! - Each row may carry its day line (crate::day_line): `day_line_start`, `day_line_step_s`
@@ -283,10 +287,11 @@
 //!   alert time (epoch ms), price at the alert, last price now and previous close (day gain
 //!   `(last - pc) / pc`, null when unknown), the strategy's score, 1–3 human-readable reasons,
 //!   `outcome {state, gain, drawdown, partial, gain_2h, drawdown_2h, gain_session,
-//!   rocket_later}` with state `pending` | `rocketed` | `late` | `moved` | `faded`, the max gain /
+//!   rocket_later, ran_later}` with state `pending` | `rocketed` | `late` | `moved` | `faded`, the max gain /
 //!   drawdown (%) over the 30 minutes after the alert, over 2 hours, the max gain to 20:00 ET, and
 //!   whether a +30 % rocket mark came any time later (crate::rocket::track); `today.ran_later`
-//!   counts rows that did not rocket strictly but gained ≥ 15 % within 2 hours.
+//!   counts the rows with `outcome.ran_later`: did not rocket strictly, but gained at least
+//!   `ran_later_pct` (15 %) within 2 hours (`rocket.ranlater.v1`).
 //! - Momentum (additive, crate::rocket::track): `state` `watching` | `building` | `breaking_out`
 //!   | `running` | `pullback` | `fading` | `halted`, `state_since` (epoch ms), `provisional`
 //!   (a breakout seen in the forming bar, or a halt not yet at a barrier), `from_flag_pct`,
@@ -558,8 +563,13 @@ enum ClientMessage {
     RocketSubscribe,
     #[serde(rename = "rocket.unsubscribe")]
     RocketUnsubscribe,
+    /// `filtered` (`hod.filter.v1`): only the rows of the person's `hodFilter` categories, followed
+    /// as that setting changes (crate::hod::filter).
     #[serde(rename = "hod.subscribe")]
-    HodSubscribe,
+    HodSubscribe {
+        #[serde(default)]
+        filtered: bool,
+    },
     #[serde(rename = "hod.unsubscribe")]
     HodUnsubscribe,
     /// The AI panel (`ai.panel.v1`, crate::ai::panel): the whole `ai.panel` frame now and on
@@ -788,6 +798,26 @@ struct PressureSub {
     _guard: PressureGuard,
     /// `pressure.update`s with `seq` <= this are not newer than the snapshot.
     seq: u64,
+}
+
+/// The connection's HOD scanner opt-in.
+struct HodSub {
+    _guard: crate::market::HodGuard,
+    /// Set by `filtered: true`: which rows it gets (crate::hod::filter).
+    view: Option<crate::hod::filter::View>,
+}
+
+/// Starts `q`'s filtered view at the setting as stored and returns the snapshot that begins it.
+fn filtered_hod(q: &mut HodSub, market: &Market, setting: Option<&serde_json::Value>) -> String {
+    let whole = market.hod_snapshot();
+    match crate::hod::filter::View::start(setting, &whole) {
+        Some((view, frame)) => {
+            q.view = Some(view);
+            frame
+        }
+        // The server's own frame always parses; unfiltered beats nothing.
+        None => whole,
+    }
 }
 
 /// Sends a fresh `pressure.snapshot` and records its sequence.
@@ -1600,7 +1630,11 @@ async fn session(mut socket: WebSocket, state: AppState) {
             crate::time_marks::FEATURE,
             crate::time_marks::NS_FEATURE,
             crate::pressure::ETA_FEATURE,
+            crate::pressure::REOPEN_FEATURE,
+            crate::rocket::track::RAN_LATER_FEATURE,
+            crate::rocket::ROW_RUNNER_FEATURE,
             crate::hod::FEATURE,
+            crate::hod::filter::FEATURE,
             crate::ai::panel::FEATURE,
             crate::pending::FEATURE,
             crate::prewatch::FEATURE,
@@ -1660,7 +1694,8 @@ async fn session(mut socket: WebSocket, state: AppState) {
     let mut rocket: Option<RocketSub> = None;
     let mut detection: Option<DetectionSub> = None;
     // The HOD Momentum scanner (crate::hod): its snapshot, then every `hod.update`.
-    let mut hod: Option<crate::market::HodGuard> = None;
+    // With a view, filtered to the person's categories (crate::hod::filter).
+    let mut hod: Option<HodSub> = None;
     // The AI panel (crate::ai::panel): its whole frame, then every change.
     let mut ai: Option<crate::market::AiGuard> = None;
     // The News pending cards (crate::pending): their snapshot, then every `pending.update`.
@@ -1755,7 +1790,11 @@ async fn session(mut socket: WebSocket, state: AppState) {
                             Some(q) if o.seq > q.rev => send_text(&mut socket, frame.clone()).await,
                             _ => true,
                         },
-                        OutKind::Hod(frame) => match hod.as_ref() {
+                        OutKind::Hod(frame) => match hod.as_mut() {
+                            Some(HodSub { view: Some(view), .. }) => match view.update(frame) {
+                                Some(frame) => send_text(&mut socket, frame).await,
+                                None => true,
+                            },
                             Some(_) => send_text(&mut socket, frame.clone()).await,
                             None => true,
                         },
@@ -2009,6 +2048,11 @@ async fn session(mut socket: WebSocket, state: AppState) {
                 }
             }
             changed = settings_feed.recv() => {
+                // The person picked other HOD categories, on any device (or may have: it lagged).
+                let repick = match &changed {
+                    Ok(frame) => crate::hod::filter::is_change(frame),
+                    Err(_) => true,
+                };
                 let ok = match changed {
                     Ok(frame) => send_text(&mut socket, frame.to_string()).await,
                     Err(RecvError::Lagged(n)) => {
@@ -2019,6 +2063,20 @@ async fn session(mut socket: WebSocket, state: AppState) {
                     // recv would return at once forever, so end the session rather than spin.
                     Err(RecvError::Closed) => false,
                 };
+                let ok = ok
+                    && match hod.as_mut() {
+                        Some(q) if repick && q.view.is_some() => {
+                            let setting = settings.get(crate::hod::filter::NS).await.map(|(_, v)| v);
+                            let whole = market.hod_snapshot();
+                            if q.view.as_ref().is_some_and(|v| v.differs(setting.as_ref(), &whole)) {
+                                let frame = filtered_hod(q, &market, setting.as_ref());
+                                send_text(&mut socket, frame).await
+                            } else {
+                                true
+                            }
+                        }
+                        _ => true,
+                    };
                 if !ok {
                     break;
                 }
@@ -2613,11 +2671,19 @@ async fn session(mut socket: WebSocket, state: AppState) {
                         rocket = None;
                         None
                     }
-                    Ok(ClientMessage::HodSubscribe) => {
-                        if hod.is_none() {
-                            hod = Some(market.hod_subscribe());
-                        }
-                        if !send_text(&mut socket, market.hod_snapshot()).await {
+                    Ok(ClientMessage::HodSubscribe { filtered }) => {
+                        let q = hod.get_or_insert_with(|| HodSub {
+                            _guard: market.hod_subscribe(),
+                            view: None,
+                        });
+                        q.view = None;
+                        let frame = if filtered {
+                            let setting = settings.get(crate::hod::filter::NS).await;
+                            filtered_hod(q, &market, setting.map(|(_, v)| v).as_ref())
+                        } else {
+                            market.hod_snapshot()
+                        };
+                        if !send_text(&mut socket, frame).await {
                             break;
                         }
                         None

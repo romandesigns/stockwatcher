@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { RocketRowWire } from "./rocket.ts";
 import { rossDemoPanel } from "./ross.ts";
-import { burstOf, FLAME_MS, flameMark, favoriteRowMarks, marksReadout, moverRowMarks, newsMark, pathMark, pillarsFromCount, pillarsFromMissing, rocketRowMarks, rossRowMarks, rowLineOverlay, rvolMark, stageMark, tailMark, zoneMark } from "./rowMarks.ts";
+import { burstOf, FLAME_MS, flameMark, favoriteRowMarks, marksReadout, moverRowMarks,  rowRunner, newsMark, pathMark, pillarsFromCount, pillarsFromMissing, rocketRowMarks, rossRowMarks, rowLineOverlay, rvolMark, stageMark, tailMark, zoneMark } from "./rowMarks.ts";
 
 const fmt = (ms: number) => `@${ms}`;
 const T = 1_793_000_000_000;
@@ -232,5 +232,15 @@ describe("Top Gainers / Hot stocks rows", () => {
     const m = moverRowMarks(0.68, undefined, T, fmt, [550_000, 600_000, 650_000]);
     expect(m.tail).toEqual(tailMark((0.68 / 0.6 - 1) * 100));
     expect(moverRowMarks(0.68, undefined, T, fmt, [600_000]).tail).toBeNull();
+  });
+
+  test("the server's Runners row and last minute are used as sent", () => {
+    const sent = { kind: "burst" as const, at: T - 60_000, p: 0.5, flame: { lit: false } };
+    const m = moverRowMarks(0.68, rowRunner(sent, rocketRow()), T, fmt, [550_000, 600_000, 650_000], 4.2);
+    expect(m.flame).toBeNull(); // the server's flame, not the joined row's
+    expect(m.path?.kind).toBe("burst");
+    expect(m.tail).toEqual(tailMark(4.2));
+    expect(rowRunner(null, rocketRow())).toBeUndefined(); // none today
+    expect(rowRunner(undefined, rocketRow())).toEqual(rocketRow()); // an older server
   });
 });

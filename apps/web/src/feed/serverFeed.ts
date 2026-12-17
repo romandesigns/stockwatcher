@@ -132,6 +132,9 @@ export function createServerFeed(opts: ServerFeedOptions = {}): ChartFeed {
       // The server decides time (clock.v1): the Runners panel's ages follow its clock frames and
       // its toasts come as `runners.event`.
       rocket.setServerClock(hasFeature(w, CLOCK_FEATURE));
+      // So do the halt watcher's pause ring and the News pending timers.
+      pressure.setServerClock(hasFeature(w, CLOCK_FEATURE));
+      pending.setServerClock(hasFeature(w, CLOCK_FEATURE));
     },
     onStatus: (s) => {
       open = s === "open";
@@ -217,7 +220,7 @@ export function createServerFeed(opts: ServerFeedOptions = {}): ChartFeed {
         }
         const chart = parseChartMessage(ev.data);
         if (chart) {
-          if (chart.type === "replay.clock") rocket.applyClock(chart.clock.now);
+          if (chart.type === "replay.clock") for (const c of [rocket, pressure, pending]) c.applyClock(chart.clock.now);
           router.dispatch(chart);
           return;
         }

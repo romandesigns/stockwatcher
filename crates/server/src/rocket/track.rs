@@ -62,6 +62,9 @@ pub const LATER_WINDOW_NS: i64 = 120 * MIN_NS;
 /// A row "ran later" when its 2-hour max gain reached this (percent).
 pub const RAN_LATER_PCT: f64 = 15.0;
 
+/// The welcome capability for the rows' `outcome.ran_later` and the panel's `ran_later_pct`.
+pub const RAN_LATER_FEATURE: &str = "rocket.ranlater.v1";
+
 /// `building`: 3-minute volume at least this multiple of its prior-30-minute pace.
 pub const BUILD_PACE: f64 = 1.5;
 /// `breaking_out`: the new-high bar's volume at least this multiple of the per-slot pace.

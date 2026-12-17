@@ -173,6 +173,7 @@
 //! band and 59 s from it at its pace, scores 78; at the band with a full rise it is 100.
 
 use crate::quotes::Counted;
+use chart_engine::pause;
 use chart_engine::wire::{HaltWire, LuldWire};
 use chrono::NaiveDate;
 use market_events::{Price, SessionKind, Trade, UnixNanos};
@@ -341,6 +342,10 @@ pub struct Risk {
 /// nothing about when a symbol enters or leaves the board.
 pub const ETA_FEATURE: &str = "pressure.eta.v1";
 
+/// The welcome capability for the halts' `reopenEst` and `extended`, on the cards and on the
+/// chart's halts ([`chart_engine::pause`]). Display only.
+pub const REOPEN_FEATURE: &str = "halts.reopen.v1";
+
 /// The projection is shown up to [`T_FAR`] (past it urgency is already zero: the 5-minute
 /// reference moves on and the pace says nothing about when the band is reached).
 const ETA_MAX: f64 = T_FAR;
@@ -463,6 +468,39 @@ pub struct HaltInfo {
     pub start: i64,
     /// Provider reason (Alpaca `rc`), e.g. `"LUDP"` for a LULD pause.
     pub reason: String,
+    /// When a LULD pause should reopen, epoch ms (`halts.reopen.v1`, [`chart_engine::pause`]):
+    /// absent once it is known to be extended and when nobody knows the time.
+    #[serde(rename = "reopenEst", skip_serializing_if = "Option::is_none")]
+    pub reopen_est: Option<i64>,
+    /// Sent with every LULD pause: whether it has run past its five minutes with no resume.
+    /// Absent on any other halt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extended: Option<bool>,
+}
+
+impl HaltInfo {
+    fn new(start: i64, reason: &str) -> Self {
+        let ns = UnixNanos::from_millis(start).0;
+        HaltInfo {
+            start,
+            reason: reason.to_string(),
+            reopen_est: pause::reopen_est(reason, ns).map(|t| UnixNanos(t).millis()),
+            extended: pause::is_luld_pause(reason, ns).then_some(false),
+        }
+    }
+
+    /// The halt as the card shows it at `now` (epoch ns): the estimate goes the moment the pause
+    /// is known to be extended. The same clock rule as the chart's halts
+    /// (`ChartEngine::advance_clock`), so the card and the chart agree.
+    fn at(&self, now: i64) -> Self {
+        let mut h = self.clone();
+        if h.extended == Some(false) && now >= pause::extended_at(UnixNanos::from_millis(h.start).0)
+        {
+            h.extended = Some(true);
+            h.reopen_est = None;
+        }
+        h
+    }
 }
 
 /// One print with a side: (execution time ns, size, buy, price).
@@ -812,10 +850,7 @@ impl PressureBoard {
                 };
                 e.halt_watch = member || frozen.risk.is_some_and(|r| r.building_at_halt());
                 e.frozen = Some(frozen);
-                e.halt = Some(HaltInfo {
-                    start: h.start,
-                    reason: h.reason.clone(),
-                });
+                e.halt = Some(HaltInfo::new(h.start, &h.reason));
             }
             Some(end) => {
                 let resume = UnixNanos::from_millis(end).0;
@@ -995,7 +1030,7 @@ impl PressureBoard {
                         pace: 0.0,
                     }),
                     risk: e.shown.expect("retained above"),
-                    halt: e.halt.clone(),
+                    halt: e.halt.as_ref().map(|h| h.at(now)),
                 }
             })
             .collect()
@@ -1113,6 +1148,8 @@ mod tests {
             end_ns: end,
             reason: "LUDP".into(),
             code: "H".into(),
+            reopen_est: None,
+            extended: None,
         }
     }
 
@@ -1430,6 +1467,32 @@ mod tests {
     // --- The board -----------------------------------------------------------------------------
 
     /// AAA, $5.00 reference and a 10 % band ($4.50–$5.50) from 10:00. A balanced minute around
+    #[test]
+    fn a_halted_card_says_when_it_reopens_then_that_it_was_extended() {
+        let mut b = PressureBoard::new();
+        let last = build_up(&mut b, at(10, 0, 0));
+        let start = last + S;
+        b.apply_halt("AAA", &halt(start, None));
+        let mut shown = |now: i64| {
+            let h = b.tick(now, |_| true)[0].halt.clone().unwrap();
+            (h.reopen_est, h.extended)
+        };
+        let reopen = UnixNanos(start + 300 * S).millis();
+        assert_eq!(shown(start + S), (Some(reopen), Some(false)));
+        // Due, but a resume on time is still on its way.
+        assert_eq!(shown(start + 301 * S), (Some(reopen), Some(false)));
+        assert_eq!(shown(start + 302 * S), (None, Some(true)));
+        assert_eq!(shown(start + 900 * S), (None, Some(true)));
+        // A news halt has neither.
+        let mut b = PressureBoard::new();
+        build_up(&mut b, at(10, 0, 0));
+        let mut news = halt(start, None);
+        news.reason = "T1".into();
+        b.apply_halt("AAA", &news);
+        let h = b.tick(start + S, |_| true)[0].halt.clone().unwrap();
+        assert_eq!((h.reopen_est, h.extended), (None, None));
+    }
+
     /// $5.00 (alternating ticks, 1,000 a print), then 30 seconds of heavy buying (5,000 a print,
     /// a cent up each, $5.00 → $5.29). Returns the time of the last print.
     fn build_up(b: &mut PressureBoard, t0: i64) -> i64 {

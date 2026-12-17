@@ -89,6 +89,15 @@ describe("drawing the context layers", () => {
     expect(on.some((p) => p.kind === "text" && p.text === "HALTED · 1m 35s")).toBe(true);
   });
 
+  test("an ongoing LULD pause's badge says when it should reopen, then that it was extended", () => {
+    const start = Date.UTC(2026, 11, 15, 14, 34, 34);
+    const badge = (h: object, now: number) => layoutHalts(model, [{ start, end: null, reason: "LUDP", code: "P", ...h }], now, DEFAULT_CHART_THEME).flatMap((p) => (p.kind === "text" && p.text.startsWith("HALTED") ? [p.text] : []));
+    expect(badge({ reopenEst: start + 300_000, extended: false }, start + 60_000)).toEqual(["HALTED · 1m · reopens ~09:39"]);
+    expect(badge({ extended: true }, start + 360_000)).toEqual(["HALTED · 6m · extended"]);
+    // No time known (the closing auction will reopen it): no time shown.
+    expect(badge({ extended: false }, start + 60_000)).toEqual(["HALTED · 1m"]);
+  });
+
   test("LULD bands step at each change and tag the current pair", () => {
     const list = layoutLuld(
       model,

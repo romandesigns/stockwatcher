@@ -40,6 +40,11 @@
 //!   volume, whole dollars), `volume`, `trades`, `halted` (only when true), plus the day line
 //!   fields exactly as `ross.*` rows carry them (`crate::day_line`: whole in a snapshot and for
 //!   an entering row, a slice in an update; a client that cannot place a slice re-subscribes).
+//!   With `rows.runner.v1` also `runner {kind, at, p, flame?}` or null, the symbol's Runners row
+//!   (`crate::rocket::RunnerRef`; the clients joined the two panels themselves), and, on a row
+//!   with a line of two points or more, `tail_1m_pct`: the last minute's move in percent, `price`
+//!   against the close two points back, to the 0.1 the label shows (`crate::day_line::decorate_movers`). Session
+//!   rows carry both too.
 //! - client `movers.unsubscribe` stops the updates; a seek, a day switch or a lag sends a fresh
 //!   snapshot, as for every channel.
 //!
@@ -164,6 +169,9 @@ pub struct Row {
     pub halted: bool,
     /// How `prev_close` was arrived at (split-adjusted, or withheld by the split guard).
     pub basis: crate::quotes::PcBasis,
+    /// The symbol's Runners row today ([`Ranked::attach_runners`]). Part of the row, so a new flag
+    /// or a flame going out sends it.
+    pub runner: Option<crate::rocket::RunnerRef>,
 }
 
 impl Row {
@@ -185,6 +193,10 @@ impl Row {
         if self.halted {
             m.insert("halted".into(), json!(true));
         }
+        m.insert(
+            "runner".into(),
+            self.runner.as_ref().map_or(Value::Null, |r| r.json()),
+        );
         Value::Object(m)
     }
 }
@@ -199,6 +211,14 @@ pub struct Ranked {
 impl Ranked {
     pub fn list(&self, l: List) -> &[Arc<str>] {
         &self.lists[l as usize]
+    }
+
+    /// Puts each member's Runners row on it (`crate::rocket::RocketBoard::runner_refs`, read at the
+    /// same tick as the ranking).
+    pub fn attach_runners(&mut self, runners: &HashMap<String, crate::rocket::RunnerRef>) {
+        for (s, r) in &mut self.rows {
+            r.runner = runners.get(&**s).cloned();
+        }
     }
 
     /// The rows sorted by symbol (a stable frame order).
@@ -284,6 +304,7 @@ pub fn rank(quotes: &QuoteBoard, halted: impl Fn(&str) -> bool) -> Ranked {
                 volume: c.row.volume,
                 trades: c.row.trades,
                 basis: c.row.basis,
+                runner: None,
             });
         }
     }
@@ -515,6 +536,7 @@ pub fn rank_session(quotes: &QuoteBoard, id: SessionId, halted: impl Fn(&str) ->
                 volume: c.row.volume,
                 trades: c.row.trades,
                 basis: crate::quotes::PcBasis::Raw,
+                runner: None,
             },
         );
     }
@@ -590,6 +612,18 @@ pub fn snapshot_frame(t: Option<i64>, r: &Ranked, sessions: &Value) -> Value {
         Value::Array(r.sorted_rows().into_iter().map(Row::json).collect()),
     );
     v
+}
+
+/// A row's last-minute move (percent) for its line's tail: `price` (micros) against the close two
+/// 30 s points back, so about a minute ago; `None` for a line shorter than that. Rounded to the
+/// 0.1 % the label shows, halves up as the clients round, so nothing downstream rounds twice.
+pub fn tail_1m_pct(price: i64, closes: &[i64]) -> Option<f64> {
+    let back = *closes.get(closes.len().checked_sub(2)?)?;
+    if back <= 0 {
+        return None;
+    }
+    let pct = (price as f64 / back as f64 - 1.0) * 100.0;
+    Some((pct * 10.0 + 0.5).floor() / 10.0)
 }
 
 /// Every member's row of `r`, for [`crate::day_line::decorate`] to put the lines on before
@@ -827,6 +861,52 @@ mod tests {
             !third.rows.contains_key("CCC"),
             "nothing kept for a symbol that left"
         );
+    }
+
+    #[test]
+    fn a_row_carries_its_runner_and_is_sent_again_when_that_changes() {
+        let mut b = QuoteBoard::new();
+        put(&mut b, "AAA", 100, 200, 100, 10_000);
+        put(&mut b, "BBB", 100, 150, 100, 10_000);
+        let burst = |lit: bool| crate::rocket::RunnerRef {
+            kind: "burst",
+            at_ms: 7,
+            price: 1.5,
+            flame: Some(lit),
+        };
+        let ranked = |r: Option<crate::rocket::RunnerRef>| {
+            let mut x = rank(&b, |_| false);
+            x.attach_runners(&r.map(|r| ("AAA".to_string(), r)).into_iter().collect());
+            x
+        };
+        let (none, lit, out) = (
+            ranked(None),
+            ranked(Some(burst(true))),
+            ranked(Some(burst(false))),
+        );
+        assert_eq!(none.rows["AAA"].json()["runner"], Value::Null);
+        assert_eq!(
+            lit.rows["AAA"].json()["runner"],
+            json!({"kind": "burst", "at": 7, "p": 1.5, "flame": {"lit": true}})
+        );
+        for (from, to) in [(&none, &lit), (&lit, &out), (&out, &none)] {
+            let d = diff(from, to);
+            assert_eq!(syms(&d.rows), ["AAA"], "only the row that changed");
+            assert!(d.lists.iter().all(Option::is_none));
+        }
+        assert!(diff(&lit, &lit.clone()).is_empty());
+    }
+
+    #[test]
+    fn the_last_minute_reads_two_points_back_at_the_labels_tenth() {
+        assert_eq!(
+            tail_1m_pct(680_000, &[550_000, 600_000, 650_000]),
+            Some(13.3)
+        );
+        assert_eq!(tail_1m_pct(540_000, &[600_000, 650_000]), Some(-10.0));
+        assert_eq!(tail_1m_pct(680_000, &[600_000]), None);
+        assert_eq!(tail_1m_pct(680_000, &[]), None);
+        assert_eq!(tail_1m_pct(680_000, &[0, 650_000]), None);
     }
 
     #[test]

@@ -55,13 +55,13 @@ function useLeaving(cards: PendingCardWire[]): { card: PendingCardWire; show: bo
  * the server's grace period: the stock is the normal panels' again).
  *
  * The server (crates/server/src/pending) sends one frame per state change; every timer is computed
- * here from the card's timestamps, re-read once a second only while a card is on screen. Laid out
+ * here from the card's timestamps on the server's market clock, once a second while a card is up. Laid out
  * by the panel's own width (`@container/pend`): one column, two, then three. Pressing a card's head
  * loads its ticker into the selected chart (tap, then hold copies it); a headline with a link
  * opens it in a new tab (the desktop's opener plugin sends it to the browser).
  */
 export function PendingPanelView({ state, onPick }: { state: PendingState; onPick: (symbol: string) => void }) {
-  const now = useSecondClock(state.cards.length > 0);
+  const now = useSecondClock(state.cards.length > 0, state.clock);
   const cards = useMemo(() => visiblePendingCards(state, now), [state, now]);
   const slots = useLeaving(cards);
   const reconnecting = !state.connected && cards.length > 0;

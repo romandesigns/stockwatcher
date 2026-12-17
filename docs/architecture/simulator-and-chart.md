@@ -681,7 +681,8 @@ notify with the rule that held it).
   symbol, the quote row's prices (change % by its rule), the halt risk 0–100 (the gauge), `bull` |
   `bear` (toward the upper or the lower band), the rise of that side's pressure over `riseSecs`
   (30), the modelled band on that side and the % to it, the flow pressure 0–100 with its buy share
-  and pace, and `halt {start, reason}` while halted (all frozen at the halt).
+  and pace, and `halt {start, reason, reopenEst?, extended?}` while halted (all frozen at the halt;
+  the last two on a LULD pause only, `halts-luld-fills.md` section 1).
 - After a seek, a day switch or a lag, a subscribed client gets a fresh snapshot.
 
 **Synced settings** ride the same socket (`settings.*`); see `settings-sync.md`.

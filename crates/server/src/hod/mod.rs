@@ -18,8 +18,9 @@
 //! - The synced `detectors` settings entry `"hod-1"` (`{"hod-1": {"on": false}}`, Settings →
 //!   Runners on every client) stops new rows at once for everybody, with no restart ([`follow`]).
 //!   Off, new highs are counted but not evaluated; the rows already shown stay.
-//! - Which categories a person sees is a per-user client filter (synced settings `hodFilter`);
-//!   the server tags every row with every category it matches.
+//! - Which categories a person sees is a per-user filter (synced settings `hodFilter`), applied
+//!   here for a connection that asks ([`filter`]) and by the client otherwise; the server tags
+//!   every row with every category it matches.
 //!
 //! # Inputs
 //!
@@ -63,6 +64,7 @@
 //! GOOD symbol-days at a GOOD share at least the start's (17.9 % vs 17.3 %), ~185 rows a day for
 //! the default categories. `outputs/stockwatcher-research-v2/55-hod/HOD-CALIBRATION.md`.
 
+pub mod filter;
 pub mod logic;
 #[cfg(test)]
 mod tests;
@@ -441,6 +443,7 @@ impl HodScanner {
         m.insert("on".into(), json!(self.runtime_on));
         m.insert("date".into(), json!(self.day.map(|d| d.date.to_string())));
         m.insert("gen".into(), json!(self.generation));
+        m.insert("total".into(), json!(self.rows.len()));
         m.insert("complete".into(), json!(self.complete()));
         m.insert("since_ns".into(), json!(self.started_at));
         m.insert("hi52_available".into(), json!(self.hi52_available()));
@@ -455,7 +458,7 @@ impl HodScanner {
         m
     }
 
-    /// `hod.snapshot`: the policy and every row kept today.
+    /// `hod.snapshot`: the policy and every row kept today (`total` counts them in any frame).
     pub fn snapshot_frame(&self) -> String {
         let mut m = self.head("hod.snapshot");
         m.insert("policy".into(), policy_wire(&self.policy));

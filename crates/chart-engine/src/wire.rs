@@ -15,7 +15,8 @@
 //!   `valueArea` ([`ProfileDerivedWire`]): the whole session profile's, at the frame's
 //!   `profileBin`, read when the frame was sent. Present = take them as sent (as from a snapshot);
 //!   absent (the engine never sets them, an older server) = recompute from the rows;
-//! - `chart.halt` and `chart.luld` do not depend on the timeframe (docs/architecture/
+//! - `chart.halt` is sent when a halt starts, when a LULD pause runs past its five minutes
+//!   (`extended`), and when it resumes; it and `chart.luld` do not depend on the timeframe (docs/architecture/
 //!   halts-luld-fills.md): a client upserts a halt by `start` and a LULD point by `t`.
 //!
 //! **Exchange-time ns twins** (`times.ns.v1` in the server's `welcome.features`): every time
@@ -221,6 +222,15 @@ pub struct HaltWire {
     pub reason: String,
     /// Provider status code of the halt (Alpaca `sc`), e.g. `"H"`.
     pub code: String,
+    /// When an open LULD pause should reopen, epoch ms (`halts.reopen.v1`, [`crate::pause`]):
+    /// absent once it is known to be extended, when nobody knows the time, and after the resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reopen_est: Option<i64>,
+    /// Sent with every open LULD pause: whether it has run past its five minutes with no resume.
+    /// The new length is not on the feed, so `true` never comes with a `reopen_est`. Absent on any
+    /// other halt, on a finished one, and from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extended: Option<bool>,
 }
 
 /// LULD bands in effect from `t` until the next point. `up`/`down` (and `ref`) `None` means no

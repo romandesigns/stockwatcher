@@ -12,10 +12,15 @@ export function usePending(channel: PendingChannel | undefined): PendingState {
 }
 
 /**
- * The wall clock, re-read once a second while `on` (a card is on screen) and never otherwise: the
- * card's timers are computed from its timestamps, so the server sends nothing per tick.
+ * The card's clock, once a second while `on` (a card is on screen): the server's market time
+ * (`serverNow`, the state's `clock`), else, from a server without clock.v1, this device's.
  */
-export function useSecondClock(on: boolean): number {
+export function useSecondClock(on: boolean, serverNow: number | null): number {
+  const wall = useWallSecond(on && serverNow === null);
+  return serverNow ?? wall;
+}
+
+function useWallSecond(on: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!on) return;

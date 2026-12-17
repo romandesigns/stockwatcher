@@ -58,6 +58,8 @@ export interface RocketOutcomeWire {
   gain_session?: number | null;
   /** A canonical +30 % mark came any time after the flag that day. */
   rocket_later?: boolean;
+  /** The row "ran later", decided by the server against `ran_later_pct` (`rocket.ranlater.v1`; absent from older servers). */
+  ran_later?: boolean;
 }
 
 /** The server's momentum state for a flagged row (crates/server/src/rocket/track.rs). */
@@ -286,6 +288,8 @@ export interface RocketPanelWire {
   budget: number;
   threshold: number | null;
   today: { date: string | null; alerts: number; hits: number; hits30: number; known: number; ran_later?: number };
+  /** The 2-hour gain (%) that makes a row "ran later" (`rocket.ranlater.v1`). */
+  ran_later_pct?: number;
   /** The last 20 trading days before today, oldest first. */
   days: RocketDayWire[];
   /** Newest first, at most 80: past that the server keeps the active rows, then the newest. */
@@ -733,7 +737,9 @@ export function rocketAge(ms: number): string {
  */
 function outcomeTag(o: RocketOutcomeWire): RocketRowView["outcome"] {
   const g = o.gain !== null ? `+${Math.max(0, Math.round(o.gain))}%` : "";
-  if (o.state !== "rocketed" && o.state !== "pending" && o.gain_2h != null && o.gain_2h >= RAN_LATER_PCT) {
+  // The server's answer when it sends one; the old rule here only for a server that does not.
+  const ranLater = o.ran_later ?? (o.state !== "rocketed" && o.state !== "pending" && o.gain_2h != null && o.gain_2h >= RAN_LATER_PCT);
+  if (ranLater && o.gain_2h != null) {
     return { label: `ran later +${Math.round(o.gain_2h)}%`, tone: "text" };
   }
   switch (o.state) {
@@ -750,7 +756,7 @@ function outcomeTag(o: RocketOutcomeWire): RocketRowView["outcome"] {
   }
 }
 
-/** "Ran later": the 2-hour max gain at least this (percent; the server's `RAN_LATER_PCT`). */
+/** "Ran later": the 2-hour max gain at least this (percent). Only for a server without `rocket.ranlater.v1`; a newer one sends `ran_later_pct`. */
 export const RAN_LATER_PCT = 15;
 
 const signed = (x: number | null | undefined): string => (x === null || x === undefined || !Number.isFinite(x) ? "—" : pct(x).replace("-", "−"));
@@ -985,7 +991,7 @@ export function rocketHeaderView(p: RocketPanelWire, current = true): RocketHead
   const s = p.strategy;
   const strategy = s ? `${s.id}${s.version ? ` v${s.version}` : ""} · ${p.mode === "budget" ? `budget ${p.budget}/day` : "fixed threshold"}` : "";
   const k = p.today.ran_later ?? 0;
-  const ranLater = k > 0 ? `${k} ran ≥ +${RAN_LATER_PCT}% later` : "";
+  const ranLater = k > 0 ? `${k} ran ≥ +${p.ran_later_pct ?? RAN_LATER_PCT}% later` : "";
   return { record, ranLater, attention: rocketAttention(p, current), history, strategy, placeholder: s?.placeholder ?? false };
 }
 

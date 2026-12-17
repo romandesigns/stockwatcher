@@ -11,8 +11,9 @@
 //!   [`FLAME_NS`] ago and the last price still at or above the alert price; packages/shared
 //!   rowMarks.ts `flameMark` had the rule). They are in the body the update diff compares, so a
 //!   flip sends an update on the next broadcast tick: the mark goes out by itself, at the market
-//!   clock, at every client at once. The Ross, Favorites and Movers rows take the flame from the
-//!   symbol's Runners row, as they already took the burst.
+//!   clock, at every client at once. The Ross and Movers rows carry the flame themselves
+//!   (`runner`, `rows.runner.v1`, crate::rocket::RunnerRef); Favorites take it from the symbol's
+//!   Runners row.
 //! - **Runners toasts** ([`Events`]): `runners.event {kind, id, symbol, at_ns, price, ...}` when a
 //!   row is new (a flag or a burst; running, run and fast entries never toast) or its settled
 //!   state turns `breaking_out`, judged fresh on the market clock ([`EVENT_FRESH_NS`]) and only on
@@ -76,6 +77,15 @@ pub fn stamp_frame_ns(frame: &mut Value, now_ns: Option<i64>) {
     }
 }
 
+/// Whether a buying burst's "look now" flame is lit: alerted at `price` (dollars) `age_ns` ago,
+/// the last price still at or above it. The one rule, for the Runners rows ([`stamp_rows`]) and
+/// the burst another panel's row joins (`crate::rocket::RocketBoard::runner_refs`).
+pub fn flame_lit(price: f64, last: Option<f64>, age_ns: i64) -> bool {
+    price > 0.0
+        && last.is_some_and(|l| l.is_finite() && l >= price)
+        && (0..FLAME_NS).contains(&age_ns)
+}
+
 /// Stamps every row of a Runners body (`{rows: [...]}`) with its server-decided time states at
 /// `now_ns` (module docs).
 pub fn stamp_rows(body: &mut Value, now_ns: i64) {
@@ -106,9 +116,7 @@ pub fn stamp_rows(body: &mut Value, now_ns: i64) {
         );
         let p = m.get("p").and_then(Value::as_f64).unwrap_or(0.0);
         let last = m.get("last").and_then(Value::as_f64);
-        let lit = p > 0.0
-            && last.is_some_and(|l| l.is_finite() && l >= p)
-            && (0..FLAME_NS).contains(&age);
+        let lit = flame_lit(p, last, age);
         m.insert(
             "flame".into(),
             json!({"lit": lit, "until_ns": at + FLAME_NS}),

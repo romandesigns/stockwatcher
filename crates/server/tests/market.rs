@@ -1243,7 +1243,8 @@ async fn fixture_halt_and_luld_bands_reach_subscribers_and_snapshots() {
     }
     // Each ms time with its exchange-ns twin (`times.ns.v1`); the fixture's times are whole ms.
     let ns = |ms: i64| ms * 1_000_000;
-    let start = json!({"start": T1005, "startNs": ns(T1005), "end": null, "endNs": null, "reason": "LUDP", "code": "H"});
+    // While it lasts, also when it should reopen (`halts.reopen.v1`).
+    let start = json!({"start": T1005, "startNs": ns(T1005), "end": null, "endNs": null, "reason": "LUDP", "code": "H", "reopenEst": T1005 + 300_000, "extended": false});
     let end = json!({"start": T1005, "startNs": ns(T1005), "end": T100630, "endNs": ns(T100630), "reason": "LUDP", "code": "H"});
     assert_eq!(halt_frames, vec![start, end.clone()]);
     assert!(

@@ -7,7 +7,7 @@ import type { ChartModel } from "./layout.ts";
 import { priceY, slotX, type Slot } from "./scale.ts";
 import { withAlpha } from "./theme.ts";
 import { lowerBound } from "./store.ts";
-import { formatEtDateKey, sessionBands, sessionOf, tradingDayOf, type EtDate } from "./time.ts";
+import { formatEtDateKey, formatEtTime, sessionBands, sessionOf, tradingDayOf, type EtDate } from "./time.ts";
 import type { OrderRole, OrderSide } from "./trading.ts";
 import type { ChartLevels, Halt, LevelOddsTable, LuldPoint, OddsLevelId, SessionRef, VolumeWall } from "./types.ts";
 import { GLYPH_TAG_PX, WEAK_LEVEL_ALPHA, layoutGlyph, layoutVolumeWalls, luldTags, oddsOf, reservedRects, scaleAlpha, sideOf, stepLeft, wallTags, type LevelTag, type LuldTag, type TagRect } from "./levelOdds.ts";
@@ -433,7 +433,10 @@ export function layoutHalts(model: ChartModel, halts: readonly Halt[], now: numb
   }
   const ongoing = halts.find((h) => h.end === null);
   if (ongoing) {
-    const text = `HALTED${now !== null ? ` · ${duration(now - ongoing.start)}` : ""}`;
+    // A LULD pause says when it should reopen, or that it was extended (no new time is known). The
+    // server decides both (halts.reopen.v1); from an older one the badge is as it was.
+    const next = ongoing.extended ? " · extended" : ongoing.reopenEst !== undefined ? ` · reopens ~${formatEtTime(ongoing.reopenEst, false)}` : "";
+    const text = `HALTED${now !== null ? ` · ${duration(now - ongoing.start)}` : ""}${next}`;
     const w = Math.ceil(text.length * (fs + 1) * 0.62) + 20;
     const cx = plot.x + plot.w / 2;
     out.push({ kind: "rect", x: cx - w / 2, y: plot.y + 8, w, h: 22, radius: 11, fill: theme.haltText, layer: "crosshair" });

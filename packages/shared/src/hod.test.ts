@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { applyHodMessage, EMPTY_HOD, filterHodRows, fmtHodPct, fmtHodShares, hodTint, parseHodFilter, toggleHodFilter, type HodPolicyWire, type HodRowWire, type HodSnapshotMessage, type HodUpdateMessage } from "./hod.ts";
+import { hodItemCount } from "./panels.ts";
 import { parseServerMessage } from "./protocol.ts";
 
 const policy: HodPolicyWire = {
@@ -27,6 +28,17 @@ describe("HOD scanner frames", () => {
     expect(applyHodMessage(s, upd(5, 6, [row(6, ["lf_hrv"])])).resync).toBe(true);
     expect(applyHodMessage(s, upd(3, 4, [row(4, ["lf_hrv"])], "2026-11-24")).resync).toBe(true);
     expect(applyHodMessage(EMPTY_HOD, upd(0, 1, [row(1, ["lf_hrv"])])).resync).toBe(true);
+  });
+
+  test("the count is every row today when the server filters, the rows it sent when it does not", () => {
+    const older = applyHodMessage(EMPTY_HOD, snap(2, [row(2, ["lf_hrv"])])).state;
+    expect([older.total, hodItemCount(older)]).toEqual([null, 1]);
+    // Every row filtered out: the panel stays up (its filter is the way back).
+    const none = applyHodMessage(EMPTY_HOD, { ...snap(2, []), total: 7 }).state;
+    expect([none.total, hodItemCount(none)]).toEqual([7, 7]);
+    // A row the filter left out still moves the count and the generation.
+    const next = applyHodMessage(none, { ...upd(2, 3, []), total: 8 });
+    expect([next.resync, next.state.gen, hodItemCount(next.state)]).toEqual([false, 3, 8]);
   });
 
   test("the shared parser knows the frames", () => {

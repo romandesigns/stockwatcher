@@ -3,7 +3,7 @@ import { serverUrl } from "./http.ts";
 import type { SettingsSync } from "./settingsSync.ts";
 import { applyDetectionDelta, DETECTION_DELTA_FEATURE, isDetectionMessage, type DetectionMessage } from "./detection.ts";
 import type { RocketMessage } from "./rocket.ts";
-import { HOD_FEATURE, type HodMessage } from "./hod.ts";
+import { HOD_FEATURE, HOD_FILTER_FEATURE, type HodClientMessage, type HodMessage } from "./hod.ts";
 import { AI_FEATURE, isAiPanelMessage, type AiPanelMessage } from "./ai.ts";
 import { PENDING_FEATURE, type PendingMessage } from "./pending.ts";
 import { PREWATCH_FEATURE, type PrewatchMessage } from "./prewatch.ts";
@@ -254,6 +254,8 @@ export function createWsClient(opts: WsClientOptions): WsClient {
   // The last detection frame this connection received (rebuilt when it was a delta): what the
   // server's delta frames are against (detection.delta.v1). Cleared with each new socket.
   let detectionHeld: DetectionMessage | null = null;
+  // Only the rows of the person's categories from a server that filters (hod.filter.v1).
+  const hodSubscribe = (): HodClientMessage => (features.includes(HOD_FILTER_FEATURE) ? { type: "hod.subscribe", filtered: true } : { type: "hod.subscribe" });
   const detectionSubscribe = () => send(features.includes(DETECTION_DELTA_FEATURE) ? { type: "detection.subscribe", delta: true } : { type: "detection.subscribe" });
   /** A `detection.*` frame: a delta is rebuilt against the held frame first ("base" when it is
    * not against it), then validated as every detection frame is. */
@@ -394,7 +396,7 @@ export function createWsClient(opts: WsClientOptions): WsClient {
         if (noticesWanted && features.includes(NOTICES_FEATURE)) send({ type: "notices.subscribe" });
         if (tickerWanted) tickerSubscribe(tickerWanted);
         if (detectionWanted) detectionSubscribe();
-        if (hodWanted && features.includes(HOD_FEATURE)) send({ type: "hod.subscribe" });
+        if (hodWanted && features.includes(HOD_FEATURE)) send(hodSubscribe());
         if (aiWanted && features.includes(AI_FEATURE)) send({ type: "ai.subscribe" });
         if (pendingWanted && features.includes(PENDING_FEATURE)) send({ type: "pending.subscribe" });
         if (prewatchWanted && features.includes(PREWATCH_FEATURE)) send({ type: "prewatch.subscribe" });
@@ -584,7 +586,7 @@ export function createWsClient(opts: WsClientOptions): WsClient {
     },
     subscribeHod() {
       hodWanted = true;
-      if (features.includes(HOD_FEATURE)) send({ type: "hod.subscribe" });
+      if (features.includes(HOD_FEATURE)) send(hodSubscribe());
     },
     unsubscribeHod() {
       hodWanted = false;

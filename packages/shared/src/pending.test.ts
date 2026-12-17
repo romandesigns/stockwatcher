@@ -86,6 +86,36 @@ describe("pending reducer", () => {
   });
 });
 
+describe("the timers' clock", () => {
+  const channel = () => {
+    const ch = createPendingChannel({ subscribe() {}, unsubscribe() {} });
+    let seen = 0;
+    ch.subscribe(() => seen++);
+    return { ch, seen: () => seen };
+  };
+
+  test("the server's, once a second while a card is up; the device's only without one", () => {
+    const { ch, seen } = channel();
+    ch.applyClock(T0);
+    expect(ch.get().clock).toBeNull(); // an older server
+    ch.setServerClock(true);
+    ch.applyClock(T0 + 100);
+    expect([seen(), ch.get().clock]).toEqual([0, null]); // no card: no render
+    ch.apply(snap([card()]));
+    expect(ch.get().clock).toBe(T0 + 100); // the first card is drawn at the latest clock
+    const before = seen();
+    for (const ms of [300, 900, 1_000, 1_500, 2_000]) ch.applyClock(T0 + ms);
+    expect([seen() - before, ch.get().clock]).toEqual([2, T0 + 2_000]);
+    // The resumed card's grace runs on it too, whatever the device's clock says.
+    ch.apply(snap([card({ phase: "resumed", resumed_at: T0 })]));
+    expect(pendingItemCount(ch.get())).toBe(1);
+    ch.applyClock(T0 + 121_000);
+    expect(pendingItemCount(ch.get())).toBe(0);
+    ch.setServerClock(false);
+    expect(ch.get().clock).toBeNull();
+  });
+});
+
 describe("pending cards", () => {
   test("invalid cards are dropped and unsafe links never followed", () => {
     expect(validPendingCard({ sym: "X" })).toBeNull();

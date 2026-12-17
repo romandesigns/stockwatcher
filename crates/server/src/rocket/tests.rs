@@ -734,6 +734,15 @@ fn a_later_run_is_caught_and_states_are_logged_and_restored() {
     let row = &body["rows"][0];
     assert!(row["outcome"]["gain_2h"].as_f64().unwrap() > 40.0);
     assert_eq!(row["outcome"]["rocket_later"], true);
+    assert_eq!(row["outcome"]["ran_later"], true);
+    assert_eq!(body["ran_later_pct"], 15.0);
+    // While the strict outcome is pending the row is not "ran later", and the count agrees.
+    b.alerts[0].outcome.settled = false;
+    let body = b.body(&|_| (Some(top), Some(0.2)), &|_| None);
+    assert_eq!(body["rows"][0]["outcome"]["state"], "pending");
+    assert_eq!(body["rows"][0]["outcome"]["ran_later"], false);
+    assert_eq!(body["today"]["ran_later"], 0);
+    b.alerts[0].outcome.settled = true;
 
     // The 2-hour line once 12:00:15 passed, the final one at 20:00.
     b.tick(at(12, 1, 0), |_| None);
@@ -1757,6 +1766,59 @@ fn the_row_limit_keeps_active_rows_then_the_newest() {
     let bytes = body.to_string().len();
     eprintln!("rocket body with {ROWS} rows: {bytes} B");
     assert!(bytes < 100_000, "{bytes}");
+}
+
+/// The Runners row on a Movers or Ross row is the one a client found in the panel itself: the
+/// symbol's first listed row, with the flame the panel stamps on it.
+#[test]
+fn a_symbols_runner_is_its_first_listed_row_with_the_panels_flame() {
+    let mut b = board(vec![], fixed(0.5, 10));
+    let now = at(10, 0, 0);
+    b.tick(now, |_| None);
+    let kinds = [AlertKind::Burst, AlertKind::Fast, AlertKind::Running];
+    // 120 rows of 40 symbols over the last 40 minutes, so the limit drops some.
+    for i in 0..120usize {
+        let state = [MState::Running, MState::Watching, MState::Fading][i % 7 % 3];
+        b.alerts.push(test_row(
+            &format!("S{:02}", i * 7 % 40),
+            now - (120 - i as i64) * 20 * S - 123_456,
+            kinds[i % 3],
+            state,
+        ));
+    }
+    // Half of them under their alert price.
+    let quote = |s: &str| {
+        let up = s.ends_with(['0', '2', '4', '6', '8']);
+        (Some(if up { 1.2 } else { 0.9 }), Some(0.8))
+    };
+    for (now, any_lit) in [
+        (now, true),
+        (now + 30 * S, true),
+        (now + 40 * MIN_NS, false),
+    ] {
+        let mut body = b.body(&quote, &|_| None);
+        crate::time_marks::stamp_rows(&mut body, now);
+        let mut first: HashMap<String, Value> = HashMap::new();
+        for r in body["rows"].as_array().unwrap() {
+            first
+                .entry(r["s"].as_str().unwrap().into())
+                .or_insert_with(|| {
+                    let mut v = json!({"kind": r["kind"], "at": r["at"], "p": r["p"]});
+                    if r["kind"] == "burst" {
+                        v["flame"] = json!({"lit": r["flame"]["lit"]});
+                    }
+                    v
+                });
+        }
+        let refs = b.runner_refs(now, &quote);
+        let got: HashMap<String, Value> = refs.iter().map(|(s, r)| (s.clone(), r.json())).collect();
+        assert_eq!(got, first);
+        let lit = refs.values().filter(|r| r.flame == Some(true)).count();
+        assert_eq!(lit > 0, any_lit, "{lit} lit");
+    }
+    let mut off = RocketBoard::disabled();
+    off.alerts = b.alerts.clone();
+    assert!(off.runner_refs(now, &quote).is_empty());
 }
 
 /// The fast-move state's memory per symbol (reported with the integration).

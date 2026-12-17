@@ -14,14 +14,25 @@ nothing here.
 // HaltWire
 { "start": 1760540700000, "end": 1760540790000, "reason": "LUDP", "code": "H" }
 // end: null while the halt is still on
+// A LULD pause that is still on also says when it should reopen (`halts.reopen.v1`, 2026-12-17):
+{ "start": 1760540700000, "end": null, "reason": "LUDP", "code": "H", "reopenEst": 1760541000000, "extended": false }
+// and, 2 s past those five minutes with no resume, that it was extended, with no new time:
+{ "start": 1760540700000, "end": null, "reason": "LUDP", "code": "H", "extended": true }
 ```
+
+- `reopenEst` and `extended` come only while a LULD trading pause is on (reason `LUDP`, or the NYSE
+  tapes' `M` in the regular session). Nothing on the status feed announces an extension or its
+  length, so an extended pause carries **no** time, and neither does one that starts in the last ten
+  minutes before the close (the closing auction reopens it). The rule and the recorded days behind
+  it are in `crates/chart-engine/src/pause.rs`; the Halt watcher's cards use the same one.
 
 - `chart.snapshot` gains `halts: HaltWire[]`: every retained halt for the symbol, ascending by
   `start`. Halts do not depend on the timeframe, so every timeframe sends the same list. Retention
   follows the candles: a halt that ended before the oldest retained candle may be dropped.
 - New message, sent to every subscriber of the symbol whatever their timeframe:
   `{ "type": "chart.halt", "symbol": "SMPL", "halt": HaltWire }` when a halt starts, and again
-  (same `start`, `end` now set) when it resumes. Clients upsert by `start`.
+  (same `start`, `end` now set) when it resumes, and in between once if it is extended. Clients
+  upsert by `start`.
 - Times are `event_ts` in epoch ms. A second `Halt` while already halted is ignored. A `Resume`
   with no open halt is ignored. Both count in `quality` (new counters: `haltsUnmatched`).
 - Replay rebuilds (`seek`, a `day` switch) rebuild halts like candles.
