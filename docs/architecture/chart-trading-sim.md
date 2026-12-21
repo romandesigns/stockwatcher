@@ -1,5 +1,28 @@
 # Simulated chart trading (paper broker)
 
+## Fill audit snapshot (additive, version 1)
+
+Every new simulator fill carries an optional `audit` block, in both `paper.fill` and the retained
+`paper.state.fills`, so an unexpected fill can be explained afterwards from the order's own terms:
+
+```json
+{"version":1,"priceMicros":"16150001","orderType":"stop","stopPriceMicros":"16150000","limitPriceMicros":null,"createdAt":1800000000000,"placedSeq":"41","fillSeq":"42"}
+```
+
+- Prices are exact micro-dollar integers as strings (JSON numbers would round them). Stop and
+  limit are the values **in effect at execution**, after any modify, not the original submission.
+- `createdAt` is the provider clock at placement (virtual in replay, wall in live), `null` when no
+  clock had been published (the order's own `createdAt` keeps its `0` sentinel). The fill's `t`
+  stays the filling trade's execution time.
+- `placedSeq` / `fillSeq` are this process's account state sequence at order creation and at the
+  fill (all fills of one `on_trade` share one). They order account changes only, not market
+  admission, and survive account resets.
+- Older fills and Alpaca paper have no block; missing fields mean unknown, never a default.
+
+Matching is unchanged: there is still no placement-time check against a print's time, so a late
+print can fill a newer order (the snapshot makes that visible). The snapshot lives and dies with the
+fill (200 retained, cleared on reset); it is not a durable order journal and keeps no modification
+history, trigger-print identity or receive times.
 Status: contract, 2026-10-17. Owner decision: chart trading in this phase is **simulator only**. Orders
 fill inside our own server against the replay (or live) tape. No broker, no keys, no money, and nothing
 leaves the process. Every message carries `"simulated": true` so no client can mistake it for a real

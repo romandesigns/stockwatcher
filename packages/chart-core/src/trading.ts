@@ -22,6 +22,24 @@ export type OrderStatus = "pending" | "open" | "triggered" | "filled" | "cancell
 
 export type OrderRole = "entry" | "take_profit" | "stop_loss";
 
+/** Simulator-only snapshot at execution. Prices and broker state sequences are exact strings.
+ * Effective stop/limit may differ from the original submission after a modify.
+ * Sequences order broker state changes, not market admission; timestamps are separate clocks.
+ */
+export interface FillAudit {
+  version?: number | null;
+  priceMicros?: string | null;
+  orderType?: OrderType | null;
+  stopPriceMicros?: string | null;
+  limitPriceMicros?: string | null;
+  createdAt?: number | null;
+  /** This process's simulator-account state sequence at order creation, if recorded.
+   * Orders account state changes only, not market admissions or cross-stream causality.
+   */
+  placedSeq?: string | null;
+  fillSeq?: string | null;
+}
+
 export interface PaperOrder {
   id: string;
   clientOrderId: string;
@@ -106,6 +124,8 @@ export interface PaperFill {
   qty: number;
   price: number;
   t: number;
+  /** Absent on older servers and the Alpaca paper route. */
+  audit?: FillAudit | null;
 }
 
 export interface OrderPlace {

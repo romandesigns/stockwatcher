@@ -83,7 +83,15 @@ fn market_fills_on_the_first_trade_after_placement_at_that_price() {
             side: Side::Buy,
             qty: 100,
             price: c(338),
-            t: T0 + 2
+            t: T0 + 2,
+            audit: Some(FillAudit {
+                order_type: OrderType::Market,
+                stop_price: None,
+                limit_price: None,
+                created_at: Some(T0),
+                placed_seq: Some(1),
+                fill_seq: 2,
+            }),
         }]
     );
     let o = b.order(&id).unwrap();
@@ -196,6 +204,18 @@ fn within_one_trade_orders_fill_in_creation_order() {
         .map(|f| format!("o-{}", f.order_num))
         .collect();
     assert_eq!(ids, vec![a, m, s]);
+    assert!(
+        out.fills
+            .iter()
+            .all(|f| f.audit.as_ref().unwrap().fill_seq == 4)
+    );
+    assert_eq!(
+        out.fills
+            .iter()
+            .map(|f| f.audit.as_ref().unwrap().placed_seq)
+            .collect::<Vec<_>>(),
+        vec![Some(1), Some(2), Some(3)]
+    );
     // Net: +10 at 3.40, -5 at 3.30, -7 at 3.30 → short 2.
     assert_eq!(b.position("SMPL").unwrap().qty, -2);
 }
@@ -623,7 +643,10 @@ fn state_json_matches_the_contract() {
     assert_eq!(
         fill,
         json!({"type": "paper.fill", "simulated": true, "broker": "simulator", "orderId": "o-1", "symbol": "SMPL",
-               "side": "buy", "qty": 100, "price": 3.38, "t": T0 + 12_345})
+               "side": "buy", "qty": 100, "price": 3.38, "t": T0 + 12_345,
+               "audit": {"version":1,"priceMicros":"3380000","orderType":"limit",
+                         "stopPriceMicros":null,"limitPriceMicros":"3380000","createdAt":T0,
+                         "placedSeq":"1","fillSeq":"2"}})
     );
     let v = serde_json::to_value(b.state()).unwrap();
     assert_eq!(v["account"]["cash"], 99_662.0);
@@ -636,7 +659,10 @@ fn state_json_matches_the_contract() {
     assert_eq!(
         v["fills"],
         json!([{"orderId": "o-1", "symbol": "SMPL", "side": "buy", "qty": 100, "price": 3.38,
-                "t": T0 + 12_345, "role": null}])
+                "t": T0 + 12_345, "role": null,
+                "audit": {"version":1,"priceMicros":"3380000","orderType":"limit",
+                          "stopPriceMicros":null,"limitPriceMicros":"3380000","createdAt":T0,
+                          "placedSeq":"1","fillSeq":"2"}}])
     );
 }
 
@@ -1325,9 +1351,15 @@ fn fills_history_carries_the_bracket_role() {
         v["fills"],
         json!([
             {"orderId": e, "symbol": "SMPL", "side": "buy", "qty": 100, "price": 3.38,
-             "t": T0 + 1, "role": "entry"},
+             "t": T0 + 1, "role": "entry",
+             "audit": {"version":1,"priceMicros":"3380000","orderType":"limit",
+                       "stopPriceMicros":null,"limitPriceMicros":"3380000","createdAt":T0,
+                       "placedSeq":"1","fillSeq":"2"}},
             {"orderId": tp, "symbol": "SMPL", "side": "sell", "qty": 100, "price": 3.50,
-             "t": T0 + 2, "role": "take_profit"},
+             "t": T0 + 2, "role": "take_profit",
+             "audit": {"version":1,"priceMicros":"3500000","orderType":"limit",
+                       "stopPriceMicros":null,"limitPriceMicros":"3500000","createdAt":T0,
+                       "placedSeq":"1","fillSeq":"3"}},
         ])
     );
 }
@@ -1341,4 +1373,37 @@ fn reset_clears_the_fill_history() {
     b.reset();
     assert_eq!(b.fills().count(), 0);
     assert_eq!(serde_json::to_value(b.state()).unwrap()["fills"], json!([]));
+}
+
+#[test]
+fn legacy_fill_and_unknown_placement_metadata_are_not_reconstructed() {
+    let mut b = Broker::new();
+    let id = b.place(stop(Side::Buy, 100, c(350)), 0, known);
+    // Represents an order whose optional creation sequence was never recorded.
+    b.working[0].placed_seq = None;
+    let out = b.on_trade("SMPL", c(350), T0);
+    let audit = out.fills[0].audit.as_ref().unwrap();
+    assert_eq!(
+        audit.created_at, None,
+        "no-clock sentinel is not a placement observation"
+    );
+    assert_eq!(
+        audit.placed_seq, None,
+        "do not infer from order id or current sequence"
+    );
+    assert_eq!(audit.fill_seq, 2);
+    assert_eq!(b.order(&id).unwrap().status, Status::Filled);
+
+    // A historical fill with no snapshot remains so in both event and retained state output.
+    let mut legacy = out.fills[0].clone();
+    legacy.audit = None;
+    let event = serde_json::to_value(wire::PaperFill::from(&legacy)).unwrap();
+    assert!(event.get("audit").is_none());
+    b.fills.clear();
+    b.fills.push_back((legacy, None));
+    let state = serde_json::to_value(b.state()).unwrap();
+    assert!(state["fills"][0].get("audit").is_none());
+    let restored: wire::FillWire = serde_json::from_value(state["fills"][0].clone()).unwrap();
+    assert_eq!(restored.audit, None);
+    assert_eq!(serde_json::to_value(restored).unwrap(), state["fills"][0]);
 }

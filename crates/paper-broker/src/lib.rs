@@ -283,6 +283,9 @@ pub struct Order {
     pub status: Status,
     pub reject_reason: Option<RejectReason>,
     pub created_at: i64,
+    /// This process's simulator-account state sequence at order creation, if recorded.
+    /// Orders account state changes only, not market admissions or cross-stream causality.
+    pub placed_seq: Option<u64>,
     pub updated_at: i64,
     /// On a bracket exit, the entry's `num`.
     pub parent_num: Option<u64>,
@@ -345,7 +348,22 @@ fn parse_id(id: &str) -> Option<u64> {
     id.strip_prefix("o-")?.parse().ok()
 }
 
-/// One execution. Every fill is a whole order (no partials, see the contract).
+/// The order's effective terms and broker state ordering at execution.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FillAudit {
+    pub order_type: OrderType,
+    /// Effective prices at execution, which may have been modified since placement.
+    pub stop_price: Option<Price>,
+    pub limit_price: Option<Price>,
+    /// Provider-clock placement time; not an eligibility cutoff for trade timestamps.
+    pub created_at: Option<i64>,
+    pub placed_seq: Option<u64>,
+    /// Resulting broker state sequence, shared by fills on this matching call.
+    /// This is not a market-ingest admission sequence or a trade identifier.
+    pub fill_seq: u64,
+}
+
+/// One whole-order execution and its immutable snapshot, retained independently of order history.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fill {
     pub order_num: u64,
@@ -355,6 +373,8 @@ pub struct Fill {
     pub price: Price,
     /// The filling trade's time, epoch ms.
     pub t: i64,
+    /// Absent for legacy/imported fills whose order snapshot was not recorded.
+    pub audit: Option<FillAudit>,
 }
 
 /// One symbol's open position. `qty` is signed (negative = short); `basis` is the signed cost of
@@ -555,6 +575,7 @@ impl Broker {
             },
             reject_reason: reject,
             created_at: now,
+            placed_seq: Some(self.seq + 1),
             updated_at: now,
             parent_num: None,
             role: group.map(|_| Role::Entry),
@@ -583,6 +604,7 @@ impl Broker {
                     status: Status::Pending,
                     reject_reason: None,
                     created_at: now,
+                    placed_seq: Some(self.seq + 1),
                     updated_at: now,
                     parent_num: Some(num),
                     role: Some(role),
@@ -858,6 +880,16 @@ impl Broker {
                     qty: o.qty,
                     price: p,
                     t,
+                    audit: Some(FillAudit {
+                        order_type: o.order_type,
+                        stop_price: o.stop_price,
+                        limit_price: o.limit_price,
+                        // paper_now uses zero as its no-clock sentinel. Do not turn it into
+                        // an observed placement timestamp in the audit snapshot.
+                        created_at: (o.created_at != 0).then_some(o.created_at),
+                        placed_seq: o.placed_seq,
+                        fill_seq: self.seq + 1,
+                    }),
                 });
             }
         }

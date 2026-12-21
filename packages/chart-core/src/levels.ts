@@ -8,7 +8,7 @@ import { priceY, slotX, type Slot } from "./scale.ts";
 import { withAlpha } from "./theme.ts";
 import { lowerBound } from "./store.ts";
 import { formatEtDateKey, formatEtTime, sessionBands, sessionOf, tradingDayOf, type EtDate } from "./time.ts";
-import type { OrderRole, OrderSide } from "./trading.ts";
+import type { FillAudit, OrderRole, OrderSide } from "./trading.ts";
 import type { ChartLevels, Halt, LevelOddsTable, LuldPoint, OddsLevelId, SessionRef, VolumeWall } from "./types.ts";
 import { GLYPH_TAG_PX, WEAK_LEVEL_ALPHA, layoutGlyph, layoutVolumeWalls, luldTags, oddsOf, reservedRects, scaleAlpha, sideOf, stepLeft, wallTags, type LevelTag, type LuldTag, type TagRect } from "./levelOdds.ts";
 import { LEVEL_LABELS } from "./levelLabels.ts";
@@ -310,6 +310,8 @@ export interface FillMark {
   price: number;
   t: number;
   role?: OrderRole | null;
+  /** Immutable simulator snapshot; absent on older servers and Alpaca paper. */
+  audit?: FillAudit | null;
 }
 
 /** What the chart draws for the context layers; each list is already filtered by the layers that are on. */

@@ -212,8 +212,40 @@ pub struct PaperState {
     pub fills: Vec<FillWire>,
 }
 
+/// Simulator order snapshot shared by retained and event fills.
+/// Exact micro-dollar values are strings so JSON/JavaScript cannot lose integer precision.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FillAuditWire {
+    pub version: Option<u8>,
+    pub price_micros: Option<String>,
+    pub order_type: Option<OrderType>,
+    pub stop_price_micros: Option<String>,
+    pub limit_price_micros: Option<String>,
+    pub created_at: Option<i64>,
+    /// This process's simulator-account state sequence at order creation, if known.
+    /// Does not order market admissions or events across streams.
+    pub placed_seq: Option<String>,
+    pub fill_seq: Option<String>,
+}
+
+impl FillAuditWire {
+    fn new(f: &Fill, a: &crate::FillAudit) -> Self {
+        Self {
+            version: Some(1),
+            price_micros: Some(f.price.micros().to_string()),
+            order_type: Some(a.order_type),
+            stop_price_micros: a.stop_price.map(|p| p.micros().to_string()),
+            limit_price_micros: a.limit_price.map(|p| p.micros().to_string()),
+            created_at: a.created_at,
+            placed_seq: a.placed_seq.map(|s| s.to_string()),
+            fill_seq: Some(a.fill_seq.to_string()),
+        }
+    }
+}
+
 /// One retained fill in `paper.state`.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FillWire {
     pub order_id: String,
@@ -225,6 +257,8 @@ pub struct FillWire {
     pub t: i64,
     /// The order's bracket role; `None` outside a bracket.
     pub role: Option<Role>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit: Option<FillAuditWire>,
 }
 
 impl FillWire {
@@ -237,6 +271,7 @@ impl FillWire {
             price: f.price.to_f64(),
             t: f.t,
             role,
+            audit: f.audit.as_ref().map(|a| FillAuditWire::new(f, a)),
         }
     }
 }
@@ -255,6 +290,8 @@ pub struct PaperFill {
     pub qty: i64,
     pub price: f64,
     pub t: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit: Option<FillAuditWire>,
 }
 
 impl From<&Fill> for PaperFill {
@@ -269,6 +306,7 @@ impl From<&Fill> for PaperFill {
             qty: f.qty,
             price: f.price.to_f64(),
             t: f.t,
+            audit: f.audit.as_ref().map(|a| FillAuditWire::new(f, a)),
         }
     }
 }
