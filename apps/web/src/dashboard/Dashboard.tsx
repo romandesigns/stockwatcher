@@ -151,7 +151,7 @@ export function Dashboard({ choice, feed }: Connection) {
               </p>
             </div>
           ) : (
-        <ChartGrid kind="dashboard" shown={shown} feed={feed} trading={trading} fixture={current.fixtureData} onSearch={openSearch} onDay={onDay} detectionSelection={detectionSelection} />
+        <ChartGrid kind="dashboard" detachable shown={shown} feed={feed} trading={trading} fixture={current.fixtureData} onSearch={openSearch} onDay={onDay} detectionSelection={detectionSelection} />
           )}
         </DashboardPanels>
       </ScrollArea>

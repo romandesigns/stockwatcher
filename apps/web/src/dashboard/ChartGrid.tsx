@@ -5,6 +5,9 @@ import { useCallback, useEffect, useState } from "react";
 import type { ChartFeed } from "../feed/types.ts";
 import { getAppStore } from "../state/store.ts";
 import { ChartCell, type CellData, type CellLook } from "./ChartCell.tsx";
+import type { WindowRect } from "./chartWindowOpen.ts";
+import { DetachedCell } from "./DetachedCell.tsx";
+import { useChartWindows } from "./useChartWindows.ts";
 import { usePanel } from "./usePanel.ts";
 
 /**
@@ -41,6 +44,11 @@ export interface ChartGridProps {
   look?: (multi: boolean) => CellLook | undefined;
   /** Practice: what the selected chart shows, for the replay bar and the tape. */
   onSelectedData?: (data: CellData) => void;
+  /**
+   * Charts can move to their own windows (owner, 2026-12-21; the live dashboard): each header gets
+   * the pop-out control and its drag-out, and a chart that is out leaves a placeholder in its cell.
+   */
+  detachable?: boolean;
   className?: string;
 }
 
@@ -51,8 +59,11 @@ export interface ChartGridProps {
  * load it there. The selected chart is ringed with the accent (an inset shadow, never a border)
  * while the panel has focus.
  */
-export function ChartGrid({ kind, shown, feed, trading, fixture, onSearch, onDay, detectionSelection, look, onSelectedData, className }: ChartGridProps) {
+export function ChartGrid({ kind, shown, feed, trading, fixture, onSearch, onDay, detectionSelection, look, onSelectedData, detachable = false, className }: ChartGridProps) {
   const { panel, selected, selection, actions } = usePanel(kind);
+  const windows = useChartWindows(kind, detachable);
+  // A plain function: ChartCell is not memoized, so a stable identity would buy nothing.
+  const popOutCell = (i: number, rect: WindowRect) => void windows.popOut(i, shown[i] ?? "", rect);
   // Whether a chart has focus (its ring shows): see the click-away effect below.
   const [focused, setFocused] = useState(false);
   const multi = panel.count > 1;
@@ -106,6 +117,10 @@ export function ChartGrid({ kind, shown, feed, trading, fixture, onSearch, onDay
     <div role="group" aria-label="Charts" className={cn("grid min-w-0 flex-1 auto-rows-[minmax(18rem,1fr)] gap-2 @4xl/panel:auto-rows-[minmax(8rem,1fr)]", GRID[panel.count], className)}>
       {shown.map((symbol, i) => (
         <div key={i} className={cn("flex min-h-0 min-w-0 flex-col", panel.count === 3 && i === 2 && SPAN_THIRD)}>
+          {windows.detached.includes(i) ? (
+            // Out in its own window: the cell keeps its place (no reflow, no orphan) and waits.
+            <DetachedCell index={i} symbol={symbol} onShow={() => void windows.focus(i)} onBringBack={() => windows.bringBack(i)} />
+          ) : (
           <ChartCell
             kind={kind}
             index={i}
@@ -125,7 +140,9 @@ export function ChartGrid({ kind, shown, feed, trading, fixture, onSearch, onDay
             look={cellLook}
             onData={onSelectedData}
             publish={!!onSelectedData && i === selected}
+            windowControl={detachable ? { mode: "out", onPopOut: popOutCell } : undefined}
           />
+          )}
         </div>
       ))}
     </div>

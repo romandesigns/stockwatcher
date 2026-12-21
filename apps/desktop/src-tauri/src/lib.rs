@@ -4,14 +4,16 @@
 //! web build; the plugins below are registered so the UI can use them later.
 //! The webview is granted only `core:default` (see `capabilities/`): the
 //! updater runs entirely in Rust, so no plugin is exposed to JavaScript.
-//! The one app command is [`notify::runners_notify`] (Runners system
-//! notifications), which validates what it shows.
+//! The app commands are [`notify::runners_notify`] (Runners system
+//! notifications) and the dashboard's chart windows ([`chart_window`]); each
+//! validates what it is given.
 
+mod chart_window;
 mod notify;
 mod titlebar;
 mod updater;
 
-use tauri::Manager;
+use tauri::{Manager, WindowEvent};
 use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
 
 /// Rotating support log in the OS log directory
@@ -41,7 +43,14 @@ pub fn run() {
                 .rotation_strategy(RotationStrategy::KeepSome(LOG_FILES_KEPT))
                 .build(),
         )
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        // Chart windows open where they were dropped, not where that label's last window was.
+        .plugin({
+            let labels = chart_window::all_labels();
+            let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+            tauri_plugin_window_state::Builder::default()
+                .with_denylist(&labels)
+                .build()
+        })
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())
@@ -50,7 +59,17 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![notify::runners_notify])
+        .invoke_handler(tauri::generate_handler![
+            notify::runners_notify,
+            chart_window::chart_window_open,
+            chart_window::chart_window_focus,
+            chart_window::chart_window_close
+        ])
+        .on_window_event(|window, event| {
+            if window.label() == "main" && matches!(event, WindowEvent::Destroyed) {
+                chart_window::close_all(window.app_handle());
+            }
+        })
         .setup(|app| {
             notify::listen(app.handle());
             if let Some(window) = app.get_webview_window("main") {

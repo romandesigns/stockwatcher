@@ -7,6 +7,8 @@ import "./index.css";
 import { TooltipProvider } from "@stockwatcher/chart-web/ui";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { Shell } from "./Shell";
+import { ChartWindowPage } from "./dashboard/ChartWindowPage";
+import { currentPopout } from "./dashboard/chartWindowOpen";
 import { installOpenChartHook } from "./notify/runnersNotify";
 import { setServerOrigin } from "@stockwatcher/shared";
 
@@ -21,11 +23,14 @@ if (window.location.hostname === "tauri.localhost" || window.location.protocol =
   setServerOrigin("https://stockwatcher.wavystyle.io");
 }
 
+// A dashboard chart opened in its own window (dashboard/chartWindows.ts) shows only that chart.
+const popout = currentPopout();
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ErrorBoundary>
       <TooltipProvider>
-        <Shell />
+        {popout ? <ChartWindowPage target={popout} /> : <Shell />}
       </TooltipProvider>
     </ErrorBoundary>
   </StrictMode>,

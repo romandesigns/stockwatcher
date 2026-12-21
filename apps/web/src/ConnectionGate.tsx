@@ -26,10 +26,12 @@ export interface Connection {
  * (the chart page and the dashboard); only one page is open at a time, so there is one socket.
  * `source` picks the server's market for the page: `live` for the dashboard, `replay` for the
  * chart page (the practice feature).
+ * `notify` false: no Runners system notifications from this socket (a chart's own window: the
+ * dashboard's socket already raises them, and one notice must not pop up twice).
  * The feed is created and closed by the same effect, so React StrictMode's dev-only
  * mount → unmount → mount gets a fresh feed, never a closed one.
  */
-export function ConnectionGate({ source, children }: { source: MarketSource; children: (c: Connection) => ReactNode }) {
+export function ConnectionGate({ source, notify = true, children }: { source: MarketSource; notify?: boolean; children: (c: Connection) => ReactNode }) {
   const [ready, setReady] = useState<(Connection & { marketSource: MarketSource; attempt: number }) | null>(null);
   // The server wants an access token (production): show the sign-in card.
   const [signIn, setSignIn] = useState<{ rejected: boolean } | null>(null);
@@ -61,7 +63,7 @@ export function ConnectionGate({ source, children }: { source: MarketSource; chi
       const choice = serverChoice(probe.data, source);
       // Alert frames (Activity, fires) reach the app store whatever page is open (state/store.ts).
       // Runners notices too (notify/runnersNotify.ts): a system notification on any page.
-      feed = createServerFeed({ token, settings: sync, source, onAlerts: (m) => getAppStore().getState().applyAlertsMessage(m), notifier: getRunnersNotifier() });
+      feed = createServerFeed({ token, settings: sync, source, onAlerts: (m) => getAppStore().getState().applyAlertsMessage(m), notifier: notify ? getRunnersNotifier() : undefined });
       setReady({ choice, feed, marketSource: source, attempt });
     });
     return () => {
@@ -69,7 +71,7 @@ export function ConnectionGate({ source, children }: { source: MarketSource; chi
       if (retry) clearTimeout(retry);
       feed?.close();
     };
-  }, [attempt, sync, source]);
+  }, [attempt, sync, source, notify]);
   if (signIn) {
     return (
       <SignIn

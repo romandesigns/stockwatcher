@@ -1,7 +1,7 @@
 import type { DashboardSlot, PanelKind } from "@stockwatcher/app-state";
 import { buildSlots, changeReference, formatChange, formatEtDateKey, formatPrice, indicatorDemand, lastCandle, tradingDayOf, type ChartLayers, type ChartOptions, type IndicatorSpec, type SelectedChartData } from "@stockwatcher/chart-core";
-import { CandleChart, type ChartTrading } from "@stockwatcher/chart-web";
-import { cn, Tip } from "@stockwatcher/chart-web/ui";
+import { CandleChart, Icon, type ChartTrading } from "@stockwatcher/chart-web";
+import { cn, Tip, TOUCH_HIT } from "@stockwatcher/chart-web/ui";
 import { TickerLabel } from "../lib/TickerLabel.tsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ChartFeed } from "../feed/types.ts";
@@ -15,6 +15,8 @@ import { useDetection } from "../feed/useDetection.ts";
 import { useZones } from "../feed/useZones.ts";
 import { ZoneNote } from "./ZoneNote.tsx";
 import { StarButton } from "../favorites/StarButton.tsx";
+import type { WindowRect } from "./chartWindowOpen.ts";
+import { useDragOut } from "./useDragOut.ts";
 
 /** A compact chart for a panel of up to four. */
 const CELL_CHART: Partial<ChartOptions> = { fontSize: 10, timeLabelSpacing: 64 };
@@ -63,6 +65,23 @@ export interface ChartCellProps {
   /** Called with what this cell shows while `publish` is on (the selected cell). */
   onData?: (data: CellData) => void;
   publish?: boolean;
+  /**
+   * The header's window control (owner, 2026-12-21: charts detachable to another monitor). `out` on
+   * the dashboard: the pop-out button, and dragging the header out of the window; `in` in a
+   * chart's own window: back to the dashboard. Absent: neither (the practice page).
+   */
+  windowControl?: { mode: "out"; onPopOut: (index: number, rect: WindowRect) => void } | { mode: "in"; onReturn: () => void };
+  /** Extra classes for the cell (a chart in its own window fills it edge to edge). */
+  className?: string;
+}
+
+/** The height a browser adds above the page (tabs, address bar) or a desktop window its title bar. */
+const chromeHeight = () => Math.max(0, window.outerHeight - window.innerHeight);
+
+/** Where a cell would open as a window over its own place on the screen (the pop-out button). */
+function rectOverCell(el: Element): WindowRect {
+  const r = el.getBoundingClientRect();
+  return { x: window.screenX + r.left, y: window.screenY + chromeHeight() + r.top - 32, width: r.width, height: r.height + 32 };
 }
 
 /**
@@ -73,7 +92,7 @@ export interface ChartCellProps {
  * symbol's drawings. Pressing anywhere in it selects it: the selected chart is ringed with the
  * accent (a 1px inset box shadow on an overlay, never a border: the no-borders rule) and is where a picked ticker loads.
  */
-export function ChartCell({ kind = "dashboard", index, slot, symbol, feed, trading, selected, showSelection, multi, fixture, onSelect, onFocusSelect, onPickTicker, onDay, detectionSelection, look, onData, publish }: ChartCellProps) {
+export function ChartCell({ kind = "dashboard", index, slot, symbol, feed, trading, selected, showSelection, multi, fixture, onSelect, onFocusSelect, onPickTicker, onDay, detectionSelection, look, onData, publish, windowControl, className }: ChartCellProps) {
   const [app] = useState(() => getAppStore().getState());
   const panel = app.panels[kind];
   const practice = kind === "practice";
@@ -154,6 +173,17 @@ export function ChartCell({ kind = "dashboard", index, slot, symbol, feed, tradi
   // Its drawing alerts: the touching cue, fire markers, the toolbox's bell.
   const drawingAlerts = useChartDrawingAlerts(symbol, last?.c ?? null);
   const showRing = showSelection && selected;
+  const sectionRef = useRef<HTMLElement>(null);
+  // Not on a phone-width screen: a phone has no second monitor, and its browser would only open a tab.
+  const popOut = windowControl?.mode === "out" && !phone ? windowControl.onPopOut : null;
+  const control = windowControl?.mode === "in" || popOut ? windowControl : undefined;
+  // Dropped outside the window: the window opens about there, the header under the pointer.
+  const drag = useDragOut((sx, sy) => {
+    const el = sectionRef.current;
+    if (!popOut || !el) return;
+    const r = el.getBoundingClientRect();
+    popOut(index, { x: sx - r.width / 2, y: sy - 16, width: r.width, height: r.height + 32 });
+  });
   // The selected cell tells the page what it shows (before paint, so the replay bar and the tape
   // never lag a frame behind the chart).
   useLayoutEffect(() => {
@@ -162,6 +192,7 @@ export function ChartCell({ kind = "dashboard", index, slot, symbol, feed, tradi
 
   return (
     <section
+      ref={sectionRef}
       aria-label={`Chart ${index + 1}: ${symbol}${showRing ? ", selected" : ""}`}
       data-selected={selected || undefined}
       data-chart-cell=""
@@ -187,8 +218,24 @@ export function ChartCell({ kind = "dashboard", index, slot, symbol, feed, tradi
         "relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-card p-1.5",
         "after:pointer-events-none after:absolute after:inset-0 after:z-10 after:rounded-xl after:transition-shadow after:duration-150 after:ease-out motion-reduce:after:transition-none",
         showRing && "after:shadow-[inset_0_0_0_1px_var(--color-primary)]",
+        className,
       )}
     >
+      {/* A header drag in progress: where letting go will open the chart (a quiet veil, no accent). */}
+      {popOut && (
+        <div
+          aria-hidden
+          className={cn(
+            "pointer-events-none absolute inset-0 z-20 grid place-items-center rounded-xl bg-background/70 text-xs text-muted-foreground opacity-0 transition-opacity duration-150 ease-out motion-reduce:transition-none",
+            drag.state !== "idle" && "opacity-100",
+          )}
+        >
+          <span className="flex items-center gap-2 rounded-lg bg-card px-3 py-2 [&_svg]:size-4">
+            <Icon name="popOut" />
+            {drag.state === "outside" ? "Let go to open it in its own window" : "Drag outside this window to open it there"}
+          </span>
+        </div>
+      )}
       {noticeContext && <Tip label={`${noticeContext.event_id} · ${noticeContext.breakout.policy_id}`}><p role="status" className="m-0 truncate px-2 py-1 text-[10px] text-text-faint">
         {BREAKOUT_LABEL} · frozen event · {breakoutSummary(noticeContext.breakout)} · {breakoutClockText(noticeContext.breakout, (ms) => formatEtTime12(ms, true))}
       </p></Tip>}
@@ -207,7 +254,10 @@ export function ChartCell({ kind = "dashboard", index, slot, symbol, feed, tradi
         headingInToolbar
         timeframeControl={multi || phone ? "wheel" : "segments"}
         heading={
-          <div className="flex items-center gap-1">
+          <div
+            className={cn("flex items-center gap-1", popOut && "cursor-grab select-none active:cursor-grabbing")}
+            onPointerDown={popOut ? drag.onPointerDown : undefined}
+          >
             <div className="flex shrink-0 items-baseline gap-2">
               <Tip label="Change ticker · tap, then hold to copy">
                 <TickerLabel symbol={symbol} onTap={() => onPickTicker(index)} aria-label={`${symbol}, change ticker`} className="text-sm" />
@@ -216,6 +266,26 @@ export function ChartCell({ kind = "dashboard", index, slot, symbol, feed, tradi
               <span className={cn("font-mono text-[11px]", change.startsWith("-") ? "text-critical" : "text-good")}>{change}</span>
             </div>
             {symbol && <StarButton symbol={symbol} className="pointer-events-auto" />}
+            {control && (
+              <Tip label={control.mode === "out" ? "Open in its own window · or drag the header out" : "Back to the dashboard"}>
+                <button
+                  type="button"
+                  aria-label={control.mode === "out" ? `Open chart ${index + 1} in its own window` : `Return chart ${index + 1} to the dashboard`}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (control.mode === "in") control.onReturn();
+                    else if (sectionRef.current) control.onPopOut(index, rectOverCell(sectionRef.current));
+                  }}
+                  className={cn(
+                    "pointer-events-auto relative inline-grid size-7 shrink-0 place-items-center rounded-md text-text-faint outline-none transition-colors duration-150 hover:bg-bg-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none [&_svg]:size-3.5",
+                    TOUCH_HIT,
+                  )}
+                >
+                  <Icon name={control.mode === "out" ? "popOut" : "popIn"} />
+                </button>
+              </Tip>
+            )}
           </div>
         }
         symbol={symbol}
