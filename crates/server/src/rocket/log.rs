@@ -6,6 +6,24 @@
 //! - `alert` — `{kind, v, id, date, symbol, alert_ns, price, score, threshold, mode, reasons,
 //!   strategy, version}` when the alert fires. `symbol`/`alert_ns`/`score` are the bake-off's alert
 //!   file fields, so the judge can score the live record exactly like a candidate's files.
+//!   `strategy`/`version` are the scorer that ran (`precursors-R2` / `65ca7c9`, `precursors-R0` /
+//!   `c009126`, ...): read them, or the `day` line's, to know which scorer a server ran on a date;
+//!   the deployed `RUNNERS_SCORER` is not recorded anywhere else in the repository.
+//!   Lines from builds that have it also carry `flag_provenance` (absent from older lines; a
+//!   reader must treat it as optional): `{v, notice_event_id, bar_age_slots, bar_age_s_proxy,
+//!   last_traded_bar_end_ns_proxy, missing_feats, features}`, what the decision rested on
+//!   (`super::flag_provenance`). The age fields are 15 s bar-end PROXIES, not print times, and
+//!   are measured from the NOMINAL barrier end (the 15 s slot end the alert is stamped with), not
+//!   from when the barrier was processed or the push was delivered: every print of the bar the
+//!   alert's `price` came from executed (`event_ts`) between `bar_age_s_proxy` (exclusive) and
+//!   `bar_age_s_proxy + 15` s (inclusive) before that barrier end, given slots aligned to 04:00
+//!   ET on the execution clock (`super::flag_provenance` has the details). `features` are
+//!   all 31 research features by name, finite as numbers and non-finite as the strings `"NaN"`
+//!   (missing), `"Infinity"` or `"-Infinity"`; `missing_feats` names the `NaN` ones. Numbers
+//!   are the shortest round-trip form: read them with a correctly rounded parser (Python's
+//!   `json`, `str::parse::<f64>`) for the exact doubles; serde_json here can be 1 ulp off.
+//!   `notice_event_id` joins the line to the notification ledger's `decision`/`pushed` lines.
+//!   Observational: no rule reads it, and the restore ignores it.
 //! - `outcome` — `{kind, v, id, date, symbol, alert_ns, settled_ns, rocket10, rocket30, start_ns,
 //!   mark_ns, start_price, max_gain_pct, max_drawdown_pct, partial}` once the outcome is known
 //!   (45 minutes after the alert, or at 20:00 ET with `partial: true`). `rocket10` is the
@@ -55,7 +73,11 @@
 //!   adaptive threshold's prior for the next days; `rows` = `{runner, burst, running, run, fast}`, the
 //!   day's rows by source (the owner's row budget across the five entry paths).
 //!
-//! Size: ~450 B per alert line, ~330 B per outcome, ~350 B per later line (two per alert),
+//! Size: ~450 B per alert line, plus at most 1.25 KB of `flag_provenance` (1,188 B worst case
+//! measured; `rocket::tests::flag_provenance_size_is_bounded_against_the_day_cap` pins it, and
+//! that even 200 alerts, `MAX_ALERTS_PER_DAY`, add under 3 % of [`MAX_FILE_BYTES`]; the cap
+//! refuses a whole append once reached, it never displaces earlier lines), ~330 B per outcome,
+//! ~350 B per later line (two per alert),
 //! ~280 B per state line (typically 5–20 per alert), ~200 B per day line: about 30–70 KB a day at
 //! 10 alerts. Bounded anyway: a file stops growing at [`MAX_FILE_BYTES`] (logged),
 //! and the alert policy caps alerts per day. Files older than the archive's retention window

@@ -2287,3 +2287,343 @@ fn the_board_ticks_its_input_detectors_before_04_00_and_cuts_their_files_at_20_0
     // And the next day's state is reported at once.
     assert_eq!(b.detector_readiness()["x-gap-1"]["date"], "2026-10-15");
 }
+
+// ---- flag_provenance (observational: the `alert` line's decision record) ----
+
+/// The `alert` line's keys before `flag_provenance` existed. They must not change.
+const ALERT_KEYS: [&str; 16] = [
+    "kind",
+    "v",
+    "id",
+    "date",
+    "symbol",
+    "alert_ns",
+    "price",
+    "score",
+    "threshold",
+    "mode",
+    "reasons",
+    "strategy",
+    "version",
+    "entry_band_micros",
+    "below_training_range",
+    "breakout_track",
+];
+
+/// A scorer that flags every unit barrier and remembers the feature vector it was shown.
+struct Recorder(std::sync::Mutex<Vec<[f64; NF]>>);
+
+impl RocketScorer for Recorder {
+    fn id(&self) -> &str {
+        "test-recorder"
+    }
+    fn version(&self) -> &str {
+        "t1"
+    }
+    fn score(&self, f: &Features) -> Option<f64> {
+        self.0.lock().unwrap().push(f.x);
+        Some(1.0)
+    }
+}
+
+fn recording_board() -> (RocketBoard, Arc<Recorder>) {
+    let rec = Arc::new(Recorder(std::sync::Mutex::new(Vec::new())));
+    let b = RocketBoard::new(true, rec.clone(), fixed(0.5, 10));
+    (b, rec)
+}
+
+/// The `alert` lines, parsed and as written (the raw text keeps the exact float tokens:
+/// serde_json's own parser here is not correctly rounded, see [`decode_token`]).
+fn alert_lines(b: &mut RocketBoard) -> Vec<(Value, String)> {
+    b.take_log()
+        .into_iter()
+        .map(|(_, l)| (serde_json::from_str::<Value>(&l).unwrap(), l))
+        .filter(|(v, _)| v["kind"] == "alert")
+        .collect()
+}
+
+fn new_notices(b: &mut RocketBoard) -> Vec<Notice> {
+    b.take_notices()
+        .into_iter()
+        .filter(|n| n.kind == NoticeKind::New)
+        .collect()
+}
+
+/// The reader's side of [`json_f64`], from the token as written. Finite numbers go through
+/// `str::parse::<f64>` (correctly rounded): this workspace's serde_json is built without its
+/// `float_roundtrip` feature, and its fast parser can land 1 ulp off the written shortest form
+/// (seen here on `vr3`), so an exact reader must not use it for these values.
+fn decode_token(t: &str) -> f64 {
+    match t {
+        "\"NaN\"" => f64::NAN,
+        "\"Infinity\"" => f64::INFINITY,
+        "\"-Infinity\"" => f64::NEG_INFINITY,
+        t => t
+            .parse::<f64>()
+            .unwrap_or_else(|_| panic!("unexpected token {t:?}")),
+    }
+}
+
+/// `features` holds exactly [`FEATS`]; each value as written in `raw` reads back bit-identical
+/// to what the scorer saw (NaN as `"NaN"`); `missing_feats` names exactly the `NaN` ones, in
+/// [`FEATS`] order.
+fn assert_features_match(p: &Value, raw: &str, x: &[f64; NF]) {
+    let obj = p["features"].as_object().expect("features object");
+    assert_eq!(obj.len(), NF);
+    let mut missing = Vec::new();
+    for (i, name) in FEATS.iter().enumerate() {
+        let token = json_f64(x[i]).to_string();
+        assert!(
+            raw.contains(&format!("\"{name}\":{token}")),
+            "{name}: {token} not in the line as written"
+        );
+        let got = decode_token(&token);
+        if x[i].is_nan() {
+            assert!(got.is_nan(), "{name}");
+            assert_eq!(obj[*name], "NaN", "{name}");
+            missing.push(*name);
+        } else {
+            assert_eq!(
+                got.to_bits(),
+                x[i].to_bits(),
+                "{name}: {token} vs {:e}",
+                x[i]
+            );
+        }
+    }
+    assert_eq!(p["missing_feats"], json!(missing));
+}
+
+/// The alert line keeps every key it had and adds only `flag_provenance`.
+fn assert_old_keys_unchanged(v: &Value) {
+    let mut keys: Vec<&str> = v
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .filter(|k| *k != "flag_provenance")
+        .collect();
+    keys.sort_unstable();
+    let mut want = ALERT_KEYS.to_vec();
+    want.sort_unstable();
+    assert_eq!(keys, want);
+}
+
+#[test]
+fn flag_provenance_on_a_fresh_bar_names_the_missing_inputs() {
+    // Without a previous close `gain`/`gap` are missing too; with one, only the never-wired
+    // `pdh`, `rvol` and the four news counts.
+    let cases: [(Option<f64>, &[&str]); 2] = [
+        (
+            None,
+            &["pdh", "gain", "gap", "rvol", "n15", "n60", "n240", "nday"],
+        ),
+        (Some(1.9), &["pdh", "rvol", "n15", "n60", "n240", "nday"]),
+    ];
+    for (prev_close, missing) in cases {
+        let (mut b, rec) = recording_board();
+        for t in flat("AAA", at(9, 30, 0), at(10, 0, 0), 2.0, 100) {
+            b.apply_trade(&t, BOTH);
+        }
+        b.tick(at(10, 0, 1), |_| prev_close);
+        let alert_ns = at(10, 0, 0);
+        assert_eq!(b.alerts().len(), 1);
+        assert_eq!(b.alerts()[0].at_ns, alert_ns);
+        let notices = new_notices(&mut b);
+        assert_eq!(notices.len(), 1);
+        let n = &notices[0];
+        assert_eq!(
+            n.exec_ns, None,
+            "a flag's exec_ns stays unset: no proxy in the latency"
+        );
+        let lines = alert_lines(&mut b);
+        assert_eq!(lines.len(), 1);
+        let (v, raw) = &lines[0];
+        assert_old_keys_unchanged(v);
+        let p = &v["flag_provenance"];
+        assert_eq!(p["v"], FLAG_PROVENANCE_V);
+        assert_eq!(p["notice_event_id"], n.event_id());
+        assert_eq!(
+            p["notice_event_id"],
+            format!("runners-new-{}", v["id"].as_str().unwrap())
+        );
+        // The last print (09:59:46) is in the barrier's own slot.
+        assert_eq!(p["bar_age_slots"], 0);
+        assert_eq!(p["bar_age_s_proxy"], 0);
+        assert_eq!(p["last_traded_bar_end_ns_proxy"], alert_ns);
+        assert_eq!(p["missing_feats"], json!(missing));
+        let seen = rec.0.lock().unwrap();
+        assert_eq!(seen.len(), 1, "one unit barrier scored");
+        assert_features_match(p, raw, &seen[0]);
+    }
+}
+
+#[test]
+fn flag_provenance_on_stale_bars_and_the_unit_boundary() {
+    // One print a slot 09:00–09:30, the last at 09:29:46 (the slot ending 09:30:00), then none.
+    let trades = flat("AAA", at(9, 0, 0), at(9, 30, 0), 2.0, 100);
+    let last_end = at(9, 30, 0);
+    // One tick processes only the latest completed barrier: `age` slots after the last bar.
+    for age in [1u32, 4, 60, 119] {
+        let (mut b, rec) = recording_board();
+        for t in &trades {
+            b.apply_trade(t, BOTH);
+        }
+        let barrier = last_end + i64::from(age) * 15 * S;
+        b.tick(barrier + S, |_| None);
+        assert_eq!(b.alerts().len(), 1, "age {age}: still a unit barrier");
+        let a = &b.alerts()[0];
+        assert_eq!(a.at_ns, barrier);
+        assert_eq!(a.price, 2.0, "the alert price is the old bar's close");
+        let notices = new_notices(&mut b);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].exec_ns, None);
+        let lines = alert_lines(&mut b);
+        let (v, raw) = &lines[0];
+        assert_old_keys_unchanged(v);
+        let p = &v["flag_provenance"];
+        assert_eq!(p["bar_age_slots"], age, "age {age}");
+        assert_eq!(p["bar_age_s_proxy"], i64::from(age) * 15, "age {age}");
+        assert_eq!(p["last_traded_bar_end_ns_proxy"], last_end, "age {age}");
+        assert_eq!(p["notice_event_id"], notices[0].event_id());
+        assert_features_match(p, raw, &rec.0.lock().unwrap()[0]);
+    }
+    // 120 slots (30 minutes): not a unit barrier, so nothing is scored and nothing flags.
+    let (mut b, rec) = recording_board();
+    for t in &trades {
+        b.apply_trade(t, BOTH);
+    }
+    b.tick(last_end + 120 * 15 * S + S, |_| None);
+    assert!(b.alerts().is_empty());
+    assert!(rec.0.lock().unwrap().is_empty());
+    assert!(alert_lines(&mut b).is_empty());
+}
+
+#[test]
+fn json_f64_keeps_nonfinite_values_distinguishable_and_finite_ones_exact() {
+    for x in [
+        0.0,
+        -0.0,
+        1.5,
+        0.1 + 0.2,
+        -2.225_073_858_507_201_4e-308,
+        f64::MAX,
+        f64::MIN_POSITIVE,
+        (2.0f64).ln(),
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
+        let s = json_f64(x).to_string();
+        let back = decode_token(&s);
+        assert_eq!(back.to_bits(), x.to_bits(), "{x:e} via {s}");
+    }
+    let nan = json_f64(f64::NAN);
+    assert_eq!(nan, "NaN");
+    assert!(decode_token(&nan.to_string()).is_nan());
+    // Never `null`, and the three non-finite values never collide.
+    let strs: Vec<Value> = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY]
+        .iter()
+        .map(|x| json_f64(*x))
+        .collect();
+    assert!(strs.iter().all(Value::is_string));
+    assert_ne!(strs[0], strs[1]);
+    assert_ne!(strs[1], strs[2]);
+    assert_ne!(strs[0], strs[2]);
+}
+
+#[test]
+fn flag_provenance_size_is_bounded_against_the_day_cap() {
+    let worst = -2.225_073_858_507_201_4e-308; // 24 characters, the longest shortest form
+    let mut f = Features {
+        symbol: "ABCDEFGHIJKL".into(),
+        at_ns: i64::MAX,
+        slot: NSLOT - 1,
+        price: 1.0,
+        session: None,
+        prev_close: None,
+        x: [worst; NF],
+        ret30: f64::NAN,
+        bar_volume: 0.0,
+        bar_trades: 0.0,
+        vol3: 0.0,
+        vol3_prior: 0.0,
+        day_high: 1.0,
+        vwap: f64::NAN,
+        minutes_in_session: 0.0,
+        bar_age_slots: 119,
+        last_bar_end_ns: i64::MIN,
+    };
+    let id = format!("runners-new-2026-12-21-{}-{}", f.symbol, NSLOT - 1);
+    // Longest values with nothing missing, and half missing (the names then appear twice).
+    let all = flag_provenance(&f, &id).to_string().len();
+    for i in (0..NF).step_by(2) {
+        f.x[i] = f64::NEG_INFINITY;
+    }
+    for i in (1..NF).step_by(2) {
+        f.x[i] = f64::NAN;
+    }
+    let mixed = flag_provenance(&f, &id).to_string().len();
+    let worst_len = all.max(mixed);
+    eprintln!("flag_provenance worst case: {all} B all finite, {mixed} B non-finite mix");
+    assert!(worst_len <= 1_250, "{worst_len} B");
+    // Even a 200-alert day (the hard cap) adds under 3 % of the day file's cap.
+    assert!(
+        (MAX_ALERTS_PER_DAY * worst_len) as u64 * 100 < 3 * log::MAX_FILE_BYTES,
+        "{} B a day",
+        MAX_ALERTS_PER_DAY * worst_len
+    );
+}
+
+#[test]
+fn old_alert_lines_without_flag_provenance_restore_the_same_rows() {
+    let mut b = board(vec![("AAA", 1.0)], fixed(0.5, 10));
+    play(
+        &mut b,
+        flat("AAA", at(9, 30, 0), at(10, 40, 0), 2.0, 100),
+        at(9, 30, 0),
+        at(10, 40, 0),
+    );
+    let new: Vec<String> = b.take_log().into_iter().map(|(_, l)| l).collect();
+    assert!(new.iter().any(|l| l.contains("\"flag_provenance\"")));
+    // The same day as an older build wrote it: no `flag_provenance` anywhere.
+    let old: Vec<String> = new
+        .iter()
+        .map(|l| {
+            let mut v: Value = serde_json::from_str(l).unwrap();
+            if let Some(o) = v.as_object_mut() {
+                o.remove("flag_provenance");
+            }
+            v.to_string()
+        })
+        .collect();
+    assert!(old.iter().all(|l| !l.contains("flag_provenance")));
+    let restored = |lines: &[String]| {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = RocketLog::new(tmp.path().join("rocket-watch"), 30);
+        log.append(day(), lines);
+        let mut r = board(vec![], fixed(0.5, 10));
+        r.restore(day(), log.load(day()));
+        let rows: Vec<(String, i64, u64, u64, String)> = r
+            .alerts()
+            .iter()
+            .map(|a| {
+                (
+                    a.id.clone(),
+                    a.at_ns,
+                    a.price.to_bits(),
+                    a.score.to_bits(),
+                    a.state().to_string(),
+                )
+            })
+            .collect();
+        assert!(r.take_log().is_empty(), "a restore writes nothing");
+        assert!(
+            r.take_notices().is_empty(),
+            "a restart re-announces nothing"
+        );
+        rows
+    };
+    let from_new = restored(&new);
+    assert_eq!(from_new.len(), 3, "09:30:15, 10:00:15, 10:30:15");
+    assert_eq!(from_new, restored(&old));
+}

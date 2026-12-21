@@ -149,6 +149,17 @@ pub struct Features {
     pub vwap: f64,
     /// Minutes since the start of the barrier's session (04:00, 09:30 or 16:00 ET).
     pub minutes_in_session: f64,
+    /// Whole 15 s slots between the last slot with an OHLC print (the one `price` is the close
+    /// of) and the barrier's own slot: 0 when the barrier's bar traded, at most 119 (the unit
+    /// rule above). Observational only: the forward log's `flag_provenance`, never read by a
+    /// scorer, the alert policy or a notice.
+    pub bar_age_slots: u32,
+    /// The END of that slot (epoch ns): `at_ns - bar_age_slots × 15 s`. A 15 s-resolution PROXY
+    /// for when the symbol last traded, NOT a print's execution time: every print of that bar
+    /// executed in the 15 s before it (`[end - 15 s, end)` on the execution clock), so its age
+    /// from the NOMINAL barrier end `at_ns`, not from when the barrier was processed, is in
+    /// `(bar_age_slots × 15 s, bar_age_slots × 15 s + 15 s]`. Same use as `bar_age_slots`.
+    pub last_bar_end_ns: i64,
 }
 
 impl Features {
@@ -737,6 +748,8 @@ pub(crate) fn features(
     x[ix::SESS] = b.sess_code;
     // Prior 30 min (120 slots before the recent 12) per 3 minutes, for the reasons.
     let prior_span = ((k - 12) - (k - 131).max(0) + 1).max(0) as f64 / 12.0;
+    // `0 <= age < 120` by the unit rule checked at the top.
+    let bar_age_slots = b.key - s.last_traded;
     Some(Features {
         symbol: s.symbol.clone(),
         at_ns: b.at_ns,
@@ -757,6 +770,8 @@ pub(crate) fn features(
         day_high: s.day_high,
         vwap,
         minutes_in_session: b.minutes_in_session,
+        bar_age_slots,
+        last_bar_end_ns: b.at_ns - i64::from(bar_age_slots) * BAR_NS,
     })
 }
 

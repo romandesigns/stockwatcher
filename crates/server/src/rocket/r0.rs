@@ -75,6 +75,8 @@ mod tests {
             day_high: 1.0,
             vwap: f64::NAN,
             minutes_in_session: 0.0,
+            bar_age_slots: 0,
+            last_bar_end_ns: 0,
         };
         f.x[ix::RANGE60] = range60;
         f.x[ix::UPC3] = upc3;

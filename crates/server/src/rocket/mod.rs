@@ -838,8 +838,10 @@ impl Alert {
         }
     }
 
-    fn alert_line(&self, date: NaiveDate, mode: &str) -> String {
-        json!({
+    /// The `alert` line. `provenance` ([`flag_provenance`]) is added as `flag_provenance` when
+    /// given; every other field is exactly as before it existed.
+    fn alert_line(&self, date: NaiveDate, mode: &str, provenance: Option<Value>) -> String {
+        let mut v = json!({
             "kind": "alert", "v": 1, "id": self.id, "date": date.to_string(),
             "symbol": &*self.symbol, "alert_ns": self.at_ns, "price": self.price,
             "score": self.score, "threshold": finite(self.threshold), "mode": mode,
@@ -847,8 +849,11 @@ impl Alert {
             "entry_band_micros": [features::SCORING_BAND_MICROS.0, features::SCORING_BAND_MICROS.1],
             "below_training_range": below_training_range(self.price),
             "breakout_track": self.track.snapshot(),
-        })
-        .to_string()
+        });
+        if let Some(p) = provenance {
+            v["flag_provenance"] = p;
+        }
+        v.to_string()
     }
 
     /// The `running` log line: the entry and what the rule read.
@@ -994,6 +999,76 @@ fn end_of(t0: i64, ord: u32, key: u32) -> i64 {
 
 fn finite(x: f64) -> Option<f64> {
     x.is_finite().then_some(x)
+}
+
+/// Schema version of the `alert` line's `flag_provenance` object ([`flag_provenance`]).
+pub const FLAG_PROVENANCE_V: u32 = 1;
+
+/// A float for the forward log where a missing value must stay distinguishable from an infinite
+/// one: finite → the JSON number (serde_json writes the shortest round-trip form, so the double
+/// reads back bit-identical through a correctly rounded parser: Python's `json`, Rust's
+/// `str::parse::<f64>`; NOT this workspace's serde_json, built without `float_roundtrip`, which
+/// can land 1 ulp off), `NaN` → `"NaN"`, ±∞ → `"Infinity"` / `"-Infinity"`. (The `burst`
+/// line's `features` write `null` for all three; this one deliberately does not.)
+pub(crate) fn json_f64(x: f64) -> Value {
+    if x.is_finite() {
+        json!(x)
+    } else if x.is_nan() {
+        json!("NaN")
+    } else if x > 0.0 {
+        json!("Infinity")
+    } else {
+        json!("-Infinity")
+    }
+}
+
+/// What a Runners strategy flag's decision rested on, for the `alert` line (`flag_provenance`,
+/// [`log`] module docs). Observational only: nothing reads it back, and it changes no score,
+/// threshold, row, notice or push.
+///
+/// - `notice_event_id`: the new-row notice's [`Notice::event_id`], the key of its `decision` and
+///   `pushed` lines in the notification ledger (`crate::alerts::ledger`).
+/// - `bar_age_slots`, `bar_age_s_proxy` (= slots × 15) and `last_traded_bar_end_ns_proxy`
+///   ([`Features::bar_age_slots`], [`Features::last_bar_end_ns`]): how old the bar the alert's
+///   `price` came from was. 15 s-resolution PROXIES built from bar ends, never print execution
+///   times, relative to the NOMINAL barrier end `b.at_ns` (`t0 + (k + 1) × 15 s` for barrier
+///   slot `k`), not to the moment the barrier ran or the push went out. A print executed at `e`
+///   belongs to slot `j = floor((e - t0) / 15 s)` (`t0` = 04:00 ET of its trading date), so for
+///   `age = k - j` every print of that bar has `b.at_ns - e` in
+///   `(bar_age_s_proxy, bar_age_s_proxy + 15]` seconds, assuming `event_ts` and `t0` are on
+///   the same clock. Wall-clock age at processing is that plus the barrier's processing delay
+///   (usually about 1 s on the quotes task's tick; longer after a stall; it can even be
+///   negative when the tape runs ahead of the market clock, see [`RocketBoard::tick`]), and at
+///   push delivery later still. The bar is the newest slot finalized with an OHLC print: a late
+///   OHLC print folded into an older slot does not move it, so the bound is about that bar's
+///   prints, not necessarily the latest-executed print.
+///   That is also why the notice's `exec_ns` stays unset for a flag: the ledger's
+///   `trade_to_board_ms` / `trade_to_expo_ms` must only ever come from real execution times.
+/// - `missing_feats`: the research features that were `NaN` ("missing") at the decision, in
+///   [`FEATS`] order. What a scorer does with them is its own rule: `precursors-R2` replaces
+///   each with its training median, `precursors-R0` fails its gate on any of its three.
+/// - `features`: all [`FEATS`] by name, through [`json_f64`].
+pub(crate) fn flag_provenance(f: &Features, notice_event_id: &str) -> Value {
+    let missing: Vec<&str> = FEATS
+        .iter()
+        .zip(&f.x)
+        .filter(|(_, v)| v.is_nan())
+        .map(|(n, _)| *n)
+        .collect();
+    let features: serde_json::Map<String, Value> = FEATS
+        .iter()
+        .zip(&f.x)
+        .map(|(n, v)| ((*n).to_string(), json_f64(*v)))
+        .collect();
+    json!({
+        "v": FLAG_PROVENANCE_V,
+        "notice_event_id": notice_event_id,
+        "bar_age_slots": f.bar_age_slots,
+        "bar_age_s_proxy": i64::from(f.bar_age_slots) * (BAR_NS / 1_000_000_000),
+        "last_traded_bar_end_ns_proxy": f.last_bar_end_ns,
+        "missing_feats": missing,
+        "features": features,
+    })
 }
 
 fn round2(x: f64) -> f64 {
@@ -2620,9 +2695,7 @@ impl RocketBoard {
                 burst: None,
                 also: Vec::new(),
             };
-            self.pending.push((date, a.alert_line(date, mode)));
-            self.last_alert.insert(f.symbol.clone(), b.at_ns);
-            self.notice(Notice {
+            let notice = Notice {
                 spread_bp: None,
                 no_quote: false,
                 kind: NoticeKind::New,
@@ -2633,9 +2706,16 @@ impl RocketBoard {
                 from_flag_pct: Some(0.0),
                 reasons: a.reasons.clone(),
                 since_start_min: None,
+                // Unset on purpose: a flag has no triggering print, and a bar end is not an
+                // execution time (`flag_provenance` carries the bar-age proxy instead).
                 exec_ns: None,
                 detail: None,
-            });
+            };
+            let provenance = flag_provenance(&f, &notice.event_id());
+            self.pending
+                .push((date, a.alert_line(date, mode, Some(provenance))));
+            self.last_alert.insert(f.symbol.clone(), b.at_ns);
+            self.notice(notice);
             self.push_alert(a);
             self.revision += 1;
         }
