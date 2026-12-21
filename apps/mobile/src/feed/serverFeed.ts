@@ -281,6 +281,13 @@ export function createMobileFeed(token: string | null, onStatus?: (s: Connection
       const socket = new WebSocket(url);
       let inner: WebSocketLike["onmessage"] = null;
       socket.addEventListener("message", (ev: { data: unknown }) => {
+        // A socket the shared client has given up on (abandon: no answer to a ping, a heartbeat
+        // timeout) still delivers frames on React Native until the native side reports it closed:
+        // its WebSocket has no readyState check on messages. Its chart and paper frames are older
+        // than the replacement's and would overwrite the account and charts; shared's own handler
+        // drops them (`socket !== ws`), but this tee runs before it. `raw` is the newest socket,
+        // the only one the shared client still reads.
+        if ((socket as unknown) !== raw) return;
         // A replay's practice notice (practice.notice.v1) goes to the practice screen's toasts and
         // nowhere else: taken here, before the shared client (and so the phone's notice handler,
         // which rings local notifications) could read it.

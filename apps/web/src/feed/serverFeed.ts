@@ -198,6 +198,12 @@ export function createServerFeed(opts: ServerFeedOptions = {}): ChartFeed {
       // accessor shadows the native one, so the browser never calls it.
       let inner: WebSocketLike["onmessage"] = null;
       socket.addEventListener("message", (ev) => {
+        // A socket the shared client has given up on (abandon: no answer to a ping, a heartbeat
+        // timeout) can still deliver frames while it is CLOSING. Its chart and paper frames are
+        // older than the replacement's and must not overwrite them; shared's own handler drops
+        // them the same way (`socket !== ws`), but this tee runs before it. `raw` is the newest
+        // socket, the only one the shared client still reads.
+        if ((socket as unknown) !== raw) return;
         // A replay's practice notice (practice.notice.v1) goes to the practice page's toasts and
         // nowhere else: taken here, before the shared client (and so the live notifier, which
         // shows system notifications) could read it.

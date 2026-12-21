@@ -118,3 +118,28 @@ test("a replay command made while reconnecting goes out after the reconnect's we
   third.receive(welcome);
   expect(third.sent.filter((m) => (m as { type: string }).type === "replay.control")).toEqual([]);
 });
+
+test("a socket given up on cannot overwrite the replacement's paper account", async () => {
+  // Abandoned sockets stay CLOSING (no close event yet) and may still deliver frames.
+  class Closing extends Socket { override close() { this.readyState = 2; } }
+  globalThis.WebSocket = Closing as unknown as typeof WebSocket;
+  const feed = createServerFeed({ url: "ws://local-fixture.invalid/ws", source: "live", probeTimeoutMs: 20 });
+  cleanup = () => feed.close();
+  const seen: number[] = [];
+  feed.paper.subscribe((m) => { if (m.type === "paper.state") seen.push(m.seq); });
+  const state = (seq: number) => ({ type: "paper.state", simulated: true, broker: "simulator", seq, account: { cash: 1, equity: 1, buyingPower: 1, realized: 0 }, orders: [], positions: [], fills: [] });
+  const old = Socket.instances[0]!;
+  old.open();
+  old.receive({ type: "welcome", version: "t", commit: "t", heartbeatSecs: 15 });
+  old.receive(state(10));
+  feed.checkConnection(); // no answer: the client abandons `old` and connects again
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const next = Socket.instances.at(-1)!;
+  expect(next).not.toBe(old);
+  next.open();
+  next.receive({ type: "welcome", version: "t", commit: "t", heartbeatSecs: 15 });
+  next.receive(state(12));
+  old.receive(state(9)); // a frame the old connection had buffered
+  expect(feed.paper.latest()?.seq).toBe(12);
+  expect(seen).toEqual([10, 12]);
+});
