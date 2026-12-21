@@ -92,6 +92,7 @@ import {
   type Point,
   type PriceScaleType,
   type ProfileWire,
+  type Slot,
   type Size,
   type Timeframe,
   type TimeFocus,
@@ -119,7 +120,7 @@ import { AccessibilityInfo, Pressable, StyleSheet, Text, View, type LayoutChange
 import { GestureDetector, GestureStateManager, useManualGesture } from "react-native-gesture-handler";
 import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated";
 import { recordPicture } from "./drawSkia.ts";
-import { CandleInspector } from "./CandleInspector.tsx";
+import { CandleInspector, READOUT_LINE_H, readoutLines } from "./CandleInspector.tsx";
 import { DrawingToolbox } from "./DrawingToolbox.tsx";
 import { PositionPlanPanel } from "./PositionPlanPanel.tsx";
 import { LevelOddsPanel } from "./LevelOddsPanel.tsx";
@@ -289,10 +290,13 @@ export interface ChartDrawingAlerts {
   onAlert: (drawing: Drawing, timeframe: Timeframe) => void;
 }
 
-/** Height the top-left readout takes, which overlay legends start below. */
-const READOUT_H = 18;
 
 let idSeq = 0;
+/** The newest candle (not a gap) the readout's line count is estimated from. */
+function newestCandleSlot(slots: readonly Slot[]): Slot | undefined {
+  for (let i = slots.length - 1; i >= 0; i--) if (slots[i]!.kind === "candle") return slots[i];
+  return undefined;
+}
 /** The back-to-latest button's corner of the plot (a 40 px button 6 px in, plus a 4 px gap), kept free of level tags. */
 const BACK_TO_LATEST_CORNER = 50;
 
@@ -558,8 +562,6 @@ export function CandleChart({
       options: {
         ...options,
         volumeHeight,
-        // The readout takes the top-left corner; overlay indicator legends start under it.
-        ...(inspector ? { legendTop: READOUT_H } : {}),
         // Level, LULD and wall tags step left of the back-to-latest button's corner.
         bottomRightInset: BACK_TO_LATEST_CORNER,
         ...(options?.showProfile && !layers.profile ? { showProfile: false } : {}),
@@ -585,7 +587,7 @@ export function CandleChart({
       extendedHours: settings.extendedHours,
       ...(series?.sessions ? { sessions: series.sessions } : {}),
     }),
-    [timeframe, series, slots, inspectT, pointer, options, volumeHeight, layers.profile, scaleType, indicatorResults, shownDrawings, selectedDrawing, draft, showTrading, orders, position, last, drag, alertLayer, detection, eventMarkers, context, clockNow, paneHeights, inspector, settings.chartType, chartStyle, baselinePrice, settings.extendedHours, drawingCues],
+    [timeframe, series, slots, inspectT, pointer, options, volumeHeight, layers.profile, scaleType, indicatorResults, shownDrawings, selectedDrawing, draft, showTrading, orders, position, last, drag, alertLayer, detection, eventMarkers, context, clockNow, paneHeights, settings.chartType, chartStyle, baselinePrice, settings.extendedHours, drawingCues],
   );
   const model = useMemo(() => computeChartModel(state, vp, size), [state, vp, size]);
   // Zoomed out (or panned back) past the server's limited indicator values: the host asks for all.
@@ -1016,6 +1018,15 @@ export function CandleChart({
           </View>
         </View>
       )}
+      {inspector && (
+        // Its own strip above the plot, not over it (owner's Fold, 2026-12-20): drawn over the plot's
+        // top-left like the web, it collided with the tallest candles and the high/low labels, and on
+        // a narrow chart its wrapped second line sat on the candles. The strip keeps a fixed height of
+        // one or two lines (readoutLines), so the plot below never jumps while the figures change.
+        <View pointerEvents="none" style={[s.readout, { height: readoutLines(newestCandleSlot(slots), timeframe, formingLabel ?? "Live", size.width - model.options.priceAxisWidth - 6) * READOUT_LINE_H, marginRight: model.options.priceAxisWidth }]}>
+          <CandleInspector slot={inspectT === null ? slots.at(-1) : slots[slotIndexOf(slots, inspectT) ?? -1]} timeframe={timeframe} formingLabel={formingLabel} />
+        </View>
+      )}
       {/* The button is a sibling of the gesture surface, not inside it: the chart claims every touch it gets. */}
       <View style={s.surfaceWrap}>
         <GestureDetector gesture={gesture}>
@@ -1045,12 +1056,6 @@ export function CandleChart({
             )}
           </View>
         </GestureDetector>
-        {inspector && (
-          // Over the plot's top-left on a transparent background, like the web; touches pass through to the chart.
-          <View pointerEvents="none" style={[s.readout, { left: model.geometry.plot.x + 6, right: model.options.priceAxisWidth + 6 }]}>
-            <CandleInspector slot={inspectT === null ? slots.at(-1) : slots[slotIndexOf(slots, inspectT) ?? -1]} timeframe={timeframe} formingLabel={formingLabel} />
-          </View>
-        )}
         {toolbar && toolsVisible && (
           <DrawingToolbox
             placement={toolbox}
@@ -1276,7 +1281,8 @@ const s = themed(() => StyleSheet.create({
   surfaceWrap: { flex: 1, minHeight: 120 },
   surface: { flex: 1, minHeight: 120 },
   latest: { position: "absolute" },
-  readout: { position: "absolute", top: 4 },
+  // The readout strip: the plot's left inset, clipped to its reserved lines.
+  readout: { paddingLeft: 6, overflow: "hidden", marginTop: -2 },
   chipWrap: { position: "absolute" },
   chipRow: { flexDirection: "row", alignItems: "center", gap: 6, padding: 4, paddingLeft: 10, borderRadius: 20, backgroundColor: UI.panel, shadowColor: "#000", shadowOpacity: 0.35, shadowRadius: 6, shadowOffset: { width: 0, height: 2 }, elevation: 5 },
   chipPrice: { color: UI.text, fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },

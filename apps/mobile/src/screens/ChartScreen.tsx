@@ -16,7 +16,7 @@ import {
 } from "@stockwatcher/chart-core";
 import { visibleSlots } from "@stockwatcher/app-state";
 import { Icon, ReplayBar, ReplayDaySheet, Sheet, TapeSheet, themed, useThemeVersion } from "@stockwatcher/chart-native";
-import { detectionFamilyLabel, detectionOverlays, detectionStateLabel, groupDetections, type ConnectionStatus } from "@stockwatcher/shared";
+import { detectionFamilyLabel, detectionOverlays, detectionStateLabel, groupDetections, rocketItemCount, type ConnectionStatus } from "@stockwatcher/shared";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type ComponentProps } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -24,7 +24,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { DetectionEpisodeDetails } from "../dashboard/DetectionPanel";
 import { PracticePanels } from "../dashboard/PracticePanels";
 import { ZoneNote } from "../dashboard/ZoneNote";
-import { useCandidates, useDetection, usePaperTrading, useReplayAlerts, useReplayDays, useZones } from "../feed/hooks";
+import { useCandidates, useDetection, useRocket, usePaperTrading, useReplayAlerts, useReplayDays, useZones } from "../feed/hooks";
 import type { MobileFeed } from "../feed/serverFeed";
 import { useConnection } from "../feed/useConnection";
 import { useReducedMotion } from "../motion/useReducedMotion";
@@ -46,15 +46,21 @@ const SCREEN_PAD = 6;
 const NO_CANDLES: readonly Candle[] = [];
 /** How long a picked day may read "Loading…" (a refused switch never changes the day). */
 const PENDING_DAY_TIMEOUT_MS = 5 * 60_000;
-/** From this window width (the Fold unfolded, sw600dp) the dashboard's cards sit beside the chart. */
-const PANELS_BESIDE_MIN = 600;
+/**
+ * From this window width (a tablet on its side) the dashboard's cards sit beside the charts. Below
+ * it the screen is chart first (owner, 2026-12-20, from his unfolded Fold): one chart at the full
+ * width, the panel's tickers in the switcher row, and the cards in a sheet behind the "Runners"
+ * button above the tab bar. It was 600 (sw600dp): unfolded (about 690 dp) that put two cramped
+ * charts in the left half, their readouts colliding, beside a Runners column half empty.
+ */
+const PANELS_BESIDE_MIN = 1000;
 /**
  * How many of the practice panel's charts fit on screen (owner, 2026-10-19 for the dashboard: one
- * folded, up to two unfolded, never the web's four). The rest keep their tickers, a tap away in the
+ * folded, up to two unfolded, never the web's four; since 2026-12-20 one below PANELS_BESIDE_MIN, two beside the cards). The rest keep their tickers, a tap away in the
  * chart switcher.
  */
-const ROOM_COVER = 1;
-const ROOM_UNFOLDED = 2;
+const ROOM_CHART_FIRST = 1;
+const ROOM_BESIDE = 2;
 /**
  * Under this window width the header is compact. Its full row (ticker, price, change, star, the
  * tape and panels buttons, the Practice chip with its icon, the gear) needs about 420 dp, so on
@@ -71,12 +77,12 @@ const COUNTS = [1, 2, 3, 4] as const;
 /**
  * The practice screen (the Chart tab; replay parity plan Phase 1, owner 2026-11-23): the charts on
  * the REPLAY market with the replay bar and the order ticket, plus the dashboard's cards on the
- * same replay connection (beside the charts unfolded, in a sheet on the cover screen), and the
+ * same replay connection (beside the charts on a wide screen, else in a sheet), and the
  * replay's own alerts as in-app "Practice" toasts. The only screen with replay data: the
  * dashboard reads live only. It connects once (useConnection: token, app store, its own socket).
  *
  * Its charts are the practice page's multi-chart panel (owner, 2026-12-05; app-state `practice`,
- * synced with the web and the desktop): one chart on the cover screen, up to two unfolded, the
+ * synced with the web and the desktop): one chart below PANELS_BESIDE_MIN, up to two beside the cards, the
  * selected one always shown. Every chart runs on the one shared replay clock. A ticker picked
  * anywhere (the search, a card, a toast, an alert jump) loads into the selected chart, or every
  * chart while linked.
@@ -108,7 +114,7 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
   const pick = actions.loadIntoSelected;
   // The replay's own alerts as "Practice" toasts, real live ones meanwhile as "Live" toasts.
   usePracticeToasts(feed, pick);
-  // The dashboard's cards on the cover screen: a sheet over the chart.
+  // The dashboard's cards below the beside width: a sheet over the chart.
   const [panelsOpen, setPanelsOpen] = useState(false);
   // What the selected chart shows (chart-core selectedChart.ts), for the header, the bar and the tape.
   const [selectedChart] = useState(createSelectedChart);
@@ -156,7 +162,7 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
   const { width: windowWidth } = useWindowDimensions();
   const panelsBeside = windowWidth >= PANELS_BESIDE_MIN;
   const compact = windowWidth < HEADER_COMPACT_MAX;
-  const visible = visibleSlots(panel.count, selected, panelsBeside ? ROOM_UNFOLDED : ROOM_COVER);
+  const visible = visibleSlots(panel.count, selected, panelsBeside ? ROOM_BESIDE : ROOM_CHART_FIRST);
   const offline = status !== "open";
   const replayDay = replayDays.state?.day ?? clockDay;
   // The date is the day picker only when there is something to pick (replay mode, days offered).
@@ -220,12 +226,6 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
         <Pressable accessibilityRole="button" accessibilityLabel="Time and sales" accessibilityState={{ expanded: tapeOpen }} onPress={() => app.setTapeOpen(true)} hitSlop={6} style={({ pressed }) => [styles.tapeButton, (pressed || tapeOpen) && { backgroundColor: colors.bgRow }]}>
           <Icon name="menu" color={colors.textDim} size={15} />
         </Pressable>
-        {/* The dashboard's cards, on the cover screen (unfolded they sit beside the chart). */}
-        {!panelsBeside && (
-          <Pressable accessibilityRole="button" accessibilityLabel="Practice panels" accessibilityState={{ expanded: panelsOpen }} onPress={() => setPanelsOpen(true)} hitSlop={6} style={({ pressed }) => [styles.roundButton, (pressed || panelsOpen) && { backgroundColor: colors.bgRow }]}>
-            <Icon name="dashboard" color={panelsOpen ? colors.accent : colors.textDim} size={15} />
-          </Pressable>
-        )}
         {!compact && !switcher && countButton}
         {/* The practice marker (owner, 2026-11-23: never to be mistaken for live): the replay clock
             and "Practice" in the quiet neutral chip; offline still says so in words. */}
@@ -352,6 +352,10 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
         onOpenTicker={pick}
         reducedMotion={reducedMotion}
       />
+      {/* The dashboard's cards (beside the charts from PANELS_BESIDE_MIN): the owner's "Runners"
+          button above the tab bar, in reach of the thumb, where the header's round panels button
+          was. A tapped row loads its ticker and closes the sheet. */}
+      {!panelsBeside && <RunnersButton channel={feed.rocket} open={panelsOpen} onPress={() => setPanelsOpen(true)} />}
       <TickerSearchSheet
         open={searchOpen}
         onClose={() => app.setSearchOpen(false)}
@@ -426,6 +430,29 @@ function SelectedQuote({ store, compact, onSearch }: { store: SelectedChart; com
   );
 }
 
+/**
+ * "Runners (N)": opens the practice cards' sheet. N is the Runners card's own row count (shared
+ * rocketItemCount); the count is left out while it has none (the sheet still holds the other cards).
+ * Neutral, raised while its sheet is open: the screen's accent action is the replay bar's play.
+ */
+function RunnersButton({ channel, open, onPress }: { channel: MobileFeed["rocket"]; open: boolean; onPress: () => void }) {
+  const n = rocketItemCount(useRocket(channel));
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={n > 0 ? `Runners, ${n}, and the practice cards` : "Runners and the practice cards"}
+      accessibilityState={{ expanded: open }}
+      onPress={onPress}
+      hitSlop={4}
+      style={({ pressed }) => [styles.runners, (pressed || open) && { backgroundColor: colors.bgRow }]}
+    >
+      <Icon name="dashboard" color={open ? colors.accent : colors.textDim} size={15} />
+      <Text style={styles.runnersText}>Runners</Text>
+      {n > 0 && <Text style={styles.runnersCount}>{n}</Text>}
+    </Pressable>
+  );
+}
+
 /** Time and sales of the selected chart's ticker. */
 function SelectedTapeSheet({ store, open, onClose }: { store: SelectedChart; open: boolean; onClose: () => void }) {
   const tape = useSelectedChart(store, (d) => d?.tape ?? NO_TAPE);
@@ -493,8 +520,12 @@ const styles = themed(() => StyleSheet.create({
   segmentOn: { backgroundColor: colors.bgRow },
   segmentText: { color: colors.textDim, fontFamily: fonts.semibold, fontSize: 12 },
   segmentTextOn: { color: colors.text },
+  // The Runners button: a 40 pt segment across the screen (44 with its hit slop), the switcher's look.
+  runners: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, height: 40, borderRadius: 20, backgroundColor: colors.bgPanel },
+  runnersText: { color: colors.text, fontFamily: fonts.semibold, fontSize: 13 },
+  runnersCount: { color: colors.textDim, fontSize: 12, fontVariant: ["tabular-nums"] },
   sheetRow: { flexDirection: "row", justifyContent: "flex-end", paddingBottom: 8 },
-  // The charts, and unfolded the cards beside them (about 40 % of the width, at most 380 pt).
+  // The charts, and on a wide screen the cards beside them (about 40 % of the width, at most 380 pt).
   body: { flex: 1, flexDirection: "row", gap: SCREEN_GAP },
   charts: { flex: 1, gap: SCREEN_GAP },
   side: { flex: 0, width: "40%", maxWidth: 380 },

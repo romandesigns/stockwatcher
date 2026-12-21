@@ -1,7 +1,10 @@
 import { themed, useThemeVersion } from "@stockwatcher/chart-native";
-import { EMPTY_HOD, EMPTY_PENDING, type HodChannel, type PendingChannel } from "@stockwatcher/shared";
+import { EMPTY_HOD, EMPTY_PENDING, glyphAria, infoGlyph, type HodChannel, type PendingChannel } from "@stockwatcher/shared";
 import { useCallback, useSyncExternalStore } from "react";
-import { ScrollView, StyleSheet, Text } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text } from "react-native";
+
+import { Glyph } from "../glyphs/Glyph";
+import { showToast } from "../ui/toast";
 
 import type { MobileFeed } from "../feed/serverFeed";
 import { colors, fonts } from "../theme";
@@ -31,7 +34,9 @@ function useChannel<S>(channel: { get(): S; subscribe(cb: () => void): () => voi
  * 2026-11-23), in the dashboard's own order (DashboardScreen.tsx), every one on the REPLAY
  * connection the chart uses. A tapped row loads its ticker into the practice chart (`onPick`),
  * never the live dashboard. Each card hides while it has 0 items; HOD Momentum and News pending
- * do not run on the replay clock yet, which one quiet line says rather than two empty cards.
+ * do not run on the replay clock yet, which an ⓘ says rather than two empty cards (owner's Fold,
+ * 2026-12-20: the full sentence was a paragraph on top of the cards; a tap reads it out now, the
+ * Bursts ⓘ's way).
  */
 export function PracticePanels({ feed, onPick, reducedMotion, style }: { feed: MobileFeed; onPick: (symbol: string) => void; reducedMotion: boolean; style?: object }) {
   useThemeVersion();
@@ -41,7 +46,7 @@ export function PracticePanels({ feed, onPick, reducedMotion, style }: { feed: M
   const open = useCallback((symbol: string) => onPick(symbol), [onPick]);
   return (
     <ScrollView style={[{ flex: 1 }, style]} showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 8, gap: GAP }}>
-      {off.length > 0 && <Text style={styles.note}>Not in practice yet: {off.join(", ")} (live market only for now), and the research shadow alerts.</Text>}
+      {off.length > 0 && <LiveOnlyNote names={off} />}
       <HaltWatcher channel={feed.pressure} onPick={open} reducedMotion={reducedMotion} gap={GAP} />
       <PendingPanel channel={feed.pending} onPick={open} reducedMotion={reducedMotion} gap={GAP} />
       <RossPanel channel={feed.ross} detection={feed.detection} runners={feed.rocket} onPick={open} reducedMotion={reducedMotion} gap={GAP} />
@@ -55,6 +60,19 @@ export function PracticePanels({ feed, onPick, reducedMotion, style }: { feed: M
   );
 }
 
+/** "ⓘ Live only: …" on one quiet line; a tap reads the whole note out. */
+function LiveOnlyNote({ names }: { names: readonly string[] }) {
+  const g = infoGlyph(`${names.join(", ")} (live market only for now), and the research shadow alerts.`, "Not in practice yet");
+  const text = glyphAria(g);
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={text} onPress={() => showToast(text, { ms: 6000, lines: 4 })} hitSlop={10} style={styles.note}>
+      <Glyph g={g} />
+      <Text numberOfLines={1} style={styles.noteText}>Live only: {names.join(", ")}</Text>
+    </Pressable>
+  );
+}
+
 const styles = themed(() => StyleSheet.create({
-  note: { color: colors.textFaint, fontFamily: fonts.regular, fontSize: 12, lineHeight: 16, paddingHorizontal: 2 },
+  note: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 24, paddingHorizontal: 2, alignSelf: "flex-start", maxWidth: "100%" },
+  noteText: { flexShrink: 1, color: colors.textFaint, fontFamily: fonts.regular, fontSize: 11 },
 }));
