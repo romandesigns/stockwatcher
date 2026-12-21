@@ -1,4 +1,4 @@
-import { hatch, sortByLayer, type ChartTheme, type DisplayList, type Rect } from "./displayList.ts";
+import { hatch, sortByLayer, type ChartTheme, type DisplayList, type Rect, type RectPrim } from "./displayList.ts";
 import { layoutDraft, layoutDrawings, type Drawing, type DrawingDraft } from "./drawings.ts";
 import { indicatorColor, indicatorLabel, macdMarkersOn, macdStyleOf, roleColor, type IndicatorResult } from "./indicators.ts";
 import { withAlpha } from "./theme.ts";
@@ -649,9 +649,13 @@ export function layoutChart(model: ChartModel, state: ChartState, theme: ChartTh
       out.push({ kind: "text", x: (ax + 5 + right) / 2, y: lastY, text: formatAxisTag(model, last.c), fill: theme.onTag, fontSize: fs, fontFamily: mono, fontWeight: 600, align: "center", baseline: "middle", layer: "axes" });
       // Countdown to the forming candle's close, tucked under the tag (above it near the bottom edge).
       const left = daily ? null : candleCountdown(last, model.timeframeMs, state.now ?? null);
-      if (left !== null) {
-        const below = lastY + 9 + 16 <= g.plot.y + g.plot.h;
-        const cy = below ? lastY + 9 + 8 : lastY - 9 - 8;
+      // It goes where no other price-column tag is (an alert's, a drawing's, an order's, drawn
+      // above it): under the tag, else above it, else not at all. (Owner's chart, 2026-12-21: an
+      // alert's 0.15 tag covered the countdown under the 0.18 tag.)
+      const taken = out.filter((p): p is RectPrim => p.kind === "rect" && p.x + p.w > g.priceAxis.x && p.layer !== "background");
+      const free = (cy: number) => cy - 7 >= g.plot.y && cy + 7 <= g.plot.y + g.plot.h && !taken.some((r) => r.y < cy + 7 && cy - 7 < r.y + r.h);
+      const cy = left === null ? null : [lastY + 9 + 8, lastY - 9 - 8].find(free) ?? null;
+      if (left !== null && cy !== null) {
         out.push({ kind: "rect", x: ax + 5, y: cy - 7, w: right - ax - 5, h: 14, radius: 3, fill: theme.crosshairLabelBg, layer: "axes" });
         out.push({ kind: "text", x: (ax + 5 + right) / 2, y: cy, text: formatCountdown(left), fill: theme.textDim, fontSize: fs - 1, fontFamily: mono, fontWeight: 500, align: "center", baseline: "middle", layer: "axes" });
       }
