@@ -1503,4 +1503,7 @@ impl BurstDetector {
 mod tests;
 
 #[cfg(test)]
+mod order_parity;
+
+#[cfg(test)]
 pub(crate) mod replay_parity;

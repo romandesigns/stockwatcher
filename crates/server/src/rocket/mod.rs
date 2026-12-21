@@ -3868,4 +3868,6 @@ fn below_training_range(price: f64) -> bool {
 }
 
 #[cfg(test)]
+mod order_parity;
+#[cfg(test)]
 mod tests;

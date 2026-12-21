@@ -29,13 +29,21 @@
 //! progress at the tick (its prints may already be in the ring) is never seen. A print that
 //! arrives after its slot was finalized (a late print) is folded into its own slot and the running
 //! totals as soon as it arrives: it is in the past by then, so a later barrier may see it, an
-//! earlier one never did. `rocket::tests::features_are_causal` pins this.
+//! earlier one never did. `rocket::tests::features_are_causal` pins the first half (a print in
+//! the next slot is not seen); `rocket::order_parity` pins the late print (a barrier processed
+//! before it arrived equals a run without it) and measures arrival against execution order.
 //!
 //! # Differences from the research
 //!
 //! - Live scoring admits `$0.10–$25` (owner, 2026-10-26). The frozen research used
 //!   `$0.15–$25`; its outcomes do not validate the added price range.
-//! - The tick rule (`upt3`) runs in arrival order, the research's in execution order.
+//! - The tick rule (`upt3`) runs in arrival order, the research's in execution order. Its
+//!   reference print is per symbol, so a late print is classified against the print that
+//!   arrived before it and then becomes the reference for the next print: a reordering moves
+//!   `upt3` in later slots too, not only in its own (`rocket::order_parity`).
+//! - A bar's close (and open) is its last (first) print to ARRIVE, so reordering inside a slot
+//!   or a late print also moves `price` and what derives from it (`logp`, `ret*`, `dhi`,
+//!   `vwap`), not only `upt3`.
 //! - `pdh`, `rvol` and the four news counts (`n15`…`nday`) are `NaN`: the previous day's high, the
 //!   30-day average volume and the symbol's news times are not wired into this module yet. A
 //!   scorer that needs them must treat `NaN` as missing (the research does: "Missing = NaN").

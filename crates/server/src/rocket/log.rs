@@ -246,7 +246,7 @@ impl RocketLog {
         if lines.is_empty() {
             return;
         }
-        // Replaceable per-row state must not spend the event journal's 2 MiB budget.
+        // Replaceable per-row state must not spend the event journal's [`MAX_FILE_BYTES`] budget.
         let mut event_lines = Vec::new();
         let mut checkpoints: BTreeMap<String, Value> = BTreeMap::new();
         for line in lines {
@@ -555,5 +555,222 @@ mod checkpoint_tests {
         assert!(!old_path.exists());
         assert!(!pending.exists());
         assert!(log.checkpoint_file(day, "current-row").unwrap().exists());
+    }
+}
+
+/// The event journal's size cap with MIXED record batches (the review of 2026-12-21): what is
+/// written below the cap, what the one batch that crosses it writes, and what is refused after.
+/// Characterizes the current behaviour only (`append` checks the length BEFORE a batch and then
+/// writes the whole batch); it changes nothing. Temporary files; the records are constructed,
+/// not a real day, and say nothing about how often a live day reaches the cap. Atomicity under
+/// I/O failure (a short write, a full disk) is not tested and not claimed.
+#[cfg(test)]
+mod cap_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn day() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 10, 26).unwrap()
+    }
+
+    /// One row's worth of the journal's kinds: an alert carrying a ~1.2 KB provenance-sized
+    /// payload, its outcome, a later line, three state lines, an also, a crossing and a day line,
+    /// plus a replaceable `breakout_track` checkpoint (which never goes to the event journal).
+    fn batch(tag: &str) -> Vec<String> {
+        let id = format!("{tag}-row");
+        let checkpoint = json!({"kind":"breakout_track","v":1,"date":day(),"id":id,
+            "breakout_track":{"v":1,"checkpoint_ns":1,"exact":{"checked_key":1,"admission_cutoff":1}}});
+        let mut v = vec![
+            json!({"kind":"alert","v":1,"id":id,"symbol":tag,"price":1.5,
+                "flag_provenance":{"v":1,"pad":"p".repeat(1_150)}}),
+            json!({"kind":"outcome","v":1,"id":id,"symbol":tag,"rocket10":true,"rocket30":false}),
+            json!({"kind":"later","v":1,"id":id,"symbol":tag,"final":false}),
+        ];
+        for k in 0..3 {
+            v.push(json!({"kind":"state","v":1,"id":id,"symbol":tag,"to":format!("s{k}")}));
+        }
+        v.push(json!({"kind":"also","v":1,"id":id,"symbol":tag,"path":"run"}));
+        v.push(
+            json!({"kind":"crossing","v":1,"id":id,"symbol":tag,"text":format!("{tag} crossed")}),
+        );
+        v.push(
+            json!({"kind":"day","v":1,"id":format!("{tag}-day"),"date":day(),"strategy":"s",
+            "version":"1","ideal_threshold":1.0}),
+        );
+        v.push(checkpoint);
+        v.into_iter().map(|x| x.to_string()).collect()
+    }
+
+    /// The bytes a batch adds to the event journal: its non-checkpoint lines, each + `\n`.
+    fn journal_bytes(b: &[String]) -> u64 {
+        b.iter()
+            .filter(|l| !l.contains("\"breakout_track\":{"))
+            .map(|l| l.len() as u64 + 1)
+            .sum()
+    }
+
+    /// Fills `path` with complete filler lines to exactly `target` bytes.
+    fn fill_to(path: &Path, target: u64) {
+        let mut s = String::new();
+        let mut i = 0u64;
+        while (s.len() as u64) < target {
+            let left = target - s.len() as u64;
+            let head = format!("{{\"kind\":\"pad\",\"i\":{i},\"p\":\"");
+            let body = (left.min(4_096) as usize).saturating_sub(head.len() + 3);
+            // The last line takes exactly what is left (never a line too short to hold the head).
+            let body = if left < 4_096 + 64 && left > 4_096 {
+                body / 2
+            } else {
+                body
+            };
+            s.push_str(&head);
+            s.push_str(&"x".repeat(body));
+            s.push_str("\"}\n");
+            i += 1;
+        }
+        assert_eq!(s.len() as u64, target, "filler sized exactly");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, s).unwrap();
+    }
+
+    /// Every line of the file is complete JSON and the file ends with a newline.
+    fn all_complete(path: &Path) -> Vec<Value> {
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.ends_with('\n'), "the file ends on a complete line");
+        text.lines()
+            .map(|l| serde_json::from_str::<Value>(l).expect("a complete JSON line"))
+            .collect()
+    }
+
+    fn ids(lines: &[Value], kind: &str) -> Vec<String> {
+        lines
+            .iter()
+            .filter(|v| v["kind"] == kind)
+            .filter_map(|v| v["id"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn below_the_cap_mixed_batches_are_written_whole_and_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = RocketLog::new(dir.path().to_owned(), 30);
+        let mut want = 0;
+        for tag in ["AAA", "BBB", "CCC"] {
+            let b = batch(tag);
+            want += journal_bytes(&b);
+            log.append(day(), &b);
+        }
+        let path = log.file(day());
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), want);
+        let lines = all_complete(&path);
+        assert_eq!(lines.len(), 3 * 9, "nine event lines a batch");
+        assert!(
+            ids(&lines, "breakout_track").is_empty(),
+            "checkpoints stay out"
+        );
+        let l = log.load(day());
+        assert_eq!(l.today.len(), 3);
+        assert!(
+            l.today
+                .iter()
+                .all(|(a, o)| o.is_some() && a["breakout_track"].is_object())
+        );
+        assert_eq!(
+            (
+                l.later.len(),
+                l.states.len(),
+                l.also.len(),
+                l.crossings.len()
+            ),
+            (3, 3, 3, 3)
+        );
+        assert!(l.states.values().all(|(_, n)| *n == 3));
+    }
+
+    /// The batch that starts below the cap is written whole and may end past it (by at most its
+    /// own size); from then on every event batch is refused, whole, while checkpoints are still
+    /// written to their own files. `append` returns normally throughout (errors are logged).
+    #[test]
+    fn the_crossing_batch_is_written_whole_and_later_batches_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = RocketLog::new(dir.path().to_owned(), 30);
+        let path = log.file(day());
+        let crossing = batch("XING");
+        let added = journal_bytes(&crossing);
+        let start = MAX_FILE_BYTES - 100;
+        assert!(added > 100, "the batch really crosses the cap");
+        fill_to(&path, start);
+
+        // Below the cap by 100 B: the whole batch goes in, and the file ends past the cap.
+        log.append(day(), &crossing);
+        let len = std::fs::metadata(&path).unwrap().len();
+        assert_eq!(len, start + added, "written whole, never cut at the cap");
+        assert!(
+            len > MAX_FILE_BYTES && len - MAX_FILE_BYTES < added,
+            "overshoot < one batch"
+        );
+        let lines = all_complete(&path);
+        for kind in ["alert", "outcome", "later", "state", "also", "crossing"] {
+            assert!(
+                ids(&lines, kind).iter().any(|i| i == "XING-row"),
+                "{kind} written"
+            );
+        }
+        eprintln!(
+            "crossing batch {added} B; file {len} B = cap + {} B",
+            len - MAX_FILE_BYTES
+        );
+
+        // Past the cap: a whole mixed batch is refused (no line of it), the file is unchanged.
+        let after = batch("LATE");
+        log.append(day(), &after);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), len, "refused");
+        let lines = all_complete(&path);
+        assert!(
+            lines
+                .iter()
+                .all(|v| v["id"] != "LATE-row" && v["id"] != "LATE-day")
+        );
+
+        // The refused batch's checkpoint is still written (its own file), and a checkpoint for a
+        // row that made it in before the cap still reaches that row on load.
+        assert!(log.checkpoint_file(day(), "LATE-row").unwrap().exists());
+        let newer = json!({"kind":"breakout_track","v":1,"date":day(),"id":"XING-row",
+            "breakout_track":{"v":1,"checkpoint_ns":9,"exact":{"checked_key":9,"admission_cutoff":9}}});
+        log.append(day(), &[newer.to_string()]);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), len);
+        let l = log.load(day());
+        let ids_today: Vec<&str> = l
+            .today
+            .iter()
+            .filter_map(|(a, _)| a["id"].as_str())
+            .collect();
+        assert_eq!(ids_today, ["XING-row"], "the refused row is not restored");
+        assert_eq!(l.today[0].0["breakout_track"]["checkpoint_ns"], 9);
+        assert!(l.today[0].1.is_some(), "its outcome made it in with it");
+        assert!(!l.later.contains_key("LATE-row") && !l.crossings.contains_key("LATE"));
+    }
+
+    /// Exactly at the cap counts as full (`>=`): the first batch is refused, nothing is cut.
+    #[test]
+    fn a_file_exactly_at_the_cap_refuses_the_next_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = RocketLog::new(dir.path().to_owned(), 30);
+        let path = log.file(day());
+        fill_to(&path, MAX_FILE_BYTES);
+        log.append(day(), &batch("EDGE"));
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), MAX_FILE_BYTES);
+        let lines = all_complete(&path);
+        assert!(lines.iter().all(|v| v["kind"] == "pad"));
+        assert!(log.load(day()).today.is_empty());
+        // One byte under: the same batch is accepted, whole.
+        fill_to(&path, MAX_FILE_BYTES - 1);
+        let b = batch("EDGE");
+        log.append(day(), &b);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            MAX_FILE_BYTES - 1 + journal_bytes(&b)
+        );
+        all_complete(&path);
     }
 }
