@@ -125,14 +125,15 @@ test("a socket given up on cannot overwrite the replacement's paper account", as
   globalThis.WebSocket = Closing as unknown as typeof WebSocket;
   const feed = createServerFeed({ url: "ws://local-fixture.invalid/ws", source: "live", probeTimeoutMs: 20 });
   cleanup = () => feed.close();
+  const paper = feed.paper!;
   const seen: number[] = [];
-  feed.paper.subscribe((m) => { if (m.type === "paper.state") seen.push(m.seq); });
+  paper.subscribe((m) => { if (m.type === "paper.state") seen.push(m.seq); });
   const state = (seq: number) => ({ type: "paper.state", simulated: true, broker: "simulator", seq, account: { cash: 1, equity: 1, buyingPower: 1, realized: 0 }, orders: [], positions: [], fills: [] });
   const old = Socket.instances[0]!;
   old.open();
   old.receive({ type: "welcome", version: "t", commit: "t", heartbeatSecs: 15 });
   old.receive(state(10));
-  feed.checkConnection(); // no answer: the client abandons `old` and connects again
+  feed.checkConnection!(); // no answer: the client abandons `old` and connects again
   await new Promise((resolve) => setTimeout(resolve, 60));
   const next = Socket.instances.at(-1)!;
   expect(next).not.toBe(old);
@@ -140,6 +141,6 @@ test("a socket given up on cannot overwrite the replacement's paper account", as
   next.receive({ type: "welcome", version: "t", commit: "t", heartbeatSecs: 15 });
   next.receive(state(12));
   old.receive(state(9)); // a frame the old connection had buffered
-  expect(feed.paper.latest()?.seq).toBe(12);
+  expect(paper.latest()?.seq).toBe(12);
   expect(seen).toEqual([10, 12]);
 });
