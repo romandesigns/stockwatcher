@@ -23,7 +23,8 @@
 //!   event is marked failed.
 //! - **Tickets and receipts:** a ticket error `DeviceNotRegistered` removes that token at once;
 //!   accepted tickets are checked for their receipts after [`RECEIPT_DELAY`] (Expo keeps them
-//!   24 h), and a receipt with `DeviceNotRegistered` removes the token too.
+//!   24 h), and a receipt with `DeviceNotRegistered` removes the token too. A receipt Expo
+//!   leaves out (not ready yet) is asked for again on the next check, until that 24 h.
 //! - **Credentials:** `EXPO_ACCESS_TOKEN` (optional) is sent as a bearer token when the project
 //!   has "enhanced push security" on; never logged. `EXPO_PUSH_BASE` overrides the endpoint
 //!   (tests and local verification point it at a stub).
@@ -1072,17 +1073,23 @@ async fn check_receipts(
     match post(http, cfg, "/push/getReceipts", &json!({ "ids": due })).await {
         Ok(v) => {
             for id in &due {
+                // Expo leaves out a receipt that is not ready yet. Such a ticket stays and is
+                // asked about again on the next check (until the 24 h prune above). Removing it
+                // here lost that receipt's outcome for good: a DeviceNotRegistered then waited
+                // for the next send's ticket to drop the token, and a delivery error was never
+                // logged.
+                let Some(r) = v.pointer(&format!("/data/{id}")) else {
+                    continue;
+                };
                 let Some(t) = tickets.lock().expect("tickets").remove(id) else {
                     continue;
                 };
-                if let Some(r) = v.pointer(&format!("/data/{id}")) {
-                    if device_gone(r) {
-                        let _ = results
-                            .send(PushResult::Unregistered { token: t.token })
-                            .await;
-                    } else if r.get("status").and_then(Value::as_str) == Some("error") {
-                        tracing::warn!(detail = ?r.get("message"), "push: delivery receipt error");
-                    }
+                if device_gone(r) {
+                    let _ = results
+                        .send(PushResult::Unregistered { token: t.token })
+                        .await;
+                } else if r.get("status").and_then(Value::as_str) == Some("error") {
+                    tracing::warn!(detail = ?r.get("message"), "push: delivery receipt error");
                 }
             }
         }
@@ -1314,6 +1321,82 @@ mod tests {
     }
 
     /// A stub of Expo's two endpoints: records batches; the second token is "not registered".
+    #[tokio::test]
+    async fn a_receipt_not_ready_yet_is_asked_for_again() {
+        // First check: Expo has no receipt for t1 yet (left out of `data`). Second check: t1
+        // says the device is gone. Removing t1 on the first check used to lose that.
+        let calls: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let c2 = calls.clone();
+        let app = Router::new().route(
+            "/push/getReceipts",
+            axum_post(move |Json(body): Json<Value>| {
+                let c2 = c2.clone();
+                async move {
+                    let n = {
+                        let mut c = c2.lock().unwrap();
+                        c.push(body);
+                        c.len()
+                    };
+                    if n == 1 {
+                        Json(json!({ "data": { "t2": {"status": "ok"} } }))
+                    } else {
+                        Json(json!({ "data": { "t1": {"status": "error", "details": {"error": "DeviceNotRegistered"}} } }))
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let cfg = PushConfig {
+            base: format!("http://{addr}"),
+            access_token: None,
+        };
+        let http = client().unwrap();
+        let due = tokio::time::Instant::now()
+            .checked_sub(RECEIPT_DELAY + Duration::from_secs(60))
+            .expect("clock older than the receipt delay");
+        let tickets = std::sync::Mutex::new(HashMap::from([
+            (
+                "t1".to_string(),
+                Ticket {
+                    token: "ExponentPushToken[late]".into(),
+                    sent: due,
+                },
+            ),
+            (
+                "t2".to_string(),
+                Ticket {
+                    token: "ExponentPushToken[ok]".into(),
+                    sent: due,
+                },
+            ),
+        ]));
+        let (rtx, mut rrx) = mpsc::channel(8);
+
+        check_receipts(&http, &cfg, &tickets, &rtx).await;
+        assert!(rrx.try_recv().is_err(), "nothing to report yet");
+        {
+            let t = tickets.lock().unwrap();
+            assert!(t.contains_key("t1"), "a missing receipt keeps its ticket");
+            assert!(!t.contains_key("t2"), "an answered receipt is done");
+        }
+
+        check_receipts(&http, &cfg, &tickets, &rtx).await;
+        match rrx.try_recv() {
+            Ok(PushResult::Unregistered { token }) => assert_eq!(token, "ExponentPushToken[late]"),
+            other => panic!("expected the late receipt to unregister its device, got {other:?}"),
+        }
+        assert!(tickets.lock().unwrap().is_empty());
+        let asked: Vec<Value> = calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|b| b["ids"].clone())
+            .collect();
+        assert_eq!(asked[1], json!(["t1"]));
+    }
+
     #[tokio::test]
     async fn batches_and_unregistered_devices() {
         let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
