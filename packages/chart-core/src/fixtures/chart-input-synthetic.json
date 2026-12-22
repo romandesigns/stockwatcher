@@ -1,0 +1,18 @@
+{
+  "synthetic": true,
+  "day": "2026-10-15",
+  "regularOpenMs": 1792071000000,
+  "timeframeSeconds": 15,
+  "variants": [
+    {"name":"close_heavy", "trades":[[1,10,100],[2,12,100],[3,9,100],[4,11,700],[16,11,100],[17,13,100],[18,10,100],[19,12,100]], "tickPv":15400},
+    {"name":"low_heavy", "trades":[[1,10,400],[2,12,100],[3,9,400],[4,11,100],[16,11,100],[17,13,100],[18,10,100],[19,12,100]], "tickPv":14500}
+  ],
+  "bars": [[0,10,12,9,11,1000,4],[15,11,13,10,12,400,4]],
+  "emaMacdCloses": [1,2,null,4,8,16],
+  "rsiCloses": [10,11,null,10,12,null,11,13],
+  "bbCloses": [1,2,null,3,4],
+  "coverageControls": [
+    {"missingIndex":2,"cause":"no_trades","authoritativeCoverage":true},
+    {"missingIndex":2,"cause":"unavailable","authoritativeCoverage":false}
+  ]
+}

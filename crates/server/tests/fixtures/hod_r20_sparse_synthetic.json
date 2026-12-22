@@ -1,0 +1,8 @@
+[
+  {"name":"one_observation_at_span_start","slots_micros":[9500000],"query_slot":0,"expected_micros":9500000},
+  {"name":"early_missing_columns","slots_micros":[null,null,10000000],"query_slot":2,"expected_micros":10000000},
+  {"name":"sparse_twenty_columns","slots_micros":[9500000,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,10200000],"query_slot":19,"expected_micros":9500000},
+  {"name":"old_low_outside_twenty_columns","slots_micros":[9500000,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,10200000],"query_slot":20,"expected_micros":10200000},
+  {"name":"no_finite_observation","slots_micros":[null,null,null],"query_slot":2,"expected_micros":null},
+  {"name":"future_low_is_excluded","slots_micros":[10000000,null,9000000],"query_slot":1,"expected_micros":10000000}
+]

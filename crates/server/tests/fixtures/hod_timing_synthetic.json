@@ -1,0 +1,40 @@
+{
+  "synthetic": true,
+  "provenance": "Authored deterministic values; no session files or research data",
+  "day": "2026-10-15",
+  "seed": [
+    {"at": "09:59:45", "price_micros": 10000000, "size": 1000},
+    {"at": "10:00:10", "price_micros": 10100000, "size": 1},
+    {"at": "10:00:59", "price_micros": 9500000, "size": 1}
+  ],
+  "flat_grid": {
+    "first": "10:00:00", "last": "10:05:45", "step_seconds": 15,
+    "price_micros": 10000000, "size": 1
+  },
+  "renewed_hod_cases": [
+    {"at": "10:04:59", "price_micros": 10200000, "size": 1,
+     "rust_low_micros": 9500000, "r20_low_micros": 9500000,
+     "rust_sq5": true, "r20_sq5": true},
+    {"at": "10:05:00", "price_micros": 10200000, "size": 1,
+     "rust_low_micros": 10000000, "r20_low_micros": 9500000,
+     "rust_sq5": false, "r20_sq5": true},
+    {"at": "10:05:01", "price_micros": 10200000, "size": 1,
+     "rust_low_micros": 10000000, "r20_low_micros": 9500000,
+     "rust_sq5": false, "r20_sq5": true},
+    {"at": "10:05:45", "price_micros": 10200000, "size": 1,
+     "rust_low_micros": 10000000, "r20_low_micros": 10000000,
+     "rust_sq5": false, "r20_sq5": false}
+  ],
+  "midbar_prints": [
+    {"at": "10:05:01", "price_micros": 10200000, "size": 1},
+    {"at": "10:05:08", "price_micros": 10400000, "size": 1},
+    {"at": "10:05:14", "price_micros": 10100000, "size": 1}
+  ],
+  "cooldown_first": {"at": "10:05:01", "price_micros": 10200000, "size": 1},
+  "cooldown_renewals": [
+    {"at": "10:06:00", "price_micros": 10300000, "size": 1,
+     "rust_accepts": false, "b15_accepts": true},
+    {"at": "10:06:01", "price_micros": 10300000, "size": 1,
+     "rust_accepts": true, "b15_accepts": true}
+  ]
+}
