@@ -191,14 +191,14 @@ fn same(a: f64, b: f64) -> bool {
 fn diff(a: &Pass, b: &Pass) -> Vec<String> {
     assert_eq!(a.t_ns, b.t_ns);
     let mut d = Vec::new();
-    for i in 0..NF {
+    for (i, name) in FEATS.iter().enumerate() {
         if !same(a.x[i], b.x[i]) {
-            d.push(format!("x.{}", FEATS[i]));
+            d.push(format!("x.{name}"));
         }
     }
-    for i in 0..NF {
+    for (i, name) in FEATS.iter().enumerate() {
         if !same(a.input[i], b.input[i]) {
-            d.push(format!("in.{}", FEATS[i]));
+            d.push(format!("in.{name}"));
         }
     }
     for (n, x, y) in [
@@ -221,9 +221,12 @@ fn diff(a: &Pass, b: &Pass) -> Vec<String> {
     d
 }
 
+/// A boundary passed in both runs: its time, differences, and (score, last) on each side.
+type BothRow = (i64, Vec<String>, (f64, f64), (f64, f64));
+
 struct Cmp {
     /// Boundaries passed in both, with their differences.
-    rows: Vec<(i64, Vec<String>, (f64, f64), (f64, f64))>,
+    rows: Vec<BothRow>,
     only_exec: Vec<i64>,
     only_arr: Vec<i64>,
 }
@@ -283,7 +286,7 @@ fn compare(name: &str, e: &Run, a: &Run) -> Cmp {
     }
 }
 
-fn row(c: &Cmp, t: i64) -> &(i64, Vec<String>, (f64, f64), (f64, f64)) {
+fn row(c: &Cmp, t: i64) -> &BothRow {
     c.rows
         .iter()
         .find(|r| r.0 == t)

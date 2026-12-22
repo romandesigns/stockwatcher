@@ -34,7 +34,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use super::features::{Barrier, FEATS, NF, features, settle};
+use super::features::{Barrier, FEATS, features, settle};
 use super::r0::PrecursorsR0;
 use super::r2::PrecursorsR2;
 use super::*;
@@ -249,9 +249,9 @@ fn diff(a: &Features, b: &Features) -> Vec<&'static str> {
     assert_eq!(a.at_ns, b.at_ns);
     assert_eq!(a.slot, b.slot);
     let mut d = Vec::new();
-    for i in 0..NF {
+    for (i, name) in FEATS.iter().enumerate() {
         if !same_f(a.x[i], b.x[i]) {
-            d.push(FEATS[i]);
+            d.push(*name);
         }
     }
     let scalars: [(&'static str, f64, f64); 9] = [
@@ -368,7 +368,7 @@ fn assert_allowed(name: &str, rows: &[Row], allowed: &[&str]) {
     }
 }
 
-fn row<'a>(rows: &'a [Row], at_ns: i64) -> &'a Row {
+fn row(rows: &[Row], at_ns: i64) -> &Row {
     rows.iter()
         .find(|r| r.at_ns == at_ns)
         .unwrap_or_else(|| panic!("no barrier at {}", hms(at_ns)))
