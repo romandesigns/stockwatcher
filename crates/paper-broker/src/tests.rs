@@ -101,6 +101,27 @@ fn market_fills_on_the_first_trade_after_placement_at_that_price() {
     );
 }
 
+/// A print executed before the order's last change is not evidence about the changed order: not
+/// after a modify, not for a stop-limit's limit leg after its trigger, not for a bracket exit
+/// opened by its entry.
+#[test]
+fn a_late_print_from_before_the_orders_last_change_does_not_fill_it() {
+    let mut b = Broker::new();
+    let id = place(&mut b, limit(Side::Buy, 100, c(300)));
+    b.modify(
+        &id,
+        Modify {
+            limit_price: Some(c(338)),
+            ..Modify::default()
+        },
+        T0 + 100,
+    )
+    .unwrap();
+    assert!(!b.on_trade("SMPL", c(320), T0 + 99).changed);
+    assert_eq!(status(&b, &id), Status::Open);
+    assert_eq!(b.on_trade("SMPL", c(320), T0 + 100).fills.len(), 1);
+}
+
 #[test]
 fn buy_limit_fills_only_when_traded_through_at_the_limit() {
     let mut b = Broker::new();

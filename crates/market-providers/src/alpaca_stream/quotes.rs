@@ -146,6 +146,9 @@ pub struct QuoteStats {
     /// Symbols in the last published set, and in the provider's last subscription echo.
     pub wanted: AtomicU64,
     pub subscribed: AtomicU64,
+    /// Subscription confirmations read (the first is the trade subscription's). `actions` counts
+    /// what was asked; this counts what the provider has applied.
+    pub confirmed: AtomicU64,
     /// `subscribe` / `unsubscribe` actions sent.
     pub actions: AtomicU64,
     /// Set once a session ended on an error after quote actions: no more quote subscriptions

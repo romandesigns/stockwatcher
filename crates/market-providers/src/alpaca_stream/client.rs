@@ -1635,6 +1635,7 @@ async fn session(
                         q.stats
                             .subscribed
                             .store(s.quotes.len() as u64, Ordering::Relaxed);
+                        bump(&q.stats.confirmed);
                     }
                     let first = phase == Phase::Subscribed;
                     phase = Phase::Streaming;

@@ -1343,8 +1343,11 @@ async fn quotes_are_recorded_for_in_band_symbols_only_and_never_reach_the_market
     until("SMPL's quotes recorded", || g(&q.recorded) == 3).await;
     // Eleven minutes of market time later NEWS trades and SMPL has gone idle: the set swaps.
     sim.ingest(&FeedItem::Event(sim_trade("NEWS", at(10, 11, 4), 150, 4)));
+    // Four confirmations: the trades, SMPL in, SMPL out, NEWS in. Not `actions`: that counts what
+    // was sent, and a quote put in before the provider applied it is (rightly) never delivered,
+    // which failed this test on a slow CI machine (2026-12-25).
     until("the set swapped", || {
-        g(&q.actions) >= 3 && g(&q.subscribed) == 1
+        g(&q.confirmed) >= 4 && g(&q.subscribed) == 1
     })
     .await;
     sim.ingest(&FeedItem::Event(sim_quote("SMPL", at(10, 11, 5), 303)));

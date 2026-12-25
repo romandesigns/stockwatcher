@@ -65,7 +65,7 @@ use chrono::NaiveDate;
 use market_archive::admissions::Kind;
 use market_archive::{Archive, DayData};
 use market_events::session::{classify, previous_trading_day, trading_date};
-use market_events::{MarketEvent, Price, SessionKind, UnixNanos};
+use market_events::{MarketEvent, SessionKind, UnixNanos};
 use market_providers::Recorder;
 use market_providers::recorder::receive_time;
 use serde_json::{Value, json};
@@ -415,7 +415,12 @@ impl Market {
                         core.quotes.restore(&saved);
                         for r in &saved {
                             if let Some(p) = r.last {
-                                core.last_price.insert(r.symbol.clone(), p);
+                                crate::market::note_last_price(
+                                    &mut core.last_price,
+                                    &r.symbol,
+                                    p,
+                                    UnixNanos(r.last_ts),
+                                );
                             }
                             core.latest_trade_day = core.latest_trade_day.max(Some(r.day));
                         }
@@ -729,7 +734,7 @@ impl Market {
                 );
             }
             if let Some(p) = last_price {
-                core.last_price.insert(symbol.to_string(), p);
+                crate::market::note_last_price(&mut core.last_price, symbol, p.price, p.at);
             }
             // The scanner's facts. What may be claimed for them, in order of severity: a short
             // read or a dropped tail means the day itself is incomplete; an unproved order means
@@ -1235,7 +1240,7 @@ struct Builder {
     /// print and ticked at every clock advance like `burst`, adopted the same way.
     zones: Option<crate::zones::ZoneBoard>,
     tape: VecDeque<String>,
-    last_price: Option<Price>,
+    last_price: Option<crate::market::LastPrice>,
     mark: Option<i64>,
     /// The scanner's own engine for this symbol's day, when the context is on.
     ///
@@ -1352,8 +1357,12 @@ impl Builder {
     fn apply(&mut self, e: &MarketEvent, saved: Option<(bool, bool)>) {
         if let MarketEvent::Trade(t) = e
             && t.effect().updates_ohlc
+            && self.last_price.is_none_or(|p| t.event_ts >= p.at)
         {
-            self.last_price = Some(t.price);
+            self.last_price = Some(crate::market::LastPrice {
+                price: t.price,
+                at: t.event_ts,
+            });
         }
         let (ups, rev) = self.engine.apply_revising(e);
         if let MarketEvent::Trade(t) = e

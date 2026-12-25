@@ -648,6 +648,33 @@ pub enum OutKind {
     },
 }
 
+/// A symbol's latest price-qualifying print: its price and execution time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LastPrice {
+    pub price: Price,
+    pub at: UnixNanos,
+}
+
+/// Records a price-qualifying print, unless the symbol already has a later one. Prints arrive out
+/// of execution order (late reports, a history load finishing behind the live tail); letting an
+/// older print win moved a stock across the $0.10-$25 band on a price it had already left. The
+/// quote board has always ignored them for its last price; this is the same rule. Of two prints
+/// with one execution time, the one that arrived last wins.
+pub(crate) fn note_last_price(
+    last: &mut HashMap<String, LastPrice>,
+    symbol: &str,
+    price: Price,
+    at: UnixNanos,
+) {
+    match last.get_mut(symbol) {
+        Some(p) if at < p.at => {}
+        Some(p) => *p = LastPrice { price, at },
+        None => {
+            last.insert(symbol.to_string(), LastPrice { price, at });
+        }
+    }
+}
+
 pub(crate) struct Core {
     pub(crate) engine: ChartEngine,
     pub(crate) seq: u64,
@@ -659,7 +686,9 @@ pub(crate) struct Core {
     /// The tape row is still serialized for [`Core::tape`]. Survives a rebuild, like the slots.
     pub(crate) chart_watch: HashMap<String, u32>,
     /// Latest price-qualifying trade per symbol at the engine clock; drives the price band.
-    pub(crate) last_price: HashMap<String, Price>,
+    /// Each symbol's latest price-qualifying print, by execution time: what the price band and
+    /// the pressure cards read. Written only through [`note_last_price`].
+    pub(crate) last_price: HashMap<String, LastPrice>,
     /// Last / open / volume per symbol for the ticker search (`quotes.*`).
     pub(crate) quotes: QuoteBoard,
     /// The Halt watcher's per-symbol pressure and halt risk and its board (`pressure.*`).
@@ -3829,7 +3858,7 @@ impl Market {
     fn candidate_in(core: &Core, band: PriceBand, symbol: &str) -> bool {
         core.last_price
             .get(symbol)
-            .is_some_and(|p| band.contains(*p))
+            .is_some_and(|p| band.contains(p.price))
     }
 
     /// The candidates: symbols currently inside the price band, sorted. This is the only symbol
@@ -3920,7 +3949,9 @@ impl Market {
                 crate::history::request_load(self, &mut core, &s);
             }
             if let Some((symbol, price, _)) = &qualifying {
-                core.last_price.insert(symbol.clone(), *price);
+                if let MarketEvent::Trade(t) = &*e {
+                    note_last_price(&mut core.last_price, symbol, *price, t.event_ts);
+                }
                 if let MarketEvent::Trade(t) = &*e
                     && let Some(s) = t.session
                 {
@@ -4189,7 +4220,9 @@ impl Market {
                         );
                     }
                     if let Some((symbol, price, _)) = &qualifying {
-                        core.last_price.insert(symbol.clone(), *price);
+                        if let MarketEvent::Trade(t) = &e {
+                            note_last_price(&mut core.last_price, symbol, *price, t.event_ts);
+                        }
                         if let MarketEvent::Trade(t) = &e
                             && let Some(s) = t.session
                         {
@@ -5629,7 +5662,7 @@ impl Market {
 
     fn rocket_quote(core: &Core, symbol: &str) -> crate::rocket::Quote {
         (
-            core.last_price.get(symbol).map(|p| p.to_f64()),
+            core.last_price.get(symbol).map(|p| p.price.to_f64()),
             core.quotes
                 .get(symbol)
                 .and_then(|r| r.prev_close)
@@ -6134,7 +6167,7 @@ impl Market {
         list.iter()
             .map(|s| {
                 let quote = core.quotes.get(s);
-                let last = core.last_price.get(s.as_str()).copied();
+                let last = core.last_price.get(s.as_str()).map(|p| p.price);
                 crate::favorites::row(
                     &crate::favorites::RowFacts {
                         symbol: s.clone(),
@@ -7050,7 +7083,7 @@ impl Market {
             } = &mut *core;
             let cards: Vec<PressureCardWire> = pressure
                 .tick(clock.now.0, |s| {
-                    last_price.get(s).is_some_and(|p| band.contains(*p))
+                    last_price.get(s).is_some_and(|p| band.contains(p.price))
                 })
                 .iter()
                 .map(|c| PressureCardWire::new(c, quotes, last_price))
@@ -7570,13 +7603,13 @@ impl PressureCardWire {
         }
     }
 
-    fn new(c: &Card, quotes: &QuoteBoard, last_price: &HashMap<String, Price>) -> Self {
+    fn new(c: &Card, quotes: &QuoteBoard, last_price: &HashMap<String, LastPrice>) -> Self {
         let row = quotes.get(&c.symbol);
         // A ranked symbol is in the band, so it has a price; the quote row normally has it too.
         let p = row
             .as_ref()
             .map(|r| r.last)
-            .or_else(|| last_price.get(&*c.symbol).copied())
+            .or_else(|| last_price.get(&*c.symbol).map(|p| p.price))
             .unwrap_or(Price::ZERO);
         PressureCardWire {
             s: c.symbol.to_string(),
@@ -8417,6 +8450,25 @@ mod tests {
         }
     }
 
+    /// A print that arrives late, or a history load finishing behind the live tail, does not move
+    /// a stock back into (or out of) the price band.
+    #[test]
+    fn an_older_print_does_not_replace_the_last_price() {
+        let mut last = HashMap::new();
+        let mut note = |cents, at| {
+            note_last_price(&mut last, "AAA", Price::from_cents(cents), UnixNanos(at));
+            last["AAA"].price
+        };
+        assert_eq!(note(2_600, 1_000), Price::from_cents(2_600));
+        assert_eq!(note(2_400, 999), Price::from_cents(2_600), "late: ignored");
+        assert_eq!(
+            note(2_450, 1_000),
+            Price::from_cents(2_450),
+            "a tie: last in wins"
+        );
+        assert_eq!(note(2_390, 1_001), Price::from_cents(2_390));
+    }
+
     /// Buying bursts run on both markets (practice parity, owner 2026-11-23): the replay's are
     /// practice notices. A replay builds a new Runners board on every seek and day switch, and
     /// the detector must survive it. `BURST_ALERTS=0` keeps it off.
@@ -8783,7 +8835,7 @@ mod tests {
             halt: None,
         };
         let mut last = HashMap::new();
-        last.insert("AAA".to_string(), Price::from_cents(543));
+        note_last_price(&mut last, "AAA", Price::from_cents(543), UnixNanos(1));
         let w = PressureCardWire::new(&card, &QuoteBoard::new(), &last);
         assert_eq!(
             serde_json::to_value(&w).unwrap(),

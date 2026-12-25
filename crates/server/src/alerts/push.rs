@@ -883,11 +883,17 @@ async fn run(
                         .iter()
                         .filter_map(|j| j.runner.clone().map(|l| (j.event_id.clone(), l)))
                         .collect();
-                    send_batch(&http, &cfg, jobs, &tickets, &results).await;
+                    let accepted = send_batch(&http, &cfg, jobs, &tickets, &results).await;
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |d| d.as_nanos() as i64);
                     for (event_id, l) in lat {
+                        // Only what Expo took. A refused, unregistered or given-up push used to be
+                        // recorded as `pushed` too, with a latency it never had.
+                        if !accepted.contains(&event_id) {
+                            tracing::warn!(symbol = %l.symbol, kind = l.kind, "runners push: no device accepted it");
+                            continue;
+                        }
                         // The notification ledger keeps it past a deploy (super::ledger, `pushed`).
                         ledger.pushed(&event_id, l.notice, &l.symbol, l.exec_ns, l.decided_ns, l.queued_ns, now);
                         let ms = |a: i64, b: i64| (b - a) as f64 / 1e6;
@@ -955,13 +961,16 @@ fn expo_message(job: &Job, token: &str) -> Value {
     m
 }
 
+/// Sends `jobs` and returns the event ids Expo accepted for at least one device (an `ok` ticket).
+/// Accepted is not delivered: the phone's own outcome comes later, in the receipts.
 async fn send_batch(
     http: &reqwest::Client,
     cfg: &PushConfig,
     jobs: Vec<Job>,
     tickets: &std::sync::Mutex<HashMap<String, Ticket>>,
     results: &mpsc::Sender<PushResult>,
-) {
+) -> std::collections::HashSet<String> {
+    let mut accepted = std::collections::HashSet::new();
     // One message per (job, token), in order, so ticket i belongs to message i.
     let mut msgs = Vec::new();
     let mut owner: Vec<(usize, String)> = Vec::new();
@@ -997,6 +1006,7 @@ async fn send_batch(
                         continue;
                     };
                     if ticket.get("status").and_then(Value::as_str) == Some("ok") {
+                        accepted.insert(jobs[*j].event_id.clone());
                         if let Some(id) = ticket.get("id").and_then(Value::as_str) {
                             tickets.lock().expect("tickets").insert(
                                 id.to_owned(),
@@ -1047,6 +1057,7 @@ async fn send_batch(
             }
         }
     }
+    accepted
 }
 
 async fn check_receipts(
@@ -1470,6 +1481,64 @@ mod tests {
         );
         assert_eq!(batches[0].as_array().unwrap().len(), 6);
         assert_eq!(batches[0][0]["channelId"], "alerts");
+    }
+
+    /// Only an event with at least one accepted device counts as pushed: a refused one, an
+    /// unregistered phone's and one past a short reply do not.
+    #[tokio::test]
+    async fn only_events_expo_accepted_count_as_pushed() {
+        let app = Router::new().route(
+            "/push/send",
+            axum_post(|Json(body): Json<Value>| async move {
+                let msgs = body.as_array().cloned().unwrap_or_default();
+                let data: Vec<Value> = msgs
+                    .iter()
+                    .filter(|m| m["to"] != "ExponentPushToken[cut]")
+                    .map(|m| match m["to"].as_str().unwrap() {
+                        "ExponentPushToken[ok]" => json!({"status": "ok", "id": "t"}),
+                        "ExponentPushToken[gone]" => json!({"status": "error",
+                            "details": {"error": "DeviceNotRegistered"}}),
+                        _ => json!({"status": "error", "message": "too big"}),
+                    })
+                    .collect();
+                Json(json!({ "data": data }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let cfg = PushConfig {
+            base: format!("http://{addr}"),
+            access_token: None,
+        };
+        let job = |id: &str, to: &[&str]| Job {
+            event_id: id.into(),
+            tokens: to
+                .iter()
+                .map(|t| format!("ExponentPushToken[{t}]"))
+                .collect(),
+            title: "XLAB".into(),
+            body: "b".into(),
+            data: json!({}),
+            runner: None,
+            channel: None,
+            sound: None,
+        };
+        let (rtx, _rrx) = mpsc::channel(8);
+        let got = send_batch(
+            &client().unwrap(),
+            &cfg,
+            vec![
+                job("one-phone-of-two", &["gone", "ok"]),
+                job("refused", &["big"]),
+                job("unregistered", &["gone"]),
+                job("unanswered", &["cut"]),
+            ],
+            &Tickets::default(),
+            &rtx,
+        )
+        .await;
+        assert_eq!(got, ["one-phone-of-two".to_string()].into());
     }
 
     /// No push sits in a batch window (low-latency program, 2026-12-01): a Runners push and a

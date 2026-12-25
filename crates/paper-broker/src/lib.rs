@@ -808,6 +808,12 @@ impl Broker {
     /// contract's table; every order fills in full on one trade, and within one trade working
     /// orders are visited in creation order.
     ///
+    /// Causality: a trade executed before an order's last change (placed, modified, opened by its
+    /// entry, or triggered) cannot touch it. Prints arrive late and out of order, and one that
+    /// happened before the order existed used to fill it at a price the market had already left.
+    /// `updated_at` is on the same clock as `t` (epoch ms, live or virtual); an order placed with
+    /// no clock has 0 and matches as before.
+    ///
     /// Brackets: an entry's fill opens its pending exits, but only after this trade's matching
     /// is done, so they are checked from the next trade (as a triggered stop-limit is). An exit's
     /// fill cancels its sibling (OCO) on the same trade, before the sibling can be visited.
@@ -830,6 +836,9 @@ impl Broker {
                 // a path a valid bracket takes.
                 o.status = Status::Cancelled;
                 o.updated_at = t;
+                continue;
+            }
+            if t < o.updated_at {
                 continue;
             }
             // The status is read before this trade touches the order, so a stop-limit triggered
