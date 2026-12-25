@@ -78,9 +78,10 @@ export const DEFAULT_CHART_THEME: ChartTheme = {
   // still a wash of the dim text tone and never a colour of its own.
   volumeWall: "rgba(152, 162, 174, 0.13)",
   // Barely there: enough to see where the session changes, never enough to compete with candles.
-  shadePre: "rgba(139, 156, 255, 0.045)",
-  shadeAfter: "rgba(139, 156, 255, 0.045)",
-  shadeOvernight: "rgba(152, 162, 174, 0.07)",
+  // Halved again (owner, 2026-12-25: "reduce their opacity"): was 0.045 / 0.07.
+  shadePre: "rgba(139, 156, 255, 0.025)",
+  shadeAfter: "rgba(139, 156, 255, 0.025)",
+  shadeOvernight: "rgba(152, 162, 174, 0.035)",
   fontSans: '"Geist Variable", ui-sans-serif, system-ui, sans-serif',
   fontMono: '"Geist Mono Variable", ui-monospace, "Cascadia Code", "SF Mono", monospace',
 };
@@ -152,9 +153,10 @@ export const LIGHT_CHART_THEME: ChartTheme = {
   openingRange: "rgba(85, 96, 108, 0.08)",
   volumeShelf: "rgba(85, 96, 108, 0.07)",
   volumeWall: "rgba(85, 96, 108, 0.12)",
-  shadePre: "rgba(79, 95, 214, 0.05)",
-  shadeAfter: "rgba(79, 95, 214, 0.05)",
-  shadeOvernight: "rgba(85, 96, 108, 0.07)",
+  // Halved with the dark theme (owner, 2026-12-25): was 0.05 / 0.07.
+  shadePre: "rgba(79, 95, 214, 0.025)",
+  shadeAfter: "rgba(79, 95, 214, 0.025)",
+  shadeOvernight: "rgba(85, 96, 108, 0.035)",
 };
 
 /** `#rrggbb` (or `#rgb`) at alpha a, as rgba(); any other colour string is returned unchanged. */
