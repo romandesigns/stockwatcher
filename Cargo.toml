@@ -1,5 +1,7 @@
 [workspace]
 members = ["crates/*", "apps/desktop/src-tauri"]
+# crates/mcp is its own workspace with its own lock file (see its Cargo.toml).
+exclude = ["crates/mcp"]
 resolver = "3"
 
 [workspace.package]
