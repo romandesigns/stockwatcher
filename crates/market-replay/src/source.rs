@@ -7,6 +7,8 @@ use market_events::{MarketEvent, UnixNanos};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use crate::pauses::WithPauses;
+
 /// The symbols a scoped replay reads ([`EventSource::scoped`]); `None` = every symbol of the day.
 pub type Scope = Option<Arc<BTreeSet<String>>>;
 
@@ -160,10 +162,15 @@ impl EventSource for ArchiveDaySource {
                     self.archive.reader(self.day, s)
                 }
                 .map_err(|e| e.to_string())?;
-                Ok(
-                    Box::new(r.map(|x| x.map(|v| v.event).map_err(|e| e.to_string())))
-                        as EventStream,
-                )
+                let events: EventStream =
+                    Box::new(r.map(|x| x.map(|v| v.event).map_err(|e| e.to_string())));
+                // A recording is what the live feed carried; an import is trades only, so its
+                // volatility pauses are read off the tape (crate::pauses).
+                Ok(if self.provisional || self.fixture {
+                    events
+                } else {
+                    Box::new(WithPauses::new(events))
+                })
             })
             .collect()
     }

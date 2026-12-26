@@ -67,8 +67,10 @@
 pub mod core;
 pub mod driver;
 pub mod marks;
+
 pub mod merge;
 pub mod pacing;
+pub mod pauses;
 pub mod source;
 
 pub use crate::core::ReplayCore;
