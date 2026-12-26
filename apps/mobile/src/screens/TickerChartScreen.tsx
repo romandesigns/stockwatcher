@@ -1,4 +1,4 @@
-import { buildSlots, changeReference, formatChange, formatEtTime12, formatPrice, indicatorDemand, lastCandle, type Timeframe } from "@stockwatcher/chart-core";
+import { buildSlots, changeReference, formatChange, formatEtTime12, formatPrice, indicatorDemand, lastCandle, shownLayers, type Timeframe } from "@stockwatcher/chart-core";
 import { CandleChart, themed, useThemeVersion } from "@stockwatcher/chart-native";
 import { BREAKOUT_LABEL, bindNoticeContext, breakoutClockText, breakoutOverlays, breakoutSummary, detectionFamilyLabel, detectionOverlays, detectionPrice, detectionStateLabel, groupDetections, type NoticeChartContext } from "@stockwatcher/shared";
 import { useNavigation, type RouteProp } from "@react-navigation/native";
@@ -164,7 +164,7 @@ function ModalChart({ feed, symbol, detectionEpisodeId, detectionRunEpoch, notic
         <Text style={styles.detectionMeta}>{breakoutClockText(eventContext.breakout, (ms) => formatEtTime12(ms, true))}</Text>
         <Text style={styles.detectionMeta}>{eventContext.breakout.exact_state === "restored" ? "Original event measurements restored from complete history." : "Original event measurements captured at evaluation."}</Text>
       </View>}
-      <ZoneNote note={layers.shelves ? zones.note : null} reducedMotion={reducedMotion} gap={6} style={styles.zone} />
+      <ZoneNote note={shownLayers(layers).shelves ? zones.note : null} reducedMotion={reducedMotion} gap={6} style={styles.zone} />
       {/* Only with the detector on and an episode for this ticker (or one the user picked): an
           "off" caption would take chart height on the cover screen for nothing. */}
       {detection.enabled === true && (episode || detectionEpisodeId) ? (

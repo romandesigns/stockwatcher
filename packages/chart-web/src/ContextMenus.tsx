@@ -1,4 +1,4 @@
-import { formatEtTime, formatPrice, formatSize, LAYER_IDS, LAYER_INFO, LAYER_SWATCHES, type ChartLayers, type FillMark, type LayerId } from "@stockwatcher/chart-core";
+import { allLevelsOn, formatEtTime, formatPrice, formatSize, LAYER_IDS, LAYER_INFO, LAYER_SWATCHES, shownLayers, toggleAllLevels, toggleLayer, type ChartLayers, type FillMark, type LayerId } from "@stockwatcher/chart-core";
 import { Icon } from "./Icon.tsx";
 import { Button } from "./ui/button.tsx";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuTrigger } from "./ui/dropdown-menu.tsx";
@@ -16,7 +16,8 @@ function LayerSwatch({ id }: { id: LayerId }) {
  * levels (premarket, day range, open, previous close) and your fills. Every
  * row shows how the layer looks on the chart, so the menu is also its key.
  */
-export function LayersMenu({ layers, ids = LAYER_IDS, onChange }: { layers: ChartLayers; ids?: readonly LayerId[]; onChange: (l: ChartLayers) => void }) {
+export function LayersMenu({ layers: stored, ids = LAYER_IDS, onChange }: { layers: ChartLayers; ids?: readonly LayerId[]; onChange: (l: ChartLayers) => void }) {
+  const layers = shownLayers(stored);
   const on = ids.filter((id) => layers[id]).length;
   return (
     <DropdownMenu>
@@ -32,8 +33,17 @@ export function LayersMenu({ layers, ids = LAYER_IDS, onChange }: { layers: Char
           On the chart
           <span className={cn("tabular-nums", on === ids.length ? "text-foreground" : "text-text-faint")}>{`${on}/${ids.length}`}</span>
         </DropdownMenuLabel>
+        <DropdownMenuCheckboxItem checked={allLevelsOn(stored)} onCheckedChange={() => onChange(toggleAllLevels(stored))} closeOnClick={false} className="mb-1.5 gap-2.5 py-1.5 pr-9">
+          <span className={cn("grid h-8 w-10 shrink-0 place-items-center rounded-lg", allLevelsOn(stored) ? "bg-bg-raised text-primary" : "bg-bg-row opacity-60")}>
+            <Icon name="levels" />
+          </span>
+          <span className="flex min-w-0 flex-col gap-0.5">
+            <span className="text-[13px] font-medium">All levels</span>
+            <span className="truncate text-[11px] text-text-faint">Every level and round number</span>
+          </span>
+        </DropdownMenuCheckboxItem>
         {ids.map((id) => (
-          <DropdownMenuCheckboxItem key={id} checked={layers[id]} onCheckedChange={(v) => onChange({ ...layers, [id]: !!v })} closeOnClick={false} className="gap-2.5 py-1.5 pr-9">
+          <DropdownMenuCheckboxItem key={id} checked={layers[id]} onCheckedChange={(v) => onChange(toggleLayer(stored, id, !!v))} closeOnClick={false} className="gap-2.5 py-1.5 pr-9">
             <span className={cn("grid h-8 w-10 shrink-0 place-items-center rounded-lg", layers[id] ? "bg-bg-raised text-primary" : "bg-bg-row opacity-60")}>
               <LayerSwatch id={id} />
             </span>

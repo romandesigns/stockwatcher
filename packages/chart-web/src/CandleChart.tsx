@@ -28,7 +28,9 @@ import {
   applyPaneGesture,
   hitTest,
   paneIdsOf,
+  roundLevels,
   serverKeyLevels,
+  shownLayers,
   levelTagAt,
   levelTags,
   oddsCard,
@@ -524,7 +526,8 @@ export function CandleChart({
   const [savedDrawingSettings] = useState<DrawingSettings>(() => parseDrawingSettings(loadJson<unknown>(persistKey && `${persistKey}:drawing`, null)));
   const drawingSettings = drawingSettingsProp ?? savedDrawingSettings;
   const [ownLayers, setOwnLayers] = useState<ChartLayers>(() => parseLayers(loadJson<unknown>(persistKey && `${persistKey}:layers`, null)));
-  const layers = onLayersChange ? (layersProp ?? DEFAULT_LAYERS) : ownLayers;
+  const storedLayers = onLayersChange ? (layersProp ?? DEFAULT_LAYERS) : ownLayers;
+  const layers = useMemo(() => shownLayers(storedLayers), [storedLayers]);
   const setLayers = (next: ChartLayers) => {
     if (onLayersChange) onLayersChange(next);
     else {
@@ -613,6 +616,9 @@ export function CandleChart({
   // Levels, ranges and zones are the server's only (levels.v1, zones.v1, or a package's own
   // context), never read off this chart's candles. None sent, none drawn.
   const levels = useMemo(() => (serverLevels ? serverKeyLevels(serverLevels) : []), [serverLevels]);
+  // The round numbers change only when the price crosses one, not with every trade.
+  const roundKey = layers.round ? roundLevels(last).map((l) => l.price).join() : "";
+  const rounds = useMemo(() => (roundKey ? roundLevels(last) : []), [roundKey]); // eslint-disable-line react-hooks/exhaustive-deps -- roundKey is `last`, as far as these go
   const ranges = useMemo(() => (!layers.openingRange ? [] : (serverLevels?.openingRanges ?? [])), [layers.openingRange, serverLevels]);
   const zones = useMemo(() => (!layers.autoZones ? [] : (serverZones ?? [])), [layers.autoZones, serverZones]);
   // The baseline chart's reference: the previous close (the server's, else the one read off the candles).
@@ -620,7 +626,7 @@ export function CandleChart({
   const fills = useMemo(() => (trading?.state?.fills ?? []).filter((f) => f.symbol === symbol), [trading?.state, symbol]);
   const context = useMemo(
     () => ({
-      levels: levels.filter((l) => layers[l.layer]),
+      levels: [...levels.filter((l) => layers[l.layer]), ...rounds],
       openingRanges: ranges,
       autoZones: zones,
       halts: layers.halts ? (series?.halts ?? []) : [],
@@ -632,7 +638,7 @@ export function CandleChart({
       odds: serverLevels?.odds ?? null,
       now,
     }),
-    [levels, ranges, zones, layers, series, fills, volumeShelves, now, serverLevels],
+    [levels, rounds, ranges, zones, layers, series, fills, volumeShelves, now, serverLevels],
   );
   const orders = useMemo(() => (trading?.state?.orders ?? []).filter((o) => o.symbol === symbol && isWorking(o)), [trading?.state, symbol]);
   const position = useMemo(() => trading?.state?.positions.find((p) => p.symbol === symbol) ?? null, [trading?.state, symbol]);
@@ -1379,7 +1385,7 @@ export function CandleChart({
         canDelete={selected?.kind === "drawing"}
         onDelete={deleteSelected}
         trading={trading ? { position, last, onTrade: () => openTicket(null, null), fills, realized: trading.state?.account.realizedPnl ?? 0, broker: brokerOf(trading.state) } : null}
-        layers={layers}
+        layers={storedLayers}
         layerIds={layerIdsFor(inChartProfile)}
         onLayersChange={setLayers}
       />

@@ -12,7 +12,8 @@
 //!   previous close) are a property of the symbol, read off its 1-minute candles once per symbol.
 //!   The previous close is the server's official one (the closes file, as `chart.snapshot`'s
 //!   `prevClose`) when known, else the latest earlier regular close the engine still holds: the
-//!   client's rule, decided here.
+//!   client's rule, decided here. The previous day's high comes from the archive's daily bars
+//!   (crate::prev_highs), as the engine holds one trading date.
 //! - **Opening ranges** belong to (symbol, timeframe): the first regular candle of THAT timeframe
 //!   per trading day, `forming` while it is open, ending at the NYSE calendar's regular close
 //!   (13:00 on an early close, which the clients only knew for the current session).
@@ -47,7 +48,7 @@
 //! `endNs` beside it (`times.ns.v1`, chart_engine::wire module docs); absent values `null`)
 //!
 //! - `chart.levels {symbol, timeframe, day, pmHigh, pmLow, hod, lod, open, prevClose,
-//!   openingRanges: [{day, t, tNs, end, endNs, high, low, forming}]}`: the whole state, replacing the
+//!   prevHigh, openingRanges: [{day, t, tNs, end, endNs, high, low, forming}]}`: the whole state, replacing the
 //!   client's. One per chart (symbol, timeframe), although the levels are the symbol's: the
 //!   client keys everything by chart and routes by it, and a frame per symbol would need its own
 //!   ordering across timeframes. Sent after a slot's `chart.snapshot`, on every resync, and
@@ -65,6 +66,7 @@
 //!   when the set changes.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chart_engine::indicators::Bar;
@@ -78,6 +80,7 @@ use serde::Serialize;
 use crate::auto_zones::{AutoZone, ZoneKind, auto_zones};
 use crate::indicators::ChartKey;
 use crate::level_odds::{Wall, odds_json, walls as day_walls};
+use crate::prev_highs::PrevHighs;
 
 /// The `welcome.features` entry for `chart.levels`. A client asks (`levels: true` on
 /// `chart.subscribe`) only when it sees it, so a new client on an old server computes its own.
@@ -162,6 +165,10 @@ pub struct ContextRegistry {
     /// Per symbol with any levels chart (with `odds` on): its volume walls of the levels' day,
     /// `None` until computed.
     walls: HashMap<String, Option<Vec<Wall>>>,
+    /// The previous day's highs of this market's archive, when it has one.
+    highs: Option<Arc<PrevHighs>>,
+    /// The charts' days whose table was in memory at the last [`ContextRegistry::sync_highs`].
+    highs_on: Vec<NaiveDate>,
 }
 
 #[derive(Serialize)]
@@ -192,6 +199,8 @@ struct LevelsWire<'a> {
     lod: Option<f64>,
     open: Option<f64>,
     prev_close: Option<f64>,
+    /// The previous trading day's regular-hours high (crate::prev_highs).
+    prev_high: Option<f64>,
     opening_ranges: Vec<RangeWire>,
     #[serde(skip_serializing_if = "Option::is_none")]
     walls: Option<&'a [Wall]>,
@@ -236,6 +245,7 @@ fn levels_json(
     levels: Option<&KeyLevels>,
     ranges: &[OpeningRange],
     prev_close: PrevCloseFn,
+    highs: Option<&PrevHighs>,
     extras: Extras,
 ) -> String {
     let official = levels.and_then(|k| prev_close(&key.symbol, k.day).filter(|p| *p > 0.0));
@@ -251,6 +261,9 @@ fn levels_json(
         open: levels.and_then(|k| k.open),
         // The official close wins over the one read off the candles (levels.ts rule).
         prev_close: official.or(levels.and_then(|k| k.prev_close)),
+        prev_high: levels
+            .zip(highs)
+            .and_then(|(k, h)| h.get(&key.symbol, k.day)),
         opening_ranges: ranges
             .iter()
             .map(|r| RangeWire {
@@ -351,7 +364,7 @@ pub fn day_context(
             .expect("zone frames are JSON")
     };
     serde_json::json!({
-        "levels": serde_json::from_str::<serde_json::Value>(&levels_json(&key, levels.as_ref(), &ranges, &official, None))
+        "levels": serde_json::from_str::<serde_json::Value>(&levels_json(&key, levels.as_ref(), &ranges, &official, None, None))
             .expect("level frames are JSON"),
         "zones": zones(false),
         "zonesRth": zones(true),
@@ -505,7 +518,14 @@ impl ContextRegistry {
         let walls = self
             .odds
             .then(|| compute_walls(engine, &key.symbol, levels.as_ref()));
-        let json = levels_json(key, levels.as_ref(), &ranges, prev_close, walls.as_deref());
+        let json = levels_json(
+            key,
+            levels.as_ref(),
+            &ranges,
+            prev_close,
+            self.highs.as_deref(),
+            walls.as_deref(),
+        );
         // Only a chart someone holds keeps the values (a frame for a key nobody holds yet, e.g.
         // asked just before its lease, would otherwise leave an entry nobody releases).
         if let Some(c) = self.charts.get_mut(key) {
@@ -695,6 +715,24 @@ impl ContextRegistry {
         out
     }
 
+    /// Levels frames take the previous day's high from `highs`. Returns the trading days the
+    /// levels charts are on whose table is not in memory; a day whose table has arrived since
+    /// marks its charts for the next [`ContextRegistry::flush`]. From the 1 Hz tick.
+    pub fn sync_highs(&mut self, highs: &Arc<PrevHighs>) -> Vec<NaiveDate> {
+        self.highs = Some(highs.clone());
+        let mut days: Vec<NaiveDate> = self.levels.values().flatten().map(|k| k.day).collect();
+        days.sort_unstable();
+        days.dedup();
+        let (have, missing): (Vec<_>, Vec<_>) = days.into_iter().partition(|d| highs.has(*d));
+        for (k, c) in self.charts.iter_mut() {
+            let day = self.levels.get(&k.symbol).and_then(|l| l.as_ref());
+            c.stale |=
+                day.is_some_and(|l| have.contains(&l.day) && !self.highs_on.contains(&l.day));
+        }
+        self.highs_on = have;
+        missing
+    }
+
     /// From the 1 Hz broadcast tick: the zones whose forming bar changed and whose last
     /// computation is at least [`ZONE_FORMING_EVERY`] old, and the levels charts a slot's snapshot
     /// found [`LevelsChart::stale`].
@@ -747,7 +785,14 @@ impl ContextRegistry {
                 .and_then(|w| w.as_deref())
                 .unwrap_or_default()
         });
-        let json = levels_json(&key, levels, &ranges, prev_close, walls);
+        let json = levels_json(
+            &key,
+            levels,
+            &ranges,
+            prev_close,
+            self.highs.as_deref(),
+            walls,
+        );
         let c = self.charts.get_mut(&key)?;
         c.ranges = ranges;
         c.stale = false;
@@ -846,6 +891,39 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The previous day's high arrives after the first frame (its file is read off the lock): the
+    /// next tick sends it, once, and a market with no archive says null.
+    #[test]
+    fn yesterdays_high_follows_when_its_table_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = market_archive::Archive::new(market_archive::ArchiveConfig {
+            root: dir.path().to_path_buf(),
+            ..Default::default()
+        });
+        let raw = serde_json::json!({"schema": 1, "date": "2026-10-14", "adjustment": "raw",
+            "no_bar": [], "fetches": [], "bars": {"SMPL": {"h": 3.45, "c": 3.0}}});
+        archive
+            .write_raw_bars(&serde_json::from_value(raw).unwrap())
+            .unwrap();
+        let mut e = ChartEngine::default();
+        let mut ctx = ContextRegistry::default();
+        e.apply(&trade(9, 30, 5, 310, 1));
+        ctx.acquire(&ContextKey::Levels(lkey(Timeframe::M1)));
+        let first: Value =
+            serde_json::from_str(&ctx.levels_frame(&e, &no_close, &lkey(Timeframe::M1))).unwrap();
+        assert!(first["prevHigh"].is_null());
+        let highs = Arc::new(PrevHighs::new(archive));
+        assert_eq!(ctx.sync_highs(&highs), [day()]);
+        assert!(ctx.flush(&e, &no_close, Instant::now()).is_empty());
+        assert!(highs.load(day()));
+        assert!(ctx.sync_highs(&highs).is_empty());
+        let lv = levels_of(&ctx.flush(&e, &no_close, Instant::now()));
+        assert_eq!(lv.len(), 1);
+        assert_eq!(lv[0]["prevHigh"], 3.45);
+        ctx.sync_highs(&highs);
+        assert!(ctx.flush(&e, &no_close, Instant::now()).is_empty());
     }
 
     /// The snapshot carries every level and the opening range; a trade inside the range sends

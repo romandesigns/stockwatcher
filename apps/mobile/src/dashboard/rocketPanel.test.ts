@@ -81,7 +81,7 @@ test("volume shelves: a plain note on rows and both chart screens, bands on both
     const charts = read(chart);
     expect(src).toContain("useZones(feed.rocket");
     // The chart's caption follows the "Volume shelves" level with the bands (owner, 2026-10-23).
-    expect(src).toContain("<ZoneNote note={layers.shelves ? zones.note : null}");
+    expect(src).toContain("<ZoneNote note={shownLayers(layers).shelves ? zones.note : null}");
     expect(charts).toContain("useZones(feed.rocket");
     expect(charts).toContain("layers={layers}");
     expect(charts).toContain("volumeShelves={zones.bands}");

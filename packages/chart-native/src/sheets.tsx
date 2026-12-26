@@ -1,5 +1,5 @@
 import { themed, useChartTheme, useThemeVersion } from "./liveTheme.ts";
-import { brokerLabel, brokerOf, canAddIndicator, type ChartLayers, type ChartTheme, type FillMark, formatEtTime, formatPrice, formatSize, INDICATOR_GLYPHS, INDICATOR_PLACEMENT, INDICATOR_PRESETS, type IndicatorColorActions, indicatorInfo, indicatorLabel, indicatorMenuColor, type IndicatorSpec, LAYER_IDS, LAYER_INFO, LAYER_SWATCHES, type LayerId, MAX_OVERLAYS, MAX_PANES, type OrderPlace, type OrderSide, type OrderType, orderTypeAt, type PaperState, priceDecimals, type PriceScaleType, type ProfileWire, replaceIndicator, snapPrice, toggleIndicator, TRADE_SIZES, withAlpha } from "@stockwatcher/chart-core";
+import { allLevelsOn, brokerLabel, brokerOf, canAddIndicator, type ChartLayers, type ChartTheme, type FillMark, formatEtTime, formatPrice, formatSize, INDICATOR_GLYPHS, INDICATOR_PLACEMENT, INDICATOR_PRESETS, type IndicatorColorActions, indicatorInfo, indicatorLabel, indicatorMenuColor, type IndicatorSpec, LAYER_IDS, LAYER_INFO, LAYER_SWATCHES, type LayerId, MAX_OVERLAYS, MAX_PANES, type OrderPlace, type OrderSide, type OrderType, orderTypeAt, type PaperState, priceDecimals, type PriceScaleType, type ProfileWire, replaceIndicator, shownLayers, snapPrice, toggleAllLevels, toggleIndicator, toggleLayer, TRADE_SIZES, withAlpha } from "@stockwatcher/chart-core";
 import { useEffect, useState, type ReactNode } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -517,7 +517,7 @@ const s = themed(() => StyleSheet.create({
 export function LayersSheet({
   open,
   onClose,
-  layers,
+  layers: stored,
   onChange,
   reducedMotion,
   layerIds = LAYER_IDS,
@@ -540,6 +540,8 @@ export function LayersSheet({
 }) {
   useThemeVersion();
   const va = profile?.valueArea ?? null;
+  const layers = shownLayers(stored);
+  const all = allLevelsOn(stored);
   const onCount = layerIds.filter((id) => layers[id]).length;
   return (
     <Sheet open={open} onClose={onClose} title="Levels" reducedMotion={reducedMotion}>
@@ -570,6 +572,25 @@ export function LayersSheet({
           <Text style={s.label}>On the chart</Text>
           <Text style={[s.label, { color: onCount === layerIds.length ? UI.text : UI.textFaint, fontVariant: ["tabular-nums"] }]}>{`${onCount}/${layerIds.length}`}</Text>
         </View>
+        <Pressable
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: all }}
+          accessibilityLabel="All levels"
+          accessibilityHint="Every level and round number"
+          onPress={() => onChange(toggleAllLevels(stored))}
+          style={({ pressed }) => [s.indRow, { marginBottom: 6 }, pressed && { backgroundColor: UI.raised }]}
+        >
+          <View style={[s.tile, { backgroundColor: all ? UI.raised : UI.row }]}>
+            <Icon name="levels" size={16} color={all ? UI.accent : UI.textDim} />
+          </View>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={s.indName}>All levels</Text>
+            <Text style={s.indDesc} numberOfLines={1}>
+              Every level and round number
+            </Text>
+          </View>
+          <Check on={all} />
+        </Pressable>
         {layerIds.map((id) => {
           const checked = layers[id];
           return (
@@ -579,7 +600,7 @@ export function LayersSheet({
               accessibilityState={{ checked }}
               accessibilityLabel={LAYER_INFO[id].name}
               accessibilityHint={LAYER_INFO[id].description}
-              onPress={() => onChange({ ...layers, [id]: !checked })}
+              onPress={() => onChange(toggleLayer(stored, id, !checked))}
               // As in the Indicators sheet: no fill when checked, only while pressed.
               style={({ pressed }) => [s.indRow, pressed && { backgroundColor: UI.raised }]}
             >

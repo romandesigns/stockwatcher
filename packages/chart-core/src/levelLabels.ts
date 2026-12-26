@@ -15,7 +15,9 @@ export type LevelLabelId =
   | "hod"
   | "lod"
   | "open"
+  | "prevHigh"
   | "prevClose"
+  | "round"
   | "orHigh"
   | "orLow"
   | "luldUp"
@@ -39,7 +41,9 @@ export const LEVEL_LABELS: Readonly<Record<LevelLabelId, LevelLabel>> = {
   hod: { tag: "HOD", name: "High of day" },
   lod: { tag: "LOD", name: "Low of day" },
   open: { tag: "OPEN", name: "Regular-session open" },
+  prevHigh: { tag: "PDH", name: "Previous day high" },
   prevClose: { tag: "PDC", name: "Previous day close" },
+  round: { tag: "RN", name: "Round number" },
   // The opening range draws an unlabelled box; ORH / ORL name its edges on the card.
   orHigh: { tag: "ORH", name: "Opening range high" },
   orLow: { tag: "ORL", name: "Opening range low" },

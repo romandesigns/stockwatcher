@@ -44,6 +44,7 @@ pub mod oplog;
 pub mod pending;
 pub mod practice;
 pub mod pressure;
+pub mod prev_highs;
 pub mod prewatch;
 pub mod prior_sessions;
 pub mod profile_frames;

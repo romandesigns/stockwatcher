@@ -5544,10 +5544,31 @@ impl Market {
         (core.seq, json)
     }
 
+    /// Reads the previous day's highs (crate::prev_highs) for the days the levels charts are on,
+    /// on a thread of their own; the charts get the level on the tick after.
+    fn want_prev_highs(&self) {
+        let Some(archive) = self.0.running_archive.get() else {
+            return;
+        };
+        let highs = crate::prev_highs::store(archive);
+        let days = self.0.core().chart_context.sync_highs(&highs);
+        let now = std::time::Instant::now();
+        for day in days.into_iter().filter(|d| highs.claim(*d, now)) {
+            let highs = highs.clone();
+            let spawned = std::thread::Builder::new()
+                .name("prev-highs".into())
+                .spawn(move || highs.load(day));
+            if let Err(e) = spawned {
+                tracing::warn!(error = %e, "previous day's highs: no thread");
+            }
+        }
+    }
+
     /// The zones whose forming bar moved since their last computation (crate::chart_context,
     /// at most once a second each), and the levels a slot's snapshot found ahead of what the
     /// other slots hold: from the 1 Hz broadcast tick. Public so tests can tick.
     pub fn flush_chart_zones(&self) {
+        self.want_prev_highs();
         let (seq, frames) = {
             let mut guard = self.0.core();
             let Core {

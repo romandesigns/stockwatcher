@@ -522,6 +522,8 @@ export interface ChartLevels {
   open: number | null;
   /** The official previous close when the server has it, else the latest earlier regular close. */
   prevClose: number | null;
+  /** The previous trading day's regular-hours high. Absent on a server before 2026-12-26, null when not known (yet). */
+  prevHigh?: number | null;
   /** `tNs` / `endNs`: the exchange-time ns twins (newer servers; crates/chart-engine/src/wire.rs). */
   openingRanges: { day: string; t: number; tNs?: number; end: number; endNs?: number; high: number; low: number; forming: boolean }[];
   /**

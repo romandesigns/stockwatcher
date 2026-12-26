@@ -18,7 +18,7 @@ import { colors, fonts } from "../theme";
  * (premarket high/low, HOD/LOD, previous close) are off: their labels sat on top of the numbered
  * markers and the day's own high/low labels, and the page states those levels in its tiles.
  */
-const TICKER_LAYERS: ChartLayers = { ...DEFAULT_LAYERS, premarket: false, dayRange: false, prevClose: false };
+const TICKER_LAYERS: ChartLayers = { ...DEFAULT_LAYERS, premarket: false, dayRange: false, prevHigh: false, prevClose: false };
 
 type Props = { route: RouteProp<RootStackParamList, "InsightsTicker"> };
 

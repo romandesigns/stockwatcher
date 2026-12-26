@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { DEFAULT_LAYERS, serverUpdateNote, type ChartLayers } from "./levels.ts";
 import { createServerIndicators, serverAnswer } from "./serverIndicators.ts";
 
-const off: ChartLayers = { ...DEFAULT_LAYERS, premarket: false, dayRange: false, open: false, openingRange: false, prevClose: false, autoZones: false };
+const off: ChartLayers = { ...DEFAULT_LAYERS, premarket: false, dayRange: false, open: false, openingRange: false, prevHigh: false, prevClose: false, autoZones: false };
 const none = { indicators: false, levels: false, zones: false };
 
 test("nothing missing (or the answer still on its way): no note", () => {

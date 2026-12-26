@@ -36,9 +36,12 @@ import { LEVEL_LABELS } from "./levelLabels.ts";
 // chart only (the bands, their "Volume shelf" label and the shelf caption above a chart); Runners
 // rows and shelf notifications have their own switches.
 
-export type LayerId = "profile" | "halts" | "luld" | "premarket" | "dayRange" | "open" | "openingRange" | "shelves" | "walls" | "autoZones" | "prevClose" | "lastPrice" | "fills";
+export type LayerId = "profile" | "halts" | "luld" | "premarket" | "dayRange" | "open" | "openingRange" | "shelves" | "walls" | "autoZones" | "prevHigh" | "prevClose" | "round" | "lastPrice" | "fills";
 
-export const LAYER_IDS: readonly LayerId[] = ["profile", "halts", "luld", "premarket", "dayRange", "open", "openingRange", "shelves", "walls", "autoZones", "prevClose", "lastPrice", "fills"];
+export const LAYER_IDS: readonly LayerId[] = ["profile", "halts", "luld", "premarket", "dayRange", "open", "openingRange", "shelves", "walls", "autoZones", "prevHigh", "prevClose", "round", "lastPrice", "fills"];
+
+/** The layers the "All levels" switch turns on: price levels and zones, not halts, the profile, the last price or your fills. */
+export const LEVEL_LAYER_IDS: readonly LayerId[] = ["luld", "premarket", "dayRange", "open", "openingRange", "shelves", "walls", "autoZones", "prevHigh", "prevClose", "round"];
 
 /**
  * The layers a chart can show. "profile" is the session profile drawn inside
@@ -60,7 +63,9 @@ export const LAYER_INFO: Readonly<Record<LayerId, { name: string; description: s
   shelves: { name: "SHELF · Volume shelves", description: "Price bands where heavy volume traded" },
   walls: { name: "HVN / POC · Volume walls", description: "High-volume nodes and the point of control, rarely broken" },
   autoZones: { name: "DZ / SZ · Demand / supply zones", description: "Auto, ·T once tested. Held ~6 in 10 retests, ~5 in 10 at random" },
+  prevHigh: { name: "PDH · Previous day high", description: "The prior regular session's high" },
   prevClose: { name: "PDC · Previous day close", description: "The prior trading day's close" },
+  round: { name: "RN · Round numbers", description: "The nearest whole and half dollars around the price" },
   lastPrice: { name: "Last price line", description: "A dotted line at the last price, across the chart" },
   fills: { name: "My fills", description: "Your simulated buys and sells" },
 };
@@ -117,6 +122,10 @@ export const LAYER_SWATCHES: Readonly<Record<LayerId, IconDef>> = {
     PRICE("M3 11 8 8l4 1 5-4 4 1"),
   ]),
   prevClose: swatch([PRICE("M2 8 6 7l3-3 4 2 4-2.5 5 1"), { d: "M2 11h20", role: "primary", dash: [2, 2.5] }]),
+  // Yesterday's price topping out at the line, on the left; today's side is empty.
+  prevHigh: swatch([PRICE("M2 12 6 5.5l3 3.5 3-2"), { d: "M2 4h20", role: "primary", dash: [2, 2.5] }]),
+  // Evenly spaced lines, price crossing the middle one.
+  round: swatch([PRICE("M3 11 8 9l4-3 4 1.5 5-3"), { d: "M2 2.5h20M2 8h20M2 13.5h20", role: "primary", dash: [1, 3] }]),
   // The price ending on the line (secondary) and the dotted line running on to the axis (primary, in the up hue it is drawn in).
   lastPrice: swatch([PRICE("M2 12 6 9l4 2 4-4"), { d: "M14 7h8", role: "primary", hue: "good", dash: [1, 2] }]),
   fills: swatch([
@@ -126,7 +135,13 @@ export const LAYER_SWATCHES: Readonly<Record<LayerId, IconDef>> = {
   ]),
 };
 
-export type ChartLayers = Readonly<Record<LayerId, boolean>>;
+/**
+ * `all` is the "All levels" switch (owner, 2026-12-26: "once it's on, it should mark all the
+ * levels as well as the rounded numbers"). It overrides the level layers' own switches without
+ * changing them, so turning it off brings the person's own choice back. Charts read layers
+ * through `shownLayers`; menus change them through `toggleAllLevels` / `toggleLayer`.
+ */
+export type ChartLayers = Readonly<Record<LayerId, boolean>> & { readonly all?: boolean };
 
 /**
  * Everything on except the open, which most small-cap traders read off the
@@ -134,12 +149,43 @@ export type ChartLayers = Readonly<Record<LayerId, boolean>>;
  * active"): a box over the whole session is too much to impose on everyone.
  * A stored set from before a layer existed falls back to these (parseLayers).
  */
-export const DEFAULT_LAYERS: ChartLayers = { profile: true, halts: true, luld: true, premarket: true, dayRange: true, open: false, openingRange: false, shelves: true, walls: true, autoZones: false, prevClose: true, lastPrice: true, fills: true };
+export const DEFAULT_LAYERS: ChartLayers = { profile: true, halts: true, luld: true, premarket: true, dayRange: true, open: false, openingRange: false, shelves: true, walls: true, autoZones: false, prevHigh: true, prevClose: true, round: false, lastPrice: true, fills: true };
 
 export function parseLayers(raw: unknown): ChartLayers {
-  const out: Record<LayerId, boolean> = { ...DEFAULT_LAYERS };
+  const out: Record<LayerId, boolean> & { all?: boolean } = { ...DEFAULT_LAYERS };
   if (typeof raw === "object" && raw !== null) for (const id of LAYER_IDS) if (typeof (raw as Record<string, unknown>)[id] === "boolean") out[id] = (raw as Record<string, boolean>)[id]!;
+  if (typeof raw === "object" && raw !== null && (raw as Record<string, unknown>).all === true) out.all = true;
   return out;
+}
+
+const withLevels = (layers: ChartLayers, on: boolean): Record<LayerId, boolean> => {
+  const { all: _, ...own } = layers;
+  const out: Record<LayerId, boolean> = { ...own };
+  if (on) for (const id of LEVEL_LAYER_IDS) out[id] = true;
+  return out;
+};
+
+/** What a chart draws: the layers as switched, or every level with "All levels" on. */
+export const shownLayers = (layers: ChartLayers): ChartLayers => (layers.all ? withLevels(layers, true) : layers);
+
+/** "All levels" is on: by its switch, or because every level is on anyway. */
+export const allLevelsOn = (layers: ChartLayers): boolean => LEVEL_LAYER_IDS.every((id) => shownLayers(layers)[id]);
+
+/**
+ * The "All levels" switch pressed. Off brings back the person's own choice; when that choice is
+ * itself every level, there is nothing to bring back, and the levels go off.
+ */
+export function toggleAllLevels(layers: ChartLayers): ChartLayers {
+  if (!allLevelsOn(layers)) return { ...layers, all: true };
+  const own = withLevels(layers, false);
+  if (LEVEL_LAYER_IDS.every((id) => own[id])) for (const id of LEVEL_LAYER_IDS) own[id] = false;
+  return own;
+}
+
+/** One layer's switch pressed. With "All levels" on, switching a level off keeps every other one. */
+export function toggleLayer(layers: ChartLayers, id: LayerId, on: boolean): ChartLayers {
+  if (!layers.all || !LEVEL_LAYER_IDS.includes(id)) return { ...layers, [id]: on };
+  return { ...withLevels(layers, true), [id]: on };
 }
 
 /** The shelves a chart draws: all of them with the "shelves" layer on, none with it off. */
@@ -147,7 +193,7 @@ export function shownShelves(layers: ChartLayers, shelves: readonly VolumeShelf[
   return layers.shelves ? (shelves ?? []) : [];
 }
 
-export type KeyLevelId = "pmHigh" | "pmLow" | "hod" | "lod" | "open" | "prevClose";
+export type KeyLevelId = "pmHigh" | "pmLow" | "hod" | "lod" | "open" | "prevHigh" | "prevClose" | "round";
 
 export interface KeyLevel {
   id: KeyLevelId;
@@ -224,8 +270,37 @@ export function serverKeyLevels(f: ChartLevels): KeyLevel[] {
   if (f.hod !== null) out.push(level("hod", f.hod, "dayRange"));
   if (f.lod !== null) out.push(level("lod", f.lod, "dayRange"));
   if (f.open !== null) out.push(level("open", f.open, "open"));
+  if (f.prevHigh != null && f.prevHigh > 0) out.push(level("prevHigh", f.prevHigh, "prevHigh"));
   if (f.prevClose !== null && f.prevClose > 0) out.push(level("prevClose", f.prevClose, "prevClose"));
   return out;
+}
+
+/** The spacing of the round numbers traders watch at a price, in cents. */
+const roundStep = (cents: number): number => (cents < 100 ? 10 : cents < 500 ? 50 : cents < 2_000 ? 100 : cents < 10_000 ? 500 : 1_000);
+
+/**
+ * The round numbers around `price`, the two nearest on each side, highest first: whole dollars,
+ * halves under $5, dimes under $1, and wider steps from $20. No server value is needed: they are
+ * a property of the number, not of the market. A price sitting on one shows that one too.
+ */
+export function roundLevels(price: number | null): KeyLevel[] {
+  if (price === null || !(price > 0)) return [];
+  const c = price * 100;
+  const out: number[] = [];
+  // Each side by its own spacing: above $1 the next is $1.50, below it $0.90.
+  for (let p = Math.floor(c + 1e-6), n = 0; p > 0 && n < 2; n++) {
+    const s = roundStep(p - 1e-6);
+    const at = Math.floor((p + 1e-6) / s) * s;
+    if (at <= 0) break;
+    out.push(at);
+    p = at - 1;
+  }
+  for (let p = c, n = 0; n < 2; n++) {
+    const s = roundStep(p + 1e-6);
+    p = (Math.floor((p + 1e-6) / s) + 1) * s;
+    out.push(p);
+  }
+  return out.sort((a, b) => b - a).map((v) => level("round", v / 100, "round"));
 }
 
 /**
@@ -234,7 +309,7 @@ export function serverKeyLevels(f: ChartLevels): KeyLevel[] {
  * still on its way is not missing (the caller passes null for that, and the chart stays quiet).
  */
 export function serverUpdateNote(missing: { indicators: boolean; levels: boolean; zones: boolean }, layers: ChartLayers): string | null {
-  const levels = missing.levels && (layers.premarket || layers.dayRange || layers.open || layers.openingRange || layers.prevClose);
+  const levels = missing.levels && (layers.premarket || layers.dayRange || layers.open || layers.openingRange || layers.prevHigh || layers.prevClose);
   const context = levels || (missing.zones && layers.autoZones);
   if (missing.indicators) return context ? "Indicators and levels need a server update" : "Indicators need a server update";
   return context ? "Levels need a server update" : null;
@@ -549,6 +624,8 @@ interface KeyLevelPlacement {
   taken: TagRect[];
 }
 
+// No odds for the previous high or a round number: the card's figures come from the server's table,
+// which has neither (the research found both about as good as a random line).
 const KEY_LEVEL_ODDS: Partial<Record<KeyLevelId, OddsLevelId>> = { pmHigh: "pmHigh", pmLow: "pmLow", open: "open", prevClose: "prevClose" };
 
 const TAG_H = 16;
@@ -578,11 +655,15 @@ function placeKeyLevels(model: ChartModel, levels: readonly KeyLevel[], luld: re
   // Levels off the visible range are pinned to the nearest edge as tags (no line), with an
   // arrow, so the day's high is never out of mind just because the view is zoomed in.
   const onScreen: { level: KeyLevel; y: number }[] = [];
+  const rounds: { level: KeyLevel; y: number }[] = [];
   const above: KeyLevel[] = [];
   const below: KeyLevel[] = [];
   for (const l of [...levels].sort((a, b) => b.price - a.price)) {
     const y = Math.round(priceY(price, l.price)) + 0.5;
-    if (y < plot.y) above.push(l);
+    // Round numbers are only context around the price: never pinned to an edge.
+    if (l.id === "round") {
+      if (y >= plot.y && y <= plot.y + plot.h) rounds.push({ level: l, y });
+    } else if (y < plot.y) above.push(l);
     else if (y > plot.y + plot.h) below.push(l);
     else onScreen.push({ level: l, y });
   }
@@ -604,7 +685,10 @@ function placeKeyLevels(model: ChartModel, levels: readonly KeyLevel[], luld: re
   row(below, plot.y + plot.h - 30, "↓");
   // Labels sit at the right end of their line (the left edge is where the drawing tools usually float).
   const placed: PlacedLevel[] = [];
-  for (const { level: l, y } of onScreen) {
+  // A real level keeps its place; round numbers take what is left, and none is drawn where a real
+  // level already is.
+  const free = rounds.filter((r) => !onScreen.some((o) => Math.abs(o.level.price - r.level.price) < 0.005));
+  for (const { level: l, y } of [...onScreen, ...free]) {
     const text = `${l.label} ${formatPrice(l.price)}`;
     const w = tagW(text, fs);
     const ty = Math.min(plot.y + plot.h - TAG_H / 2, Math.max(plot.y + TAG_H / 2, y)) - TAG_H / 2;
@@ -661,7 +745,7 @@ export function layoutKeyLevels(model: ChartModel, levels: readonly KeyLevel[], 
   };
   for (const { level: l, y, tag } of placed) {
     const strong = l.id === "hod" || l.id === "lod";
-    const k = weak(l) ? WEAK_LEVEL_ALPHA : 1;
+    const k = weak(l) || l.id === "round" ? WEAK_LEVEL_ALPHA : 1;
     const stroke = strong ? theme.levelStrong : theme.level;
     out.push({ kind: "line", x1: plot.x, y1: y, x2: plot.x + plot.w, y2: y, stroke: k === 1 ? stroke : scaleAlpha(stroke, k), lineWidth: 1, dash: strong ? [6, 3] : [2, 3], layer: "grid" });
     if (!tag) continue;

@@ -11,7 +11,7 @@ import { useTickerPackage } from "./useTickerPage.ts";
  * (premarket high/low, HOD/LOD, previous close) are off: their labels sat on top of the numbered
  * markers and the day's own high/low labels, and the page states those levels in its tiles.
  */
-const TICKER_LAYERS: ChartLayers = { ...DEFAULT_LAYERS, premarket: false, dayRange: false, prevClose: false };
+const TICKER_LAYERS: ChartLayers = { ...DEFAULT_LAYERS, premarket: false, dayRange: false, prevHigh: false, prevClose: false };
 
 const time = (ms: number, seconds?: boolean) => formatEtTime12(ms, seconds);
 
