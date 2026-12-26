@@ -29,6 +29,7 @@
 //!
 //! A limit order still fills at its limit, only when traded through.
 
+pub mod trades;
 pub mod wire;
 
 use market_events::Price;
@@ -535,6 +536,8 @@ pub struct TradeOutcome {
     pub settled: bool,
     /// An order whose remainder was cancelled because the cash ran out (the last of them).
     pub short: Option<String>,
+    /// The round trips this print finished ([`trades`]).
+    pub trades: Vec<trades::RoundTrip>,
     pub changed: bool,
 }
 
@@ -561,6 +564,7 @@ pub struct Broker {
     /// [`FILLS_RETAINED`].
     fills: VecDeque<(Fill, Option<Role>)>,
     tape: HashMap<String, Tape>,
+    open_trades: trades::TradeBook,
 }
 
 impl Default for Broker {
@@ -582,6 +586,7 @@ impl Broker {
             positions: BTreeMap::new(),
             fills: VecDeque::new(),
             tape: HashMap::new(),
+            open_trades: trades::TradeBook::default(),
         }
     }
 
@@ -999,6 +1004,7 @@ impl Broker {
         self.positions.clear();
         self.fills.clear();
         self.tape.clear();
+        self.open_trades.clear();
         self.seq += 1;
     }
 
@@ -1088,7 +1094,9 @@ impl Broker {
             let qty = want - (opening - afford).max(0);
             if qty > 0 {
                 size -= qty;
-                out.fills.push(self.execute(i, qty, at, t));
+                let fill = self.execute(i, qty, at, t);
+                out.trades.extend(self.open_trades.fill(&fill));
+                out.fills.push(fill);
             }
             let o = &mut self.working[i];
             if qty < want {

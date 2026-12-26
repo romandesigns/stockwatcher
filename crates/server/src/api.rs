@@ -6,6 +6,8 @@
 //! - `GET /api/replay/alerts?day=YYYY-MM-DD[&symbol=X]` → `{day, alerts: [{t, kind, symbol, price?,
 //!   reason?}]}`, the Runners entries the live server logged that day (`crate::replay_alerts`): the
 //!   replay bar's alert dots. Always the replay market's archive; an unlogged day is `[]`
+//! - `GET /api/paper/trades` → `{lastId, totals, trades}`: the simulator's finished round trips on
+//!   that market, newest first (`crate::trade_log`); they outlive every account reset
 //! - `GET /api/symbols` → the symbols the server can chart, and whether the data is fixture data
 //! - `GET /api/quotes` → the quote board as a `quotes.snapshot` (the body a `/ws`
 //!   `quotes.subscribe` starts with; for tests and debugging, clients use the socket)
@@ -191,6 +193,11 @@ pub async fn replay_alerts(
         None => Vec::new(),
     };
     Json(json!({ "day": day.format("%Y-%m-%d").to_string(), "alerts": alerts })).into_response()
+}
+
+/// The past practice trades of one market. In memory, so no file is read here.
+pub async fn paper_trades(State(state): State<AppState>, Query(q): Query<SourceQuery>) -> Response {
+    Json(state.market_for(q.source).trades().json()).into_response()
 }
 
 #[derive(Deserialize)]

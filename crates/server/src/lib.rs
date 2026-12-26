@@ -63,6 +63,7 @@ pub mod spread;
 pub mod symbols;
 pub mod tape;
 pub mod time_marks;
+pub mod trade_log;
 pub mod trading;
 pub mod watchdog;
 pub mod wire_compact;
@@ -380,6 +381,7 @@ pub fn router(state: AppState, static_dir: &Path, data_dir: &Path) -> Router {
         .route("/chart/{symbol}/snapshot", get(api::chart_snapshot))
         .route("/replay/state", get(api::replay_state))
         .route("/replay/alerts", get(api::replay_alerts))
+        .route("/paper/trades", get(api::paper_trades))
         .route("/scorecard", get(api::scorecard))
         .route("/detection", get(api::detection_snapshot))
         .route("/detection/export", get(api::detection_snapshot))

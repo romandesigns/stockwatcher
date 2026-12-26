@@ -1165,6 +1165,26 @@ async fn a_bracket_fills_its_entry_then_one_exit_and_cancels_the_other() {
         (Some("sell"), Some(tp))
     );
 
+    // The round trip is a past trade now, on this market only, and time travel keeps it although it
+    // resets the account (crate::trade_log).
+    assert_eq!(closed["lastTradeId"], 1);
+    send(
+        &mut ws,
+        json!({"type":"replay.control","action":"seek","value":T1040 + 60_000}),
+    )
+    .await;
+    let flat = paper_state(&mut ws, |m| m["orders"].as_array().unwrap().is_empty()).await;
+    assert_eq!(flat["lastTradeId"], 1);
+    let (_, past) = get(&s.app, "/api/paper/trades?source=replay").await;
+    let t = &past["trades"][0];
+    assert_eq!(
+        (&t["symbol"], &t["side"], &t["qty"], &t["exit"]),
+        (&json!("SMPL"), &json!("buy"), &json!(100), &json!(tp))
+    );
+    assert_eq!(past["totals"]["trades"], 1);
+    let (_, live) = get(&s.app, "/api/paper/trades?source=live").await;
+    assert_eq!(live["trades"], json!([]));
+
     // A bracket out of order is refused when modified, and the order stays as it was.
     send(&mut ws, json!({"type":"paper.reset"})).await;
     paper_state(&mut ws, |m| m["orders"].as_array().unwrap().is_empty()).await;
