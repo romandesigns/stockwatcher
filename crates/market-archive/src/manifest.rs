@@ -3,7 +3,7 @@
 use crate::bars::BarEntry;
 use market_events::Source;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Where an imported (non-fixture, non-live-recorded) file came from, so a re-run of the same
 /// import can be recognized and an incomplete one is never mistaken for a full session.
@@ -113,6 +113,46 @@ pub struct LiveDay {
 }
 
 impl DayManifest {
+    /// Symbols whose file is a second copy of another symbol's day, left by a ticker change.
+    ///
+    /// Alpaca serves a renamed stock's whole history under both tickers, and the nightly import
+    /// later fetches earlier days again under the new one (its charts need them), so a day can
+    /// hold the same tape twice: on 2026-12-14, XPON and ENGY (renamed 2026-12-22). A
+    /// whole-market replay must read it once, or the stock is on every board twice.
+    ///
+    /// Two files are the same tape when their event counts per kind and their first and last
+    /// exchange timestamps (nanoseconds) all agree. One- and two-print files are left alone:
+    /// too little to tell a copy from a coincidence. The copy kept is the first one imported, the
+    /// ticker the stock traded under that day; the files themselves are never touched.
+    pub fn renamed_copies(&self) -> BTreeSet<String> {
+        let mut tapes: BTreeMap<_, Vec<&SymbolEntry>> = BTreeMap::new();
+        for e in self.symbols.values() {
+            if let (Some(first), Some(last)) = (e.first_ts, e.last_ts)
+                && e.trades > 2
+                && !e.is_fixture()
+            {
+                let key = (
+                    (first, last),
+                    (e.events, e.trades, e.quotes),
+                    (e.corrections, e.cancels, e.statuses),
+                );
+                tapes.entry(key).or_default().push(e);
+            }
+        }
+        let mut copies = BTreeSet::new();
+        for mut same in tapes.into_values().filter(|v| v.len() > 1) {
+            // RFC 3339 UTC strings of one writer: text order is time order.
+            same.sort_by_key(|e| {
+                (
+                    e.import.as_ref().map(|i| i.imported_at.clone()),
+                    e.symbol.clone(),
+                )
+            });
+            copies.extend(same[1..].iter().map(|e| e.symbol.clone()));
+        }
+        copies
+    }
+
     pub fn new(day: &str) -> Self {
         DayManifest {
             format: MANIFEST_FORMAT.to_string(),
@@ -148,5 +188,43 @@ impl DayManifest {
 
     pub fn total_events(&self) -> u64 {
         self.symbols.values().map(|e| e.events).sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(symbol: &str, first: i64, trades: u64, imported_at: &str) -> SymbolEntry {
+        SymbolEntry {
+            symbol: symbol.into(),
+            sources: vec![Source::AlpacaSip],
+            events: trades,
+            trades,
+            first_ts: Some(first),
+            last_ts: Some(first + 1_000),
+            import: Some(ImportProvenance {
+                imported_at: imported_at.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_renamed_stocks_day_counts_once_under_the_ticker_it_had() {
+        let mut m = DayManifest::new("2026-12-14");
+        for e in [
+            entry("ENGY", 5, 900, "2026-12-24T03:00:00Z"),
+            entry("XPON", 5, 900, "2026-12-15T03:00:00Z"),
+            // Same first and last print, another tape.
+            entry("MSAI", 5, 901, "2026-12-15T03:00:00Z"),
+            // Two prints are too few to tell a copy from a coincidence.
+            entry("AAA", 7, 2, "2026-12-15T03:00:00Z"),
+            entry("BBB", 7, 2, "2026-12-15T03:00:00Z"),
+        ] {
+            m.symbols.insert(e.symbol.clone(), e);
+        }
+        assert_eq!(m.renamed_copies(), BTreeSet::from(["ENGY".to_string()]));
     }
 }

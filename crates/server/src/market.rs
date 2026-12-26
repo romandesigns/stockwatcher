@@ -1011,6 +1011,10 @@ pub(crate) struct Inner {
     frame_cache: Mutex<crate::profile_frames::FrameCache>,
     /// When `clock` was last set, for `Market::decision_now` (live extrapolation).
     clock_set: Mutex<Option<std::time::Instant>>,
+    /// A replay switched day: the `Reset` behind it loads that day's evidence.
+    evidence_due: AtomicBool,
+    /// The replay rebuild under way ([`ReplayLoading`]); always `None` live.
+    loading: Mutex<Option<ReplayLoading>>,
     /// `VOLUME_SHELVES` (with `ROCKET_WATCH`): every `Core` gets an enabled `crate::zones` board.
     zones_on: AtomicBool,
     /// Live: the volume shelves' forward log (`ARCHIVE_ROOT/zones`), set once at start.
@@ -1236,6 +1240,23 @@ struct ClockMessage<'a> {
     /// A replay's mode ([`ReplayScope`], `replay.scope.v1`): `"chart"` or `"market"`.
     #[serde(skip_serializing_if = "Option::is_none")]
     scope: Option<&'static str>,
+    /// A seek or day switch still rebuilding ([`ReplayLoading`]); absent once it is done.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    loading: Option<ReplayLoading>,
+}
+
+/// Where a replay's running rebuild is headed: `loading` in `replay.clock` and in
+/// `GET /api/replay/state`. A whole-market day takes minutes to rebuild, and until its closing
+/// `Clock` the visible clock deliberately stays on the old instant, so without this the replay
+/// read as running, at the old time, on every client but the one that asked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct ReplayLoading {
+    /// The day being rebuilt, `YYYY-MM-DD`.
+    day: Option<String>,
+    /// The instant it will be at, epoch ms.
+    to: i64,
+    #[serde(skip)]
+    target: UnixNanos,
 }
 
 /// A snapshot's session schedule (`sessions.v1`) extended to the market clock's trading date
@@ -1449,6 +1470,8 @@ impl Market {
             latency: crate::latency::Budget::default(),
             frame_cache: Mutex::new(crate::profile_frames::FrameCache::default()),
             clock_set: Mutex::new(None),
+            evidence_due: AtomicBool::new(false),
+            loading: Mutex::new(None),
             zones_on: AtomicBool::new(true),
             zones_log: std::sync::OnceLock::new(),
             burst_archive: std::sync::OnceLock::new(),
@@ -3723,7 +3746,47 @@ impl Market {
     }
 
     pub fn clock_frame(&self) -> Option<String> {
-        self.clock().map(|c| clock_frame(&c, self.scope_mode()))
+        self.clock()
+            .map(|c| clock_frame(&c, self.scope_mode(), self.loading()))
+    }
+
+    /// The instant a replay's running rebuild ends at.
+    pub(crate) fn loading_to(&self) -> Option<UnixNanos> {
+        self.0
+            .loading
+            .lock()
+            .expect("loading lock")
+            .as_ref()
+            .map(|l| l.target)
+    }
+
+    /// A replay switched day and its `Reset` has not loaded the new day's evidence yet.
+    pub(crate) fn evidence_due(&self) -> bool {
+        self.0.evidence_due.load(Ordering::Relaxed)
+    }
+
+    fn loading(&self) -> Option<ReplayLoading> {
+        self.0.loading.lock().expect("loading lock").clone()
+    }
+
+    /// Marks a rebuild to `target` as under way and tells every client, over the clock they
+    /// already show (its closing `Clock` clears it).
+    fn announce_loading(&self, target: &ClockState) {
+        if self.0.mode != ClockMode::Replay {
+            return;
+        }
+        *self.0.loading.lock().expect("loading lock") = Some(ReplayLoading {
+            day: self.info().and_then(|i| i.day).map(|d| d.to_string()),
+            to: target.now.millis(),
+            target: target.now,
+        });
+        if let Some(frame) = self.clock_frame() {
+            let seq = self.0.core().seq;
+            let _ = self.0.tx.send(Arc::new(Outbound {
+                seq,
+                kind: OutKind::Clock(frame),
+            }));
+        }
     }
 
     /// The current provider description (a cheap `Arc` clone; the lock is released at once).
@@ -4540,7 +4603,16 @@ impl Market {
                     self.send_all(seq, ups);
                 }
             }
-            FeedItem::Reset(_) => {
+            FeedItem::Reset(target) => {
+                self.announce_loading(&target);
+                // The new day's evidence, as of the instant the rebuild ends at, before its board
+                // is built and seeded from it (only with STOCK_CONTEXT; crate::evidence). It was
+                // loaded on the `Source`, when the only clock was still the OLD day's: a switch to
+                // an earlier day then judged its announcement checks as of days later, all of
+                // them stale, and its gain and RVOL pillars stayed UNKNOWN (2026-12-26).
+                if self.0.evidence_due.swap(false, Ordering::Relaxed) {
+                    self.load_evidence(self.info().and_then(|i| i.day));
+                }
                 self.0
                     .detection_error_recovery
                     .store(false, Ordering::Relaxed);
@@ -4599,7 +4671,8 @@ impl Market {
             // flag, so every channel holds back and the closing `Clock` resyncs every client
             // over the finished state). Before, a forward seek rebuilt from 04:00, which at
             // ~6x real time during the session took tens of minutes on a whole-market day.
-            FeedItem::FastForward(_) => {
+            FeedItem::FastForward(target) => {
+                self.announce_loading(&target);
                 self.0.core().rebuilding = true;
                 // Time travel resets the account, forward too (the same contract as a seek).
                 let mut paper = self.0.paper.lock().expect("paper lock");
@@ -4607,7 +4680,8 @@ impl Market {
                 self.publish_paper(&paper, &[]);
             }
             FeedItem::Clock(c) => {
-                let frame = clock_frame(&c, self.scope_mode());
+                *self.0.loading.lock().expect("loading lock") = None;
+                let frame = clock_frame(&c, self.scope_mode(), None);
                 let now = c.now;
                 *self.0.clock_set.lock().expect("clock stamp") = Some(std::time::Instant::now());
                 *self.0.clock.lock().expect("clock lock") = Some(c);
@@ -4680,9 +4754,7 @@ impl Market {
                 // Before the `Reset` behind it builds the new day's board: a day imported since
                 // the last check gets the closes file that came with it.
                 self.refresh_archive_meta();
-                // Same reason, same precedent: the new day's evidence is loaded before its board
-                // is built and seeded from it (only with STOCK_CONTEXT; crate::evidence).
-                self.load_evidence(Some(src.day));
+                self.0.evidence_due.store(true, Ordering::Relaxed);
                 *self.0.info.lock().expect("info lock") =
                     Some(Arc::new(ProviderInfo::replay(&src)));
             }
@@ -7221,6 +7293,7 @@ impl Market {
             "symbols": self.symbols(),
             "controllable": self.0.control.is_some(),
             "scope": self.scope_json(),
+            "loading": self.loading(),
             "clock": clock.as_ref().map(clock_info),
             "start": clock.as_ref().and_then(|c| c.start).map(UnixNanos::millis),
             "end": clock.as_ref().and_then(|c| c.end).map(UnixNanos::millis),
@@ -7805,11 +7878,16 @@ pub type QueuedControl = std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<ClockState, ControlError>> + Send + 'static>,
 >;
 
-fn clock_frame(c: &ClockState, scope: Option<&'static str>) -> String {
+fn clock_frame(
+    c: &ClockState,
+    scope: Option<&'static str>,
+    loading: Option<ReplayLoading>,
+) -> String {
     serde_json::to_string(&ClockMessage {
         kind: "replay.clock",
         clock: &clock_info(c),
         scope,
+        loading,
     })
     .expect("clock serializes")
 }

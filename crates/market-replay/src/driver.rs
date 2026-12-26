@@ -199,6 +199,9 @@ struct Driver {
     deferred: VecDeque<(Command, Option<Reply>)>,
     /// A paced tick is running: play, pause and speed apply during its flushes.
     pacing: bool,
+    /// An interval step is running: like a paced run it shows the clock moving. At a busy open a
+    /// step takes seconds, and its candles used to run ahead of a clock that stood still.
+    stepping: bool,
     /// Play, pause or speed applied during the paced tick: it stops its catch-up (the target it
     /// was running to belongs to the old pacing) and confirms with a `Clock`.
     repaced: bool,
@@ -424,8 +427,10 @@ impl Driver {
                     if reached || (self.pacing && self.repaced) {
                         return Ok(());
                     }
-                    // A long paced run still shows the clock moving.
-                    if self.pacing && self.last_clock.elapsed() >= self.opts.clock_every {
+                    // A long paced run or step still shows the clock moving.
+                    if (self.pacing || self.stepping)
+                        && self.last_clock.elapsed() >= self.opts.clock_every
+                    {
                         self.emit_clock().await?;
                     }
                 }
@@ -579,7 +584,10 @@ impl Driver {
                 self.playing = false;
                 let len = len.max(1);
                 let next = (self.core.now().nanos().div_euclid(len) + 1) * len;
-                self.run_to(UnixNanos(next)).await?;
+                self.stepping = true;
+                let ran = self.run_to(UnixNanos(next)).await;
+                self.stepping = false;
+                ran?;
                 self.reanchor();
             }
             Command::Seek(t) => return self.seek(t).await.map(Ok),
@@ -694,6 +702,7 @@ pub fn spawn(
         cmds_open: true,
         deferred: VecDeque::new(),
         pacing: false,
+        stepping: false,
         repaced: false,
         catching_up: false,
         interrupted: false,

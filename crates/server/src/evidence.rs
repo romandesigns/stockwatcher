@@ -45,9 +45,10 @@
 //! 09:00 re-check a live 10:00 certainly had.) A build is therefore redone not only when an input
 //! file changes but also when time alone can change the answer: when the clock reaches a check
 //! the last build could not read, and when a coverage window runs out with no newer check.
-//! Raw date files are refreshed every night,
-//! so for an older replayed day the records usually carry an `observed_at` after that day and are
-//! invisible to it: the rule working, not a gap.
+//! Raw date files are refreshed several times a day and keep only their last retrievals, so on
+//! disk an older day's history always looks first seen after it. A replay therefore dates each
+//! finished bar to its own evening, when it was public and live fetched it, and cuts split
+//! snapshots the same way (`reconstruct_raw`, `reconstruct_split`). Live keeps the real times.
 //!
 //! # Bounded memory
 //!
@@ -69,14 +70,14 @@ use market_archive::evidence_load::{
 };
 use market_archive::{
     Archive, CoveragePolicy, EvidenceTail, FilingRecord, FloatRecord, NewsCoverageRecord,
-    NewsVersionRecord, SourceNewsRecord,
+    NewsVersionRecord, RawDayBars, SourceNewsRecord, SplitSnapshot,
 };
 use market_events::session::{previous_trading_day, sessions_for, trading_date};
 use market_events::{Price, UnixNanos};
 use market_providers::ClockMode;
 use market_providers::warmup::{Enqueue, WarmupQueue};
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration as StdDuration, SystemTime};
@@ -386,6 +387,9 @@ pub struct EvidenceLoader {
     /// seam (`stock_context::SourceNews`).
     sources_raw: Vec<SourceNewsRecord>,
     coverage_raw: Vec<NewsCoverageRecord>,
+    /// A replayed day's daily bars ([`reconstruct_raw`], [`reconstruct_split`]), read once per
+    /// day: about 60 files that no replay clock changes.
+    replay_bars: Option<ReplayBars>,
     baseline_stamp: Option<Stamp>,
     /// The run-clock `as_of` the last baseline build used.
     baseline_as_of: Option<DateTime<Utc>>,
@@ -486,6 +490,7 @@ impl EvidenceLoader {
             filings_raw: Vec::new(),
             sources_raw: Vec::new(),
             coverage_raw: Vec::new(),
+            replay_bars: None,
             baseline_stamp: None,
             baseline_as_of: None,
             next_check_at: None,
@@ -865,20 +870,39 @@ impl EvidenceLoader {
         for _ in 0..baseline::DEFAULT_LOOKBACK {
             first = previous_trading_day(first);
         }
-        let raw = match a.read_raw_bars_range(first, p) {
-            Ok(r) => r,
+        let read = |as_of| {
+            let raw = match a.read_raw_bars_range(first, p) {
+                Ok(r) => r,
+                Err(e) => return Err(format!("raw daily bars: {e}")),
+            };
+            Ok(match a.read_split_snapshots_as_of(as_of) {
+                Ok(s) => (raw, s, None),
+                Err(e) => (raw, Vec::new(), Some(format!("split snapshots: {e}"))),
+            })
+        };
+        let cached = self.replay_bars.take().filter(|b| b.day == day);
+        let bars = if self.live {
+            read(as_of).map(|(raw, split, e)| (ReplayBars { day, raw, split }, e))
+        } else if let Some(b) = cached {
+            Ok((b, None))
+        } else {
+            read(crate::observe::utc_now()).map(|(raw, split, e)| {
+                let raw = reconstruct_raw(raw);
+                let split = reconstruct_split(split, p);
+                (ReplayBars { day, raw, split }, e)
+            })
+        };
+        let bars = match bars {
+            Ok((b, e)) => {
+                rep.errors.extend(e);
+                b
+            }
             Err(e) => {
-                rep.errors.push(format!("raw daily bars: {e}"));
+                rep.errors.push(e);
                 return (Vec::new(), Vec::new());
             }
         };
-        let split = match a.read_split_snapshots_as_of(as_of) {
-            Ok(s) => s,
-            Err(e) => {
-                rep.errors.push(format!("split snapshots: {e}"));
-                Vec::new()
-            }
-        };
+        let (raw, split) = (&bars.raw, &bars.split);
         let Some(prev) = raw.get(&p) else {
             // Not imported yet (the nightly import runs after 21:15 ET): try again when it lands.
             rep.errors.push(format!(
@@ -899,8 +923,8 @@ impl EvidenceLoader {
         let (mut closes, mut baselines) = (Vec::new(), Vec::new());
         for sym in universe {
             let inputs = Inputs {
-                raw: &raw,
-                split: Archive::latest_snapshot_for(&split, sym),
+                raw,
+                split: Archive::latest_snapshot_for(split, sym),
                 announcements: &announcements,
                 policy: &policy,
                 as_of,
@@ -928,6 +952,9 @@ impl EvidenceLoader {
             }
             closes.extend(l.prev_close);
             baselines.extend(l.baseline);
+        }
+        if !self.live {
+            self.replay_bars = Some(bars);
         }
         self.remember_build(stamp, as_of, &announcements);
         // New factors are new input for the intraday diagnostic: a symbol already looked at has
@@ -961,6 +988,65 @@ impl EvidenceLoader {
             .map(|t| t + freshness)
             .filter(|t| *t > as_of);
     }
+}
+
+/// The daily bars a replayed day's baselines are built from.
+struct ReplayBars {
+    day: NaiveDate,
+    raw: BTreeMap<NaiveDate, RawDayBars>,
+    split: Vec<SplitSnapshot>,
+}
+
+/// When `date`'s daily bar was public: its last session's end.
+fn bar_public_at(date: NaiveDate) -> Option<DateTime<Utc>> {
+    market_events::session::sessions_for(date)
+        .last()
+        .map(|s| s.2.to_utc())
+}
+
+/// Raw daily bars as a replay may know them: each date's from its own evening on.
+///
+/// The files keep only the last few retrievals that changed them, and the maintainer refreshes a
+/// month of dates several times a day, so after a couple of sessions every date reads as first
+/// seen *after* the replayed day and none of its history could join: gain and RVOL were UNKNOWN
+/// on every replayed day, and nothing ever qualified, on days where live had them. A day's
+/// finished bar was public that evening and is what live fetched that night; only a later
+/// provider correction is hindsight, and the run is labelled `reconstructed_history` for that.
+/// Live never comes here: its records keep their real retrieval times.
+fn reconstruct_raw(mut raw: BTreeMap<NaiveDate, RawDayBars>) -> BTreeMap<NaiveDate, RawDayBars> {
+    for (date, day) in raw.iter_mut() {
+        let Some(at) = bar_public_at(*date) else {
+            continue;
+        };
+        // A fetch made before the session ended stays as it is: `baseline` refuses that file.
+        for f in day.fetches.iter_mut().filter(|f| f.retrieved_at > at) {
+            f.retrieved_at = at;
+        }
+    }
+    raw
+}
+
+/// The stored split-adjusted snapshots, cut to what was known the evening of `p` (the session
+/// before the replayed day): bars after `p` are dropped, so neither the replayed day's own bar nor
+/// a later one can reach a baseline. A snapshot is on the share basis of its fetch, but a baseline
+/// only ever uses the ratio of two of its dates, and a split after `p` cancels out of that.
+/// Snapshots older than about two days are pruned, so without this no replay had one.
+fn reconstruct_split(split: Vec<SplitSnapshot>, p: NaiveDate) -> Vec<SplitSnapshot> {
+    let Some(at) = bar_public_at(p) else {
+        return Vec::new();
+    };
+    split
+        .into_iter()
+        .filter(|s| s.fetch.to >= p && s.fetch.retrieved_at >= at)
+        .map(|mut s| {
+            s.fetch.to = p;
+            s.fetch.retrieved_at = at;
+            for bars in s.bars.values_mut() {
+                bars.retain(|d, _| *d <= p);
+            }
+            s
+        })
+        .collect()
 }
 
 fn start_minus(start: i64) -> DateTime<Utc> {
@@ -1102,9 +1188,12 @@ impl Market {
         // wall clock, which would make every one of that day's later re-checks visible at once.
         let now = match self.mode() {
             ClockMode::Live => wall,
+            // While a seek or day switch rebuilds, the visible clock is still the old instant
+            // (maybe another day's): the time the rebuild ends at is the run's clock then.
             ClockMode::Replay => self
-                .clock()
-                .map(|c| DateTime::from_timestamp_nanos(c.now.nanos()))
+                .loading_to()
+                .or_else(|| self.clock().map(|c| c.now))
+                .map(|t| DateTime::from_timestamp_nanos(t.nanos()))
                 .unwrap_or_else(|| DateTime::from_timestamp_nanos(day_bounds(day).0)),
         };
         let started = std::time::Instant::now();
@@ -1136,6 +1225,11 @@ impl Market {
 
     /// [`Market::load_evidence`] for today, then hands the board what it has not got.
     pub(crate) fn refresh_evidence(&self) {
+        // A replay is switching day: its `Reset` loads the new day as of where the rebuild ends. A
+        // timer refresh in between would load it as of the old day's clock instead.
+        if self.evidence_due() {
+            return;
+        }
         self.load_evidence(None);
         self.load_intraday();
         self.deliver_evidence();
@@ -1371,7 +1465,6 @@ mod tests {
     };
     use market_events::session::{et, is_trading_day};
     use market_events::{MarketEvent, Trade};
-    use std::collections::BTreeMap;
     use stock_context::{MemberStatus, PillarId, Tri};
 
     const SEC: i64 = 1_000_000_000;
@@ -2359,6 +2452,62 @@ mod tests {
             at_open,
             Some(t(9, 0, 0)),
             "at 09:30 the 09:00 re-check is readable, as it was for a live 09:30"
+        );
+    }
+
+    /// Every stored bar re-fetched a week later (what the maintainer does): a replay of D still
+    /// has D's history, visible from P's evening, and the later snapshot's bars for D itself and
+    /// after never reach it. Live keeps the real retrieval times.
+    #[test]
+    fn a_replay_keeps_its_history_after_the_bars_are_refreshed() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = archive(dir.path());
+        write_daily_world(&a);
+        let p = previous_trading_day(dd());
+        let later = night_of_p() + Duration::days(7);
+        for x in a.raw_bar_dates().unwrap() {
+            let mut day = a.read_raw_bars(x).unwrap().unwrap();
+            day.fetches[0].retrieved_at = later;
+            a.write_raw_bars(&day).unwrap();
+        }
+        let mut snap = a.read_split_snapshots().unwrap().remove(0);
+        std::fs::remove_dir_all(a.split_snapshots_dir()).unwrap();
+        // D itself, on another share basis: hindsight a replay must not use.
+        snap.bars
+            .get_mut(SYM)
+            .unwrap()
+            .insert(dd(), DailyBar { c: 20.0, ..bar() });
+        snap.fetch.to = dd();
+        snap.fetch.retrieved_at = later;
+        snap.set = Some(later.format("%Y%m%dT%H%M%SZ").to_string());
+        a.write_split_snapshot(&snap).unwrap();
+
+        let log = Mutex::new(EvidenceLog::default());
+        let mut l = EvidenceLoader::new(a.clone(), Price::from_cents(2500), false);
+        let rep = l.refresh(dd(), utc(t(9, 30, 0)), &log);
+        assert!(rep.closes > 0 && rep.baselines > 0, "{:?}", rep.errors);
+        let log = log.lock().unwrap();
+        for (_, b) in log.baselines.values() {
+            assert!(b.observed_at <= t(9, 30, 0));
+            assert!(
+                b.sessions
+                    .iter()
+                    .all(|s| s.date <= p && s.volume == 100_000)
+            );
+        }
+        for (_, c) in log.closes.values() {
+            assert_eq!(c.close_micros, 2_000_000);
+            assert!(c.actions_checked_through.is_some());
+            assert!(c.observed_at <= t(9, 30, 0));
+        }
+
+        let log = Mutex::new(EvidenceLog::default());
+        let mut live = EvidenceLoader::new(a, Price::from_cents(2500), true);
+        live.refresh(dd(), utc(t(9, 30, 0)), &log);
+        let live_log = log.lock().unwrap();
+        assert!(
+            live_log.baselines.is_empty(),
+            "live never backdates a retrieval"
         );
     }
 

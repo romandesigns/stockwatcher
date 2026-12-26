@@ -174,7 +174,8 @@ const SCOPE_OPTIONS: readonly { value: ReplayScope; label: string; hint: string 
 function DayButton({ day, days, onDayChange, onOpenChange, onScopeChange, pendingDay, clock, className }: { day: string | null | undefined; days?: readonly ReplayDayOption[]; onDayChange?: (day: string) => void; onOpenChange?: (open: boolean) => void; onScopeChange?: (scope: ReplayScope) => void; pendingDay?: string | null; clock: Clock | null; className: string }) {
   const chip = cn("inline-flex shrink-0 items-center gap-2 rounded-[10px] bg-secondary px-3 text-[13px] text-foreground", className);
   const current = days?.find((d) => d.value === day);
-  const loading = pendingDay && pendingDay !== day ? pendingDay : null;
+  // The server's own word first: it covers a switch or seek made from another device or by the MCP.
+  const loading = clock?.loading?.day ?? (pendingDay && pendingDay !== day ? pendingDay : null);
   const live = clock?.mode === "live";
   const scope = clock?.scope;
   const quick = scope === "chart";

@@ -1890,6 +1890,16 @@ async fn switching_the_day_rebuilds_everything_like_a_seek_and_resyncs_every_cli
         json!({"type":"replay.control","action":"day","value":"2026-10-14"}),
     )
     .await;
+    // Every client is told the new day is loading, over the old day's clock, until it is there.
+    let loading = next(&mut other, |m| {
+        m["type"] == "replay.clock" && !m["loading"].is_null()
+    })
+    .await;
+    assert_eq!(loading["clock"]["now"], T1040);
+    assert_eq!(
+        loading["loading"],
+        json!({"day": "2026-10-14", "to": T1040_OCT14})
+    );
     // Time travel resets the account (docs/architecture/chart-trading-sim.md).
     let flat = paper_state(&mut ws, |m| m["orders"].as_array().unwrap().is_empty()).await;
     assert_eq!(flat["account"]["cash"], 100_000.0);
@@ -1900,6 +1910,7 @@ async fn switching_the_day_rebuilds_everything_like_a_seek_and_resyncs_every_cli
     })
     .await;
     assert_eq!(clock["clock"]["playing"], false);
+    assert!(clock.get("loading").is_none(), "done: {clock}");
     let quotes = next(&mut ws, is("quotes.snapshot")).await;
     assert_eq!(quotes["t"], T1040_OCT14);
     let snap = next(&mut ws, is("chart.snapshot")).await;
@@ -1927,6 +1938,7 @@ async fn switching_the_day_rebuilds_everything_like_a_seek_and_resyncs_every_cli
     // The provider description follows the switch.
     let (_, st) = get(&s.app, "/api/replay/state").await;
     assert_eq!(st["day"], "2026-10-14");
+    assert!(st["loading"].is_null(), "{st}");
     assert!(
         st["source"].as_str().unwrap().contains("2026-10-14"),
         "{st}"

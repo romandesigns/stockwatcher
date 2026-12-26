@@ -77,6 +77,9 @@ describe("parseChartMessage prefers the twins", () => {
     // The replay's mode (replay.scope.v1) rides on the clock the client keeps.
     expect(p(`{"type":"replay.clock","clock":{"mode":"replay","now":1,"speed":1,"playing":true},"scope":"chart"}`).clock.scope).toBe("chart");
     expect(p(`{"type":"replay.clock","clock":{"mode":"replay","now":1,"speed":1,"playing":true}}`).clock.scope).toBeUndefined();
+    // A rebuild under way says where it is headed; the closing clock has none.
+    expect(p(`{"type":"replay.clock","clock":{"mode":"replay","now":1,"speed":1,"playing":false},"loading":{"day":"2026-12-14","to":9}}`).clock.loading).toEqual({ day: "2026-12-14", to: 9 });
+    expect(p(`{"type":"replay.clock","clock":{"mode":"replay","now":1,"speed":1,"playing":false}}`).clock.loading).toBeUndefined();
     expect(p(`{"type":"tape.trade","symbol":"S","t":1,"tsNs":${nsJson(t0, 123_456n)},"p":1,"s":1,"exchange":"V","seq":1,"conditions":[],"counted":"ohlc_and_volume","reason":null,"session":null}`).t).toBe(t0);
     expect(p(`{"type":"chart.indicators","symbol":"S","timeframe":"1m","rth":false,"t":[1,2],"tNs":[${nsJson(t0)},${nsJson(t0 + 60_000)}],"studies":[]}`).t).toEqual([t0, t0 + 60_000]);
     // A twin column that does not line up is ignored rather than half applied.

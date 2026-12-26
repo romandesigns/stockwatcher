@@ -178,7 +178,9 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
     const id = setTimeout(() => setPendingDay(null), PENDING_DAY_TIMEOUT_MS);
     return () => clearTimeout(id);
   }, [pendingDay]);
-  const loadingDay = pendingDay && pendingDay !== replayDay ? pendingDay : null;
+  // The server's own word first: it covers a switch made from another device or by the MCP.
+  const serverLoading = useSelectedChart(selectedChart, (d) => d?.clock?.loading?.day ?? null);
+  const loadingDay = serverLoading ?? (pendingDay && pendingDay !== replayDay ? pendingDay : null);
   // The day's Runners entries: the scrubber's alert dots and the Prev/Next alert jumps.
   const replayAlerts = useReplayAlerts(token, replayDay ?? clockDay);
   // The compact replay bar's "more" sheet, remembered on this phone (a device-local preference,

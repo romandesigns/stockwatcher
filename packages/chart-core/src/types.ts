@@ -169,6 +169,14 @@ export interface Clock {
    * clocks and older servers. Carried by `replay.clock` only; a snapshot's clock keeps the last.
    */
   scope?: ReplayScope;
+  /** A seek or day switch still rebuilding; `now` stays at the old instant until it is done. */
+  loading?: ReplayLoading;
+}
+
+/** Where a replay's rebuild is headed: the day ("YYYY-MM-DD") and the instant (epoch ms). */
+export interface ReplayLoading {
+  day: string | null;
+  to: number;
 }
 
 export type ReplayScope = "chart" | "market";
@@ -331,6 +339,8 @@ export interface ClockMessage {
   clock: Clock;
   /** The replay's mode (newer servers), copied into `clock.scope` on parse (wireTime.ts). */
   scope?: ReplayScope;
+  /** The rebuild under way (newer servers), copied into `clock.loading` on parse. */
+  loading?: ReplayLoading;
 }
 
 /** A halt started, or (same start, end set) resumed. Sent to every subscriber of the symbol. */

@@ -114,10 +114,17 @@ impl ArchiveDaySource {
         if day_bounds(day).is_none() {
             return Err(format!("{day} is not a trading day"));
         }
+        // A renamed stock's day is in the archive under both tickers: replay it once.
+        let copies = m.renamed_copies();
         Ok(ArchiveDaySource {
             archive,
             day,
-            symbols: m.symbols.keys().cloned().collect(),
+            symbols: m
+                .symbols
+                .keys()
+                .filter(|s| !copies.contains(*s))
+                .cloned()
+                .collect(),
             fixture: m.fixture,
             provisional,
             scope: None,
