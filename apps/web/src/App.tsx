@@ -31,6 +31,7 @@ import { usePending } from "./feed/usePending.ts";
 import { NavToggle } from "./nav/NavToggle.tsx";
 import { SettingsButton } from "./nav/settings.tsx";
 import { usePaperTrading } from "./feed/usePaperTrading.ts";
+import { usePaperTrades } from "./feed/usePaperTrades.ts";
 import { useReplayDays } from "./feed/useReplayDays.ts";
 import { useReplayAlerts } from "./feed/useReplayAlerts.ts";
 import { useReplayPlay } from "./feed/useReplayPlay.ts";
@@ -150,6 +151,8 @@ function PracticeApp({ choice, feed }: { choice: SourceChoice; feed: ChartFeed }
   // The page's shown symbol is the selected chart's (app-state `shownSymbol`).
   useLayoutEffect(() => app.showSymbol(symbol), [app, symbol]);
   const trading = usePaperTrading(feed);
+  const pastTrades = usePaperTrades(feed, "replay");
+  const hiddenPanels = useApp((s) => s.hiddenPanels.practice);
   const replayDays = useReplayDays(clockDay);
   const dayOptions = useMemo(() => replayDayOptions(replayDays.state?.days ?? []), [replayDays.state]);
   // What the selected chart shows, for the replay bar and the tape (practice/selectedChart.ts).
@@ -331,7 +334,7 @@ function PracticeApp({ choice, feed }: { choice: SourceChoice; feed: ChartFeed }
       {/* The live dashboard's panels around the charts (DashboardPanels: the right column and the
           bottom row, each panel shown while it has items), every one on the replay market. */}
       <ScrollArea className="flex-1" viewportClassName="@container/panel flex flex-col">
-        <DashboardPanels ross={feed.ross} rocket={feed.rocket} detection={feed.detection} favorites={feed.favorites} pressure={feed.pressure} movers={feed.movers} hod={feed.hod} pending={feed.pending} onPick={pick} onEpisodePick={pickEpisode} onEpisodeClear={clearEpisode} sideColumn={PRACTICE_SIDE}>
+        <DashboardPanels ross={feed.ross} rocket={feed.rocket} detection={feed.detection} favorites={feed.favorites} pressure={feed.pressure} movers={feed.movers} hod={feed.hod} pending={feed.pending} trades={pastTrades} hidden={hiddenPanels} onPick={pick} onEpisodePick={pickEpisode} onEpisodeClear={clearEpisode} sideColumn={PRACTICE_SIDE}>
           {main}
         </DashboardPanels>
       </ScrollArea>

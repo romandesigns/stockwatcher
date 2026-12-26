@@ -113,6 +113,52 @@ export interface PaperState {
   link?: BrokerLink;
   /** From the simulator too since 2026-12-26 (an order the cash does not cover). */
   notice?: BrokerNotice | null;
+  /**
+   * The newest past trade's id in this market's log (0 = none yet): it moves when a trade closes,
+   * which is when to read `GET /api/paper/trades` again. Absent on older servers and Alpaca paper.
+   */
+  lastTradeId?: number;
+}
+
+/** One finished practice trade, flat to flat (crates/server/src/trade_log.rs). */
+export interface PaperTrade {
+  id: number;
+  symbol: string;
+  /** The opening side: `buy` = long, `sell` = short. */
+  side: OrderSide;
+  qty: number;
+  /** Epoch ms on the market's clock (a replay: the recorded day). */
+  openedAt: number;
+  closedAt: number;
+  /** Average prices, and the result in dollars. */
+  entry: number;
+  exit: number;
+  result: number;
+}
+
+/** The body of `GET /api/paper/trades`; the totals are the server's, over exactly these trades. */
+export interface PaperTrades {
+  lastId: number;
+  totals: { trades: number; wins: number; losses: number; result: number };
+  /** Newest first. */
+  trades: PaperTrade[];
+}
+
+const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+function isPaperTrade(v: unknown): v is PaperTrade {
+  if (typeof v !== "object" || v === null) return false;
+  const t = v as Partial<PaperTrade>;
+  return typeof t.symbol === "string" && (t.side === "buy" || t.side === "sell") && [t.id, t.qty, t.openedAt, t.closedAt, t.entry, t.exit, t.result].every(isNum);
+}
+
+/** Parses a past trades body, or null when it is not one. */
+export function parsePaperTrades(body: unknown): PaperTrades | null {
+  if (typeof body !== "object" || body === null) return null;
+  const { lastId, totals, trades } = body as Partial<PaperTrades>;
+  if (!isNum(lastId) || !Array.isArray(trades) || typeof totals !== "object" || totals === null) return null;
+  if (![totals.trades, totals.wins, totals.losses, totals.result].every(isNum)) return null;
+  return { lastId, totals, trades: trades.filter(isPaperTrade) };
 }
 
 export interface PaperFill {

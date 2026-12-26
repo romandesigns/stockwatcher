@@ -197,7 +197,7 @@ fn json_len(v: &Value) -> usize {
 
 /// Temp file, fsync, rename over the old file, fsync the directory (Unix; Windows has no
 /// directory handle to sync and NTFS journals the rename).
-fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let tmp = dir.join(format!("{name}.tmp"));
     {
         let mut f = std::fs::File::create(&tmp)?;

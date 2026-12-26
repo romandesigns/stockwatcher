@@ -139,6 +139,17 @@ describe("app store: synced state", () => {
     expect(r.s().themePref).toBe("dark");
   });
 
+  test("a panel is hidden per page, on every device; what this build does not know is kept", () => {
+    const r = rig();
+    expect(r.s().hiddenPanels).toEqual({ dashboard: [], practice: [] });
+    r.remote(APP_NS.panels, { practice: { hidden: ["hot", "hot", 7, "fromNewerBuild"], order: ["a"] }, extra: 1 });
+    expect(r.s().hiddenPanels).toEqual({ dashboard: [], practice: ["hot", "fromNewerBuild"] });
+    r.s().setPanelShown("dashboard", "halt", false);
+    r.s().setPanelShown("practice", "hot", true);
+    expect(r.s().hiddenPanels).toEqual({ dashboard: ["halt"], practice: ["fromNewerBuild"] });
+    expect(r.sync.get(APP_NS.panels)).toEqual({ dashboard: { hidden: ["halt"] }, practice: { hidden: ["fromNewerBuild"], order: ["a"] }, extra: 1 });
+  });
+
   test("this device's unconfirmed edit stays on top of a remote change (the engine's rule, seen through the store)", () => {
     const r = rig();
     r.s().setTradeQty(1000);

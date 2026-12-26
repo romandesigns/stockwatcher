@@ -215,6 +215,11 @@ pub struct PaperState {
     /// The latest refusal in words, for a one-time toast (the Alpaca route's field, same shape).
     /// The caller's: it carries a wall-clock time, and this crate has no clock.
     pub notice: Option<NoticeWire>,
+    /// The newest finished round trip's id in this market's trade log (0 = none yet). It moves when
+    /// a trade closes, so a client knows when to read `GET /api/paper/trades` again. The caller's,
+    /// like `notice`: the log is kept outside this crate.
+    #[serde(rename = "lastTradeId", skip_serializing_if = "Option::is_none")]
+    pub last_trade_id: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -345,6 +350,7 @@ impl Broker {
                 .collect(),
             fills: self.fills().map(|(f, r)| FillWire::new(f, r)).collect(),
             notice: None,
+            last_trade_id: None,
         }
     }
 }

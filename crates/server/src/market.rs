@@ -919,6 +919,8 @@ pub(crate) struct Inner {
     /// The one paper account (single-user app). Never locked while `core` is held, or the other
     /// way round, so the two locks cannot deadlock.
     paper: Mutex<Broker>,
+    /// What it finished, which no reset touches ([`crate::trade_log`]). Locked inside `paper`.
+    trades: crate::trade_log::TradeLog,
     /// Beside it: the latest refusal, and part fills not broadcast yet ([`PaperDesk`]).
     paper_desk: Mutex<PaperDesk>,
     /// Quotes for the simulator's spread ([`Market::paper_submit`]). None: prints alone.
@@ -1450,6 +1452,7 @@ impl Market {
             bin: ChartEngine::default().config().profile_bin,
             band,
             paper: Mutex::new(Broker::new()),
+            trades: crate::trade_log::TradeLog::default(),
             paper_desk: Mutex::new(PaperDesk::default()),
             paper_quotes: std::sync::OnceLock::new(),
             paper_route: std::sync::RwLock::new(None),
@@ -4994,7 +4997,10 @@ impl Market {
     /// its progress goes out at most every [`PAPER_PROGRESS`], anything else at once.
     fn paper_print(&self, symbol: &str, price: Price, size: u64, t: i64) {
         let mut paper = self.0.paper.lock().expect("paper lock");
-        let out = paper.on_trade(symbol, price, size, t);
+        let mut out = paper.on_trade(symbol, price, size, t);
+        // Before the state goes out: it names the newest trade, and clients then ask for it.
+        let closed = !out.trades.is_empty();
+        self.0.trades.record(std::mem::take(&mut out.trades));
         let mut desk = self.0.paper_desk.lock().expect("paper desk lock");
         if let Some(id) = &out.short {
             desk.notice = Some(paper_notice("Order stopped", id));
@@ -5005,7 +5011,7 @@ impl Market {
         // Checked on every print of any stock, so the last part of a fill is never left unsent.
         let due = desk.unsent.is_some_and(|s| s.elapsed() >= PAPER_PROGRESS);
         let progress = out.finished.is_empty() && out.fills.len() == 1 && !out.settled;
-        if due || (out.changed && !progress) {
+        if due || closed || (out.changed && !progress) {
             desk.unsent = None;
             drop(desk);
             self.publish_paper(&paper, &out.finished);
@@ -5026,7 +5032,13 @@ impl Market {
         if let Some(n) = &mut state.notice {
             n.fresh = (0..=PAPER_NOTICE_FRESH_MS).contains(&(now - n.at));
         }
+        state.last_trade_id = Some(self.0.trades.last_id());
         serde_json::to_string(&state).expect("paper state serializes")
+    }
+
+    /// This market's past practice trades.
+    pub fn trades(&self) -> &crate::trade_log::TradeLog {
+        &self.0.trades
     }
 
     /// Broadcasts the current `paper.state`, then one `paper.fill` per finished order. Called with the

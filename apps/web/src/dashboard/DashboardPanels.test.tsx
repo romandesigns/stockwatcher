@@ -54,10 +54,11 @@ interface Channels {
   d?: DetectionState;
   p?: PressureChannel;
   q?: MoversChannel;
+  hidden?: string[];
 }
-const render = ({ r, k, d, p, q }: Channels, side?: SideColumn) =>
+const render = ({ r, k, d, p, q, hidden }: Channels, side?: SideColumn) =>
   renderToStaticMarkup(
-    <DashboardPanels ross={r && (channel(r) as RossChannel)} rocket={k && (channel(k) as RocketChannel)} detection={d && (channel(d) as DetectionChannel)} pressure={p} movers={q} onPick={() => {}} onEpisodePick={() => {}} sideColumn={side}>
+    <DashboardPanels ross={r && (channel(r) as RossChannel)} rocket={k && (channel(k) as RocketChannel)} detection={d && (channel(d) as DetectionChannel)} pressure={p} movers={q} hidden={hidden} onPick={() => {}} onEpisodePick={() => {}} sideColumn={side}>
       <div data-testid="charts" />
     </DashboardPanels>,
   );
@@ -118,6 +119,15 @@ describe("dashboard layout: right column and bottom row (owner, 2026-10-30)", ()
     expect(slots(html)).toEqual(["signals", "gainers", "ross", "hot"]);
     const off = render({ ...everything(), d: { ...EMPTY_DETECTION, enabled: false } });
     expect(slots(off)).not.toContain("signals");
+  });
+
+  test("a panel switched off in Settings gives its space back; with every one off the group closes", () => {
+    const some = render({ ...everything(), hidden: ["hot", "signals"] });
+    expect(slots(some)).toEqual(["gainers", "ross", "rocket", "halt"]);
+    const side = render({ ...everything(), hidden: ["signals", "gainers"] });
+    expect(group(side, "side")).toBe("closed");
+    expect(side).toContain("--side-w:0px");
+    expect(group(side, "bottom")).toBe("open");
   });
 
   test("an odd group's lone last panel spans the pair when stacked; an even one does not", () => {

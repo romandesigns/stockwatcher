@@ -248,6 +248,16 @@ async fn serve(config: Config) -> std::io::Result<()> {
         .replay
         .restore_scope(config.data_dir.join("replay-scope"))
         .await;
+    // Past practice trades, one file per market. Not fatal: without the file they are kept in memory.
+    for (market, name) in [(&markets.live, "live"), (&markets.replay, "replay")] {
+        let file = config
+            .data_dir
+            .join("paper-trades")
+            .join(format!("{name}.json"));
+        if let Err(e) = market.trades().keep_in(file) {
+            tracing::error!(market = name, error = %e, "past trades will not survive a restart");
+        }
+    }
     // The Ross Panel's news switch before anything is restored or decided: a restore is adopted
     // only into a board under the same panel policy, so the follower below must not be the
     // first to set it.

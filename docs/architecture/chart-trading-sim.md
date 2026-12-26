@@ -151,6 +151,15 @@ fill or trigger anything.
   Orders cannot survive the tape being rewritten under them. `step`, `play`, `pause` and `speed` do not
   reset it.
 - State lives only in memory. A server restart is a reset.
+- **Finished trades outlive all of that** (owner, 2026-12-26; `crates/server/src/trade_log.rs`). The
+  broker builds round trips from its own fills (`paper-broker` `trades.rs`: flat to flat, added to
+  and sold in parts is one trade, a fill crossing zero closes one and opens the next), and each
+  market keeps its newest 500 in `DATA_DIR/paper-trades/{live,replay}.json`, never mixed. A
+  position still open at a reset is not a trade, and what was already sold of it is not listed.
+  `GET /api/paper/trades?source=` returns them newest first with totals over exactly those;
+  `paper.state.lastTradeId` moves when one closes, so clients read again then and never poll. The
+  practice page's Trades panel shows the replay's; the live log is written but not shown yet.
+  `paper.reset` leaves the log alone too.
 - The account starts with $100,000 and has no margin ("Realism").
 
 ## Bracket orders (position tool, 2026-10-17)

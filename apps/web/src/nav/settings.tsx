@@ -4,11 +4,12 @@ import { useState } from "react";
 import { getAppStore, useApp } from "../state/store.ts";
 import { runnersNotifySection } from "../notify/runnersSection.tsx";
 import { tradingAccountSection } from "./tradingAccount.tsx";
+import { panelsSection } from "../dashboard/panelsSection.tsx";
 import { appearanceSection } from "../theme/appearanceSection.tsx";
 import { helpSection } from "../help/helpSection.tsx";
 
 /**
- * The app's one Settings dialog (Trading, Runners, Chart, Drawing and Appearance tabs; the Data tab that let
+ * The app's one Settings dialog (Trading, Runners, Panels, Chart, Drawing and Appearance tabs; the Data tab that let
  * the dashboard read replay went 2026-11-23: the dashboard is live only), rendered once by the Shell so every page
  * shares it. Opened from the rail's footer on wider screens, from a page header's gear on a phone
  * layout (no rail there). Open state is the store's `settingsOpen`.
@@ -22,7 +23,8 @@ export function AppSettingsDialog() {
   const liveAccount = useApp((s) => s.tradingAccount.live);
   const brokerStatus = useApp((s) => s.brokerStatus);
   const themePref = useApp((s) => s.themePref);
-  return <SettingsDialog open={open} onOpenChange={app.setSettingsOpen} persistKey="sw-settings" sections={[tradingAccountSection(liveAccount, brokerStatus, app.setLiveAccount), runnersNotifySection(), chartSettingsSection(chartSettings, app.setChartSettings, indicators), drawingSettingsSection(drawingSettings, app.setDrawingSettings), appearanceSection(themePref, app.setThemePref), helpSection(() => app.setSettingsOpen(false))]} />;
+  const hiddenPanels = useApp((s) => s.hiddenPanels);
+  return <SettingsDialog open={open} onOpenChange={app.setSettingsOpen} persistKey="sw-settings" sections={[tradingAccountSection(liveAccount, brokerStatus, app.setLiveAccount), runnersNotifySection(), panelsSection(hiddenPanels, app.setPanelShown), chartSettingsSection(chartSettings, app.setChartSettings, indicators), drawingSettingsSection(drawingSettings, app.setDrawingSettings), appearanceSection(themePref, app.setThemePref), helpSection(() => app.setSettingsOpen(false))]} />;
 }
 
 /**
