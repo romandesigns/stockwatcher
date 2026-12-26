@@ -286,7 +286,7 @@ mod tick_phase_tests {
 /// | `XFLOAT_LIVE` | `1` | live market with `ROCKET_WATCH`: research v2's x-float-1 "rotation ignition" (`crate::xfloat_live`): its own notice kind `v2.xfloat` beside production (push/desktop switch `xFloat`, on by default; runtime switch `detectors."x-float-1"`, no restart). Needs `STOCK_CONTEXT` for the float; `0` turns it off |
 /// | `GAP_CTX_LIVE` | `1` | live market with `ROCKET_WATCH`: the v2 finalists x-gap-1 (`v2.xgap`, switch `xGap`) and x-ctx-1 (`v2.xctx`, switch `xCtx`), both on by default (`crate::gap_ctx`); they also write the per-session time-of-day baselines under `ARCHIVE_ROOT/tod/`. Held without a restart by the synced `detectors` settings (`{"x-gap-1": {"on": false}}`); `0` removes them |
 /// | `RW2_LIVE` | `1` | live market with `ROCKET_WATCH`: the v2 rework-2 finalists rw2-vwapr-1 "VWAP reclaim" (`v2.vwapr`, switch `vwapReclaim`) and rw2-level-1 "20-day high break" (`v2.level`, switch `levelBreak`), both on by default (`crate::rw2_live`); they read x-gap-1's time-of-day files (so need `GAP_CTX_LIVE`) and write the per-session HI20 presence under `ARCHIVE_ROOT/rw2/`. Held without a restart by the synced `detectors` settings (`{"rw2-vwapr-1": {"on": false}}`); `0` removes them |
-/// | `HOD_SCANNER` | `1` | live market with `ROCKET_WATCH`: the HOD Momentum scanner (`crate::hod`): a row for every new high of day that matches one of its categories, to the HOD panel only (`hod.subscribe`); no notice, push or alert. Held without a restart by the synced `detectors` settings (`{"hod-1": {"on": false}}`); `0` removes it |
+/// | `HOD_SCANNER` | `1` | with `ROCKET_WATCH`: the HOD Momentum scanner (`crate::hod`): a row for every new high of day that matches one of its categories, to the HOD panel only (`hod.subscribe`); no notice, push or alert. Held without a restart by the synced `detectors` settings (`{"hod-1": {"on": false}}`); `0` removes it |
 /// | `PENDING_CARD` | `1` | live market with `ROCKET_WATCH`: the News pending card (`crate::pending`): one card per T1 (news pending) halt in the band, walked from the halt through the news and the resumption to the reopen, to the card's clients only (`pending.subscribe`); `0` removes it |
 /// | `PREWATCH` | `1` | live market with `ROCKET_WATCH` and `GAP_CTX_LIVE`: the pre-open Watch card (`crate::prewatch`): 04:00–09:30 ET, stocks matching the AKAN profile B (gap, pre-market volume vs float, float, a recent +50 % day), to the card's clients only (`prewatch.subscribe`); no notice, sound or push. Needs `STOCK_CONTEXT` for the float; `0` removes it |
 /// | `PENDING_GRACE_SECS` | `120` | how long a resumed News pending card stays before it is removed (0..=3600) |
@@ -1760,11 +1760,10 @@ impl Market {
         self.0.core().rocket.enable_rw2();
     }
 
-    /// Live: turns on the HOD Momentum scanner (`crate::hod`) with `archive` for its daily facts
-    /// and ledger. Call after `set_rocket_watch` (it ticks on the Runners board's clock). A
-    /// replay never calls this.
+    /// Turns on the HOD Momentum scanner (`crate::hod`) with `archive` for its daily facts and,
+    /// live, its ledger. Call after `set_rocket_watch` (it ticks on the Runners board's clock).
     pub fn enable_hod(&self, archive: Archive) {
-        if !self.0.rocket_on.load(Ordering::Relaxed) || self.0.mode != ClockMode::Live {
+        if !self.0.rocket_on.load(Ordering::Relaxed) {
             return;
         }
         let _ = self.0.hod_archive.set(archive);
@@ -1980,7 +1979,8 @@ impl Market {
         let Some(archive) = self.0.hod_archive.get().cloned() else {
             return;
         };
-        if !ledger.is_empty() {
+        // The ledger is what live showed: a replayed day never adds to it.
+        if !ledger.is_empty() && self.0.mode == ClockMode::Live {
             let root = archive.root().to_path_buf();
             std::thread::spawn(move || {
                 if let Err(e) = crate::hod::append_ledger(&root, &ledger) {
@@ -1998,6 +1998,39 @@ impl Market {
                 market.0.core().hod.set_table(table);
             });
         }
+    }
+
+    /// The replayed day's facts for the HOD scanner, before the rebuild that needs them. Blocking,
+    /// like the evidence beside it: read on a thread, the first highs would be decided without.
+    fn load_hod_facts(&self, day: Option<NaiveDate>) {
+        let (Some(day), Some(archive)) = (day, self.0.hod_archive.get()) else {
+            return;
+        };
+        if !self.0.core().hod.needs_table(day) {
+            return;
+        }
+        let table = crate::hod::load_table(archive, &crate::hod::Policy::shipped(), day);
+        self.0.core().hod.set_table(table);
+    }
+
+    /// Decides the new highs a replay's rebuild has run over, as the Runners pass (refused while
+    /// rebuilding) would have at that second.
+    fn tick_hod_rebuilding(core: &mut Core, ns: i64) {
+        if !core.hod.due(ns) {
+            return;
+        }
+        let Core {
+            hod,
+            quotes,
+            context,
+            ..
+        } = core;
+        hod.tick(ns, |s| crate::hod::Inputs {
+            c1: quotes.get(s).and_then(|r| r.prev_close).map(|p| p.to_f64()),
+            float: context.as_ref().and_then(|cx| cx.float_shares(s)),
+            tod5_base: None,
+        });
+        hod.take_ledger();
     }
 
     /// Loads a trading date's rw2 table (`crate::rw2_live::load_table`) on a blocking thread,
@@ -3153,7 +3186,7 @@ impl Market {
         } else if mode == ClockMode::Live && !cfg.prewatch {
             tracing::info!("prewatch: off (PREWATCH=0)");
         }
-        if mode == ClockMode::Live && cfg.rocket_watch && cfg.hod_scanner {
+        if cfg.rocket_watch && cfg.hod_scanner {
             market.enable_hod(archive.clone());
         } else if mode == ClockMode::Live && !cfg.hod_scanner {
             tracing::info!("hod: off (HOD_SCANNER=0)");
@@ -4451,6 +4484,9 @@ impl Market {
                             core.rocket.apply_trade(t, counted);
                             core.zones.apply_trade(t, counted);
                             core.mp5.apply_trade(t, counted);
+                            if core.rebuilding && self.0.mode == ClockMode::Replay {
+                                Self::tick_hod_rebuilding(&mut core, t.event_ts.0);
+                            }
                             core.hod.apply_trade(t, counted);
                             self.wake_rocket(t.event_ts.0);
                             if let (Some(closes), Some(cx)) =
@@ -4621,6 +4657,9 @@ impl Market {
                 if self.0.evidence_due.swap(false, Ordering::Relaxed) {
                     self.load_evidence(self.info().and_then(|i| i.day));
                 }
+                if self.0.mode == ClockMode::Replay {
+                    self.load_hod_facts(self.info().and_then(|i| i.day));
+                }
                 self.0
                     .detection_error_recovery
                     .store(false, Ordering::Relaxed);
@@ -4642,8 +4681,11 @@ impl Market {
                     chart_context.clear_computed();
                     // rw-mp5-1's shares are the live day's (a replay never turns it on): kept.
                     let mp5 = std::mem::take(&mut core.mp5);
-                    // So are the HOD scanner's (live only too).
-                    let hod = std::mem::take(&mut core.hod);
+                    // So are the HOD scanner's live; a replay runs its day over.
+                    let mut hod = std::mem::take(&mut core.hod);
+                    if self.0.mode == ClockMode::Replay {
+                        hod = hod.restart();
+                    }
                     let pending = std::mem::take(&mut core.pending);
                     let chart_watch = std::mem::take(&mut core.chart_watch);
                     *core = Core::new(closes, self.luld_inputs());
@@ -4711,6 +4753,11 @@ impl Market {
                         // compared with) belongs to a partial engine that the rebuild's
                         // increments, which the study does not follow, have since moved past.
                         core.chart_context.clear_computed();
+                        // And the scanner's rows of the rebuild: they are in its snapshot.
+                        if self.0.mode == ClockMode::Replay {
+                            Self::tick_hod_rebuilding(&mut core, now.0);
+                            core.hod.take_update();
+                        }
                     }
                     (core.seq, resync)
                 };

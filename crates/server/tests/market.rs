@@ -3745,3 +3745,85 @@ async fn a_scope_value_that_is_not_chart_or_market_is_refused() {
     let (_, v) = get(&s.app, "/api/replay/state").await;
     assert_eq!(v["scope"], json!({"mode": "market"}));
 }
+
+/// The HOD scanner runs on the replay clock: a seek lists the highs it ran over at their own
+/// time, and going back leaves none from the future.
+#[tokio::test]
+async fn the_hod_scanner_follows_the_replay_clock() {
+    use market_archive::{Archive, ArchiveConfig, FsyncPolicy, fixture};
+    let day = chrono::NaiveDate::from_ymd_opt(2026, 10, 15).unwrap();
+    let s = stack_prepared(&[("REPLAY_AUTOPLAY", "0")], move |root| {
+        let archive = Archive::new(ArchiveConfig {
+            root: root.to_path_buf(),
+            retention_days: 0,
+            min_free_bytes: 0,
+        });
+        let smpl = ["SMPL".to_string()];
+        fixture::write_fixture_day(&archive, day, &smpl, fixture::DEFAULT_SEED).unwrap();
+        // SQZ: a minute apart, flat to 10:00, then 2 % a minute to 11:20 (a 10 % squeeze).
+        let mut w = archive.writer(day, "SQZ", FsyncPolicy::OnFinalize).unwrap();
+        for m in 0..260u32 {
+            let ts = market_events::session::et(day, 7 + m / 60, m % 60, 0, 0).unwrap();
+            let cents = 200.0 * 1.02f64.powi(m.saturating_sub(180) as i32);
+            let px = market_events::Price::from_cents(cents as i64);
+            let t = market_events::Trade::new("SQZ", ts, px, 1000, u64::from(m) + 1)
+                .with_exchange("Q")
+                .with_tape(market_events::Tape::C)
+                .with_source(market_events::Source::Fixture);
+            w.append(&market_events::MarketEvent::Trade(t)).unwrap();
+        }
+        archive.commit(day, w.finalize().unwrap()).unwrap();
+        // Thirty quiet sessions before it, and a wild bar of the day itself: the facts must come
+        // from the former only (with the latter's volume nothing would reach its rel vol).
+        let mut d = day.succ_opt().unwrap();
+        for n in 0..32 {
+            d = market_events::session::previous_trading_day(d);
+            let v = if n == 0 { 100_000_000 } else { 10_000 };
+            let bars = json!({
+                "schema": market_archive::daily_bars::DAILY_BARS_SCHEMA, "date": d.to_string(),
+                "adjustment": "raw", "bars": {"SQZ": {"h": 2.0, "c": 2.0, "v": v}},
+                "no_bar": [], "fetches": [],
+            });
+            let bars = serde_json::from_value(bars).unwrap();
+            archive.write_raw_bars(&bars).unwrap();
+        }
+    })
+    .await;
+    let mut ws = connect(&s.url).await;
+    wait_for_replay(&mut ws).await;
+    send(&mut ws, json!({"type":"hod.subscribe"})).await;
+    let first = next(&mut ws, is("hod.snapshot")).await;
+    assert_eq!(
+        (&first["enabled"], &first["on"]),
+        (&json!(true), &json!(true))
+    );
+    let mut counts = Vec::new();
+    for hm in ["11:30", "10:00", "11:30"] {
+        let to = format!("2026-10-15T{hm}:00-04:00");
+        let to = chrono::DateTime::parse_from_rfc3339(&to)
+            .unwrap()
+            .timestamp_millis();
+        send(
+            &mut ws,
+            json!({"type":"replay.control","action":"seek","value":to}),
+        )
+        .await;
+        let snap = next(&mut ws, is("hod.snapshot")).await;
+        let rows = snap["rows"].as_array().unwrap();
+        assert_eq!(snap["complete"], true);
+        assert_eq!(snap["date"], "2026-10-15");
+        assert!(rows.iter().all(|r| r["t"].as_i64().unwrap() <= to));
+        counts.push(rows.clone());
+    }
+    assert!(counts[1].is_empty() && counts[0].len() > 2, "{counts:?}");
+    let key = |v: &Vec<Value>| {
+        v.iter()
+            .map(|r| (r["sym"].clone(), r["t"].clone(), r["cats"].clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        key(&counts[0]),
+        key(&counts[2]),
+        "the same day, the same rows"
+    );
+}

@@ -297,7 +297,9 @@ async fn serve(config: Config) -> std::io::Result<()> {
         vec![markets.live.clone(), markets.replay.clone()],
     );
     // The HOD scanner's runtime switch (`detectors` -> hod-1, crate::hod), no restart.
-    stockwatcher_server::hod::follow(settings.clone(), markets.live.clone());
+    for market in [&markets.live, &markets.replay] {
+        stockwatcher_server::hod::follow(settings.clone(), market.clone());
+    }
     // The Ross Panel's "require a news catalyst" switch (`detectors` -> ross-require-news,
     // ross-panel-v1 on / v2 off), on both markets: a replayed day's panel follows the same rule.
     stockwatcher_server::context::follow_news_switch(

@@ -52,6 +52,15 @@
 //! the volume start from the restart: rows can be a new high only since then. The snapshot carries
 //! `complete: false` and `since_ns`, and the panel says so. A deploy before 04:00 ET is whole.
 //!
+//! # Replay
+//!
+//! The practice market runs the same scanner on the recorded day (2026-12-26), so a trader can
+//! train on it: the facts are read for the replayed day (only bars before it) when the day loads,
+//! and a seek or a day load decides the highs it runs over second by second at their own time
+//! ([`HodScanner::due`]), so the panel at 10:15 lists what live listed by 10:15. A backward seek
+//! starts the day over ([`HodScanner::restart`]). It writes no ledger, and rel vol 5 min is empty:
+//! rw-mp5-1's table is live only.
+//!
 //! # Ledger
 //!
 //! One JSON line per row (`ARCHIVE_ROOT/hod/<date>.jsonl`): the detector id, policy version and
@@ -193,6 +202,8 @@ pub struct HodScanner {
     runtime_on: bool,
     policy: Arc<Policy>,
     policy_sha: String,
+    /// The event second the last [`Self::due`] answered yes for.
+    due_sec: i64,
     day: Option<Day>,
     started_at: Option<i64>,
     syms: HashMap<String, logic::Sym>,
@@ -229,6 +240,7 @@ impl HodScanner {
             runtime_on: true,
             policy: Arc::new(Policy::shipped()),
             policy_sha: sha256_hex(logic::POLICY_JSON),
+            due_sec: i64::MIN,
             day: None,
             started_at: None,
             syms: HashMap::new(),
@@ -245,7 +257,7 @@ impl HodScanner {
         }
     }
 
-    /// Turns it on (live market with `HOD_SCANNER`, the default; a replay never does).
+    /// Turns it on (with `HOD_SCANNER`, the default).
     pub fn enable(&mut self) {
         self.on = true;
     }
@@ -256,6 +268,34 @@ impl HodScanner {
 
     pub fn set_runtime_on(&mut self, on: bool) {
         self.runtime_on = on;
+    }
+
+    /// The scanner as it was before its first print, switches and facts kept: a replay's rebuild
+    /// runs the day over.
+    pub fn restart(self) -> Self {
+        HodScanner {
+            on: self.on,
+            runtime_on: self.runtime_on,
+            policy: self.policy,
+            policy_sha: self.policy_sha,
+            table_asked: self.table.as_ref().and_then(|t| t.date),
+            table: self.table,
+            ..HodScanner::new()
+        }
+    }
+
+    /// The facts of `date` are not loaded (and it is on, so they are needed).
+    pub fn needs_table(&self, date: NaiveDate) -> bool {
+        self.on && self.table.as_ref().is_none_or(|t| t.date != Some(date))
+    }
+
+    /// Whether a rebuild, which has no Runners pass to tick it, should tick now: once per second
+    /// of the prints it runs over.
+    pub fn due(&mut self, ns: i64) -> bool {
+        let sec = ns.div_euclid(logic::SEC);
+        let due = self.on && sec > self.due_sec;
+        self.due_sec = self.due_sec.max(sec);
+        due
     }
 
     pub fn policy(&self) -> &Policy {

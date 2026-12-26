@@ -853,6 +853,24 @@ struct HodSub {
     _guard: crate::market::HodGuard,
     /// Set by `filtered: true`: which rows it gets (crate::hod::filter).
     view: Option<crate::hod::filter::View>,
+    filtered: bool,
+}
+
+/// Sends a fresh `hod.snapshot`, filtered to the person's categories if the connection asked.
+async fn send_hod_snapshot(
+    socket: &mut WebSocket,
+    market: &Market,
+    settings: &crate::settings::Settings,
+    q: &mut HodSub,
+) -> bool {
+    q.view = None;
+    let frame = if q.filtered {
+        let setting = settings.get(crate::hod::filter::NS).await;
+        filtered_hod(q, market, setting.map(|(_, v)| v).as_ref())
+    } else {
+        market.hod_snapshot()
+    };
+    send_text(socket, frame).await
 }
 
 /// Starts `q`'s filtered view at the setting as stored and returns the snapshot that begins it.
@@ -1996,6 +2014,9 @@ async fn session(mut socket: WebSocket, state: AppState) {
                             }) && (match detection.as_mut() {
                                 Some(q) => send_detection_snapshot(&mut socket, &market, q).await,
                                 None => true,
+                            }) && (match hod.as_mut() {
+                                Some(q) => send_hod_snapshot(&mut socket, &market, &settings, q).await,
+                                None => true,
                             }) && resend_searches(&mut socket, &market, &mut searches).await
                                 && send_snapshots(&mut socket, &market, &mut subs).await
                         }
@@ -2887,16 +2908,11 @@ async fn session(mut socket: WebSocket, state: AppState) {
                     Ok(ClientMessage::HodSubscribe { filtered }) => {
                         let q = hod.get_or_insert_with(|| HodSub {
                             _guard: market.hod_subscribe(),
+                            filtered,
                             view: None,
                         });
-                        q.view = None;
-                        let frame = if filtered {
-                            let setting = settings.get(crate::hod::filter::NS).await;
-                            filtered_hod(q, &market, setting.map(|(_, v)| v).as_ref())
-                        } else {
-                            market.hod_snapshot()
-                        };
-                        if !send_text(&mut socket, frame).await {
+                        q.filtered = filtered;
+                        if !send_hod_snapshot(&mut socket, &market, &settings, q).await {
                             break;
                         }
                         None

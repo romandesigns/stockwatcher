@@ -8,8 +8,9 @@ export interface OffPanel {
 
 /**
  * The live dashboard's panels that are still off on the replay market, from their own snapshots
- * (`enabled: false` there): HOD Momentum and News pending read evidence on the wall clock today
- * (replay parity plan, Phase 3). Unknown until the snapshot arrives, so nothing is listed early.
+ * (`enabled: false` there): News pending reads the news as the live log delivers it, and a replay
+ * has the whole day's at once, so its cards would know the future. HOD Momentum runs on a replay
+ * since 2026-12-26 and is listed only for an older server. Unknown until the snapshot arrives, so nothing is listed early.
  * When a later phase turns one on for replay, it leaves this list by itself.
  */
 export function offPanels(hod: Pick<HodState, "connected" | "enabled" | "available">, pending: Pick<PendingState, "snapshot" | "enabled" | "available">): OffPanel[] {

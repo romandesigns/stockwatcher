@@ -182,8 +182,8 @@ async fn a_replay_connection_gets_practice_notices_and_a_live_one_never_does() {
 }
 
 /// The practice page reads every dashboard panel from the replay market: each panel's
-/// subscription is answered with its snapshot on a replay connection (HOD Momentum and News
-/// pending answer too, as "not enabled" on a replay: the page labels them "Not in practice yet").
+/// subscription is answered with its snapshot on a replay connection (News pending answers too,
+/// as "not enabled" on a replay: the page labels it "Not in practice yet").
 #[tokio::test]
 async fn every_dashboard_panel_answers_on_a_replay_connection() {
     let s = stack().await;
@@ -207,9 +207,12 @@ async fn every_dashboard_panel_answers_on_a_replay_connection() {
     ] {
         send(&mut ws, json!({"type": sub})).await;
         let got = next(&mut ws, |m| m["type"] == snap).await;
-        if snap == "hod.snapshot" || snap == "pending.snapshot" {
-            // Live only until their evidence reads go through the replay clock (Phase 3).
-            assert_eq!(got["enabled"], false, "{got}");
+        match snap {
+            "hod.snapshot" => assert_eq!(got["enabled"], true, "{got}"),
+            // Live only: a replay delivers the day's news all at once, so a card would know a
+            // story before it was published.
+            "pending.snapshot" => assert_eq!(got["enabled"], false, "{got}"),
+            _ => {}
         }
     }
 }

@@ -33,10 +33,10 @@ function useChannel<S>(channel: { get(): S; subscribe(cb: () => void): () => voi
  * The dashboard's cards for the practice screen (the Chart tab; replay parity plan Phase 1, owner
  * 2026-11-23), in the dashboard's own order (DashboardScreen.tsx), every one on the REPLAY
  * connection the chart uses. A tapped row loads its ticker into the practice chart (`onPick`),
- * never the live dashboard. Each card hides while it has 0 items; HOD Momentum and News pending
- * do not run on the replay clock yet, which an ⓘ says rather than two empty cards (owner's Fold,
- * 2026-12-20: the full sentence was a paragraph on top of the cards; a tap reads it out now, the
- * Bursts ⓘ's way).
+ * never the live dashboard. Each card hides while it has 0 items. HOD Momentum runs on the replay
+ * clock since 2026-12-26; News pending does not (the whole day's news is known at the start), which
+ * an ⓘ says rather than an empty card (owner's Fold, 2026-12-20: the full sentence was a paragraph
+ * on top of the cards; a tap reads it out now, the Bursts ⓘ's way).
  */
 export function PracticePanels({ feed, onPick, reducedMotion, style }: { feed: MobileFeed; onPick: (symbol: string) => void; reducedMotion: boolean; style?: object }) {
   useThemeVersion();
