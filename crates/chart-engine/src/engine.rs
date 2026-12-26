@@ -206,11 +206,19 @@ const VENUE_INLINE: usize = 22;
 /// drains a symbol that has gone quiet.
 const RELEASE_PER_PRINT: usize = 4;
 
-/// Symbols whose earlier date is dropped per clock advance and per print
-/// (`ChartEngine::drain_prior_drops`): a whole market (~13,700 symbols) is through in about two
-/// minutes of the session at one advance a second, each advance doing ~1/100 of the work.
-const PRIOR_DROPS_PER_ADVANCE: usize = 128;
-const PRIOR_DROPS_PER_PRINT: usize = 1;
+/// Symbols whose earlier date is dropped per clock advance, from [`PRIOR_DROPS_AFTER_OPEN`] on
+/// (`ChartEngine::drain_prior_drops`): a whole market (~13,700 symbols) is through in about ten
+/// minutes at one advance a second.
+const PRIOR_DROPS_PER_ADVANCE: usize = 24;
+/// How long after a trading date's regular open its symbols start dropping the earlier date.
+///
+/// They used to start at 09:30:00 and to go one per print as well. A symbol's earlier date is
+/// memory nothing has read since the evening before, and each drop cost the live ingest 1-10 ms
+/// on the VPS instead of microseconds, so the opening flood itself paid for the whole market:
+/// about 1,400 of the first prints took over a millisecond, the ingest stood nearly still for its
+/// first ten seconds and every alert of the first two minutes was 23-52 s late, on every session
+/// of 2026-12-03..24. By 09:35 the flood is over, and prints pay nothing at any time.
+const PRIOR_DROPS_AFTER_OPEN: i64 = 300 * market_events::time::NANOS_PER_SEC;
 const RELEASE_PER_DEADLINE: usize = 64;
 
 impl Venue {
@@ -1280,7 +1288,7 @@ pub struct ChartEngine {
     /// interval to finalize, never every symbol.
     pending: BinaryHeap<Reverse<(i64, String)>>,
     /// Symbols whose earlier trading date is due to go, oldest first; drained a few per clock
-    /// advance and per print (`drain_prior_drops`), never all at the open.
+    /// advance (`drain_prior_drops`), after the open's flood.
     drop_queue: VecDeque<String>,
     /// The previous closes and listing venues the LULD model needs (`None`: the model falls back
     /// to the first reference and any venue's official open; see [`crate::luld`]).
@@ -1551,7 +1559,7 @@ impl ChartEngine {
                 self.drop_queue.push_back(st.symbol.clone());
             }
         }
-        self.drain_prior_drops(PRIOR_DROPS_PER_ADVANCE);
+        self.drain_prior_drops(now);
         out
     }
 
@@ -1582,30 +1590,39 @@ impl ChartEngine {
         });
     }
 
-    /// Drops the earlier trading date of up to `n` queued symbols.
+    /// Drops the earlier trading date of up to [`PRIOR_DROPS_PER_ADVANCE`] queued symbols, once
+    /// `now` is [`PRIOR_DROPS_AFTER_OPEN`] past the open that made them due.
     ///
     /// At 09:30 every symbol's earlier date becomes due in the same clock advance. Dropping them
     /// all there held the server's core lock for 27.6 s on 2026-11-24 (production, after a
     /// restart the evening before restored the previous day): that day was memory nothing had
     /// read all night, and a whole market of it had to be read back in to find the date boundary
     /// and copy today's buckets out. Replayed with that memory pushed out to swap, the advance
-    /// took 13.1 s (binary search alone: 7.6 s) against 0.16 s when warm. Queued and drained a
-    /// few per advance and per print, the cost is spread over the first minutes of the session;
-    /// until a symbol's turn its earlier date simply stays, as it does all pre-market, which every
-    /// reader already handles (the 1h chart's earlier sessions start before the engine's first
-    /// date: `prior_sessions::prepend`).
-    fn drain_prior_drops(&mut self, n: usize) {
-        for _ in 0..n {
-            let Some(sym) = self.drop_queue.pop_front() else {
+    /// took 13.1 s (binary search alone: 7.6 s) against 0.16 s when warm. So they are queued, and
+    /// drained a few per advance after the open's flood is over; until a symbol's turn its earlier
+    /// date simply stays, as it does all pre-market, which every reader already handles (the 1h
+    /// chart's earlier sessions start before the engine's first date: `prior_sessions::prepend`).
+    fn drain_prior_drops(&mut self, now: i64) {
+        for _ in 0..PRIOR_DROPS_PER_ADVANCE {
+            let Some(sym) = self.drop_queue.front() else {
                 break;
             };
-            let Some(st) = self.symbols.get_mut(&sym) else {
-                continue;
-            };
-            st.drop_queued = false;
-            if let Some(wm) = st.own_wm.max(self.clock) {
-                st.drop_prior_dates(wm);
+            let st = self.symbols.get_mut(sym);
+            // Queued in the order their opens passed, so one that must wait ends the pass.
+            if st
+                .as_ref()
+                .and_then(|st| st.open_of)
+                .is_some_and(|(_, open)| now < open + PRIOR_DROPS_AFTER_OPEN)
+            {
+                break;
             }
+            if let Some(st) = st {
+                st.drop_queued = false;
+                if let Some(wm) = st.own_wm.max(self.clock) {
+                    st.drop_prior_dates(wm);
+                }
+            }
+            self.drop_queue.pop_front();
         }
     }
 
@@ -1791,7 +1808,6 @@ impl ChartEngine {
             st.drop_queued = true;
             self.drop_queue.push_back(st.symbol.clone());
         }
-        self.drain_prior_drops(PRIOR_DROPS_PER_PRINT);
         out
     }
 

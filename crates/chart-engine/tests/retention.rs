@@ -47,7 +47,8 @@ fn yesterday_then_premarket(e: &mut ChartEngine) {
 }
 
 /// Before today's open the previous session is still on the chart (the pre-market dashboard
-/// shows it); from 09:30 it is dropped, the way a server restarted after the open never loads it.
+/// shows it); after 09:30 it is dropped, the way a server restarted after the open never loads it,
+/// but by the clock and only from 09:35: no print of the opening flood pays for it.
 #[test]
 fn prior_dates_go_at_the_latest_dates_open() {
     let mut e = ChartEngine::default();
@@ -60,8 +61,17 @@ fn prior_dates_go_at_the_latest_dates_open() {
         );
     }
     e.apply(&ev(trade(next(9, 31), "3.50", 100, 4)));
+    e.advance_clock(next(9, 34));
     for tf in Timeframe::ALL {
-        assert_eq!(dates(&e, tf), ["2026-10-16"], "{tf} after the open");
+        assert_eq!(
+            dates(&e, tf),
+            ["2026-10-15", "2026-10-16"],
+            "{tf} during the opening flood"
+        );
+    }
+    e.advance_clock(next(9, 35));
+    for tf in Timeframe::ALL {
+        assert_eq!(dates(&e, tf), ["2026-10-16"], "{tf} after the flood");
     }
     assert!(
         e.sessions(SYM).iter().all(|s| s.date == next_day()),
@@ -174,7 +184,7 @@ fn a_released_print_waiting_to_be_popped_is_already_gone() {
     );
 }
 
-/// At the open the earlier date goes a few symbols per clock advance, not all at once (on
+/// After the open the earlier date goes a few symbols per clock advance, not all at once (on
 /// 2026-11-24 a whole market's in one advance held the server's core lock for 27.6 s), and every
 /// symbol's does go, quiet ones included.
 #[test]
@@ -212,15 +222,15 @@ fn the_earlier_date_goes_a_few_symbols_per_advance_and_for_every_symbol() {
         n,
         "before the open every symbol keeps yesterday"
     );
-    e.advance_clock(UnixNanos(next(9, 30).0 + 30_000_000_000));
+    e.advance_clock(UnixNanos(next(9, 35).0 + 30_000_000_000));
     let after_one = with_yesterday(&e);
     assert!(
         after_one > 0 && after_one < n,
         "one advance drops some, not all: {after_one} of {n} still hold yesterday"
     );
-    for s in 1..=10 {
+    for s in 1..=15 {
         e.advance_clock(UnixNanos(
-            next(9, 30).0 + 30_000_000_000 + s * 1_000_000_000,
+            next(9, 35).0 + 30_000_000_000 + s * 1_000_000_000,
         ));
     }
     assert_eq!(

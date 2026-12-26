@@ -24,7 +24,7 @@ pub struct EngineConfig {
     /// (overnight, pre, regular, after of one trading date).
     pub sessions_retained: usize,
     /// Once a symbol's latest trading date has reached its regular open (09:30 ET), drop its
-    /// candles and profiles of earlier dates. Default `true`. The rings are counted in intervals,
+    /// candles and profiles of earlier dates (a few minutes later, a few symbols a second). Default `true`. The rings are counted in intervals,
     /// so without this they keep one earlier day of 15 s candles but up to twenty of 5 m, and an
     /// engine started before the open carries the whole previous session all day (several GB on
     /// a whole-market tape; see `SymbolState::drop_prior_dates`).

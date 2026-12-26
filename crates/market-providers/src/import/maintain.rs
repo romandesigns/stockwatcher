@@ -379,11 +379,22 @@ pub fn actions_session(now: DateTime<Utc>, policy: &CoveragePolicy) -> NaiveDate
     d
 }
 
+/// From the pre-session deadline (04:00 ET) to the first refresh: they run at :22 and :52
+/// ([`next_actions_run`]).
+const REFRESH_OFFSET_SECS: i64 = 22 * 60;
+
 /// The next scheduled announcement fetch strictly after `now` (coverage policy): on each
 /// trading day the pre-session fetch (`pre_session_fetch_et`, before the 04:00 SIP start), then
-/// every `refresh_every_secs` from the deadline (`pre_session_deadline_et`) until
-/// `refresh_until_et`. The process also fetches once at startup, and retries a failed
+/// at the deadline (`pre_session_deadline_et`), [`REFRESH_OFFSET_SECS`] after it, every
+/// `refresh_every_secs` from there, and at `refresh_until_et`. The process also fetches once at startup, and retries a failed
 /// pre-session fetch every `pre_session_retry_secs` until the deadline (`swimport maintain`).
+///
+/// The offset keeps the refreshes off the half hours. A refresh rewrites what the server rebuilds
+/// its evidence, previous closes and daily chart index from, tens of seconds of work, and on the
+/// half hour it began at 09:30:00: in the opening flood, on the machine that has to keep up with
+/// it. (Every :00 and :30 of the day was the ingest's worst minute, about twice any other
+/// five-minute mark, 2026-12-11..24.) At :22 and :52 it is clear of the open, the close and the
+/// hour's candles, and 09:22 warms up the pre-market's movers before the open, not during it.
 pub fn next_actions_run(now: DateTime<Utc>, policy: &CoveragePolicy) -> Option<DateTime<Utc>> {
     let mut date = now.with_timezone(&New_York).date_naive();
     let at = |date: NaiveDate, t: NaiveTime| {
@@ -400,11 +411,13 @@ pub fn next_actions_run(now: DateTime<Utc>, policy: &CoveragePolicy) -> Option<D
                 at(date, policy.pre_session_deadline()),
                 at(date, policy.refresh_until()),
             ) {
-                let mut t = first;
-                while t <= until {
+                slots.push(Some(first));
+                let mut t = first + chrono::Duration::seconds(REFRESH_OFFSET_SECS.min(step));
+                while t < until {
                     slots.push(Some(t));
                     t += chrono::Duration::seconds(step);
                 }
+                slots.push(Some(until));
             }
             if let Some(next) = slots.into_iter().flatten().find(|t| *t > now) {
                 return Some(next);
@@ -2140,15 +2153,28 @@ mod tests {
             next_actions_run(utc("2026-10-16T01:00:00-04:00"), &p),
             Some(utc("2026-10-16T03:30:00-04:00"))
         );
-        // Then from 04:00 every 30 minutes.
+        // Then at 04:00, and every 30 minutes from 04:22.
         assert_eq!(
             next_actions_run(utc("2026-10-16T03:30:00-04:00"), &p),
             Some(utc("2026-10-16T04:00:00-04:00"))
         );
         assert_eq!(
             next_actions_run(utc("2026-10-16T10:10:00-04:00"), &p),
-            Some(utc("2026-10-16T10:30:00-04:00"))
+            Some(utc("2026-10-16T10:22:00-04:00"))
         );
+        // Never in the opening flood or at the close, and never further apart than the policy
+        // says: its freshness window counts on it.
+        let mut t = utc("2026-10-16T04:00:00-04:00");
+        while t < utc("2026-10-16T20:00:00-04:00") {
+            let next = next_actions_run(t, &p).unwrap();
+            assert!((next - t).num_seconds() <= p.body.refresh_every_secs);
+            for (from, to) in [("09:25", "09:45"), ("15:55", "16:05")] {
+                let at = |hm: &str| utc(&format!("2026-10-16T{hm}:00-04:00"));
+                assert!(next < at(from) || next > at(to), "{next}");
+            }
+            t = next;
+        }
+        assert_eq!(t, utc("2026-10-16T20:00:00-04:00"));
         // After 20:00 Friday: Monday 03:30 (the weekend is skipped).
         assert_eq!(
             next_actions_run(utc("2026-10-16T20:00:00-04:00"), &p),
