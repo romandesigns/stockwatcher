@@ -216,10 +216,10 @@ export function NoticeRow({ item, past = false }: { item: NoticeItemWire; past?:
       className="grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-lg bg-card px-3 py-2 text-left pointer-coarse:min-h-11 outline-none transition-colors duration-150 hover:bg-bg-row focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none @2xl/log:grid-cols-[6.5rem_minmax(8rem,12rem)_minmax(0,1fr)_auto]"
     >
       <Tip label={context ? "History decision time" : "History time: first decision or recorded fallback"}><span className="font-mono text-xs text-muted-foreground">{item.at ? formatEtTime12(item.at, true) : "—"}</span></Tip>
-      <span className="flex min-w-0 overflow-hidden items-center gap-2">
+      <span className="flex min-w-0 items-center gap-2">
         <span className="font-mono text-[13px] font-bold">{item.symbol ?? "—"}</span>
         <Tip label={label}>
-          <span className="hidden min-w-0 items-center gap-1 @xs/log:inline-flex text-xs text-muted-foreground [&_svg]:size-3.5 [&_svg]:shrink-0">
+          <span className="inline-flex min-w-0 items-center gap-1 text-xs text-muted-foreground [&_svg]:size-3.5 [&_svg]:shrink-0">
             <Icon name={noticeIcon(item.notice)} />
             <span className="truncate">{label}</span>
           </span>
@@ -229,7 +229,8 @@ export function NoticeRow({ item, past = false }: { item: NoticeItemWire; past?:
         <span className="block truncate">{item.failed ? `${text} · push service refused it` : text}</span>
         {line && <span className="mt-0.5 block truncate text-muted-foreground">{line}</span>}
       </span>
-      <span className="col-start-3 row-start-1 flex items-center gap-2 justify-self-end @2xl/log:col-start-4">
+      {/* On a phone the marks take a line of their own: beside the time they covered the ticker. */}
+      <span className="col-span-3 row-start-3 -ml-2 flex flex-wrap items-center gap-2 @sm/log:col-span-1 @sm/log:ml-0 @sm/log:col-start-3 @sm/log:row-start-1 @sm/log:justify-self-end @2xl/log:col-start-4">
         {/* b-good-1's tag of this notice, 30 s after it (the ledger's confidence line). */}
         <ConfidenceChip confidence={confidenceView(item.confidence?.tier, item.confidence?.held)} container="log" />
         {/* No live quote when it fired (the ledger decision line's no_quote). */}
