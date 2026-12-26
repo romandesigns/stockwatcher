@@ -68,14 +68,38 @@ export function detectionView(pickedRecent: boolean, c: { active: number; recent
  * this fixed order; a panel shows only while it has items, and a group with none closes.
  */
 export type SidePanel = "ai" | "favorites" | "signals" | "gainers";
-export type BottomPanel = "pending" | "watch" | "ross" | "hod" | "rocket" | "halt" | "hot";
+export type BottomPanel = "pending" | "watch" | "ross" | "hod" | "rocket" | "halt" | "hot" | "trades";
 export type DashboardPanel = SidePanel | BottomPanel;
 export const SIDE_PANELS: readonly SidePanel[] = ["ai", "favorites", "signals", "gainers"];
-export const BOTTOM_PANELS: readonly BottomPanel[] = ["pending", "watch", "ross", "hod", "rocket", "halt", "hot"];
+export const BOTTOM_PANELS: readonly BottomPanel[] = ["pending", "watch", "ross", "hod", "rocket", "halt", "hot", "trades"];
 
-/** The panels of one group that have items, in the group's fixed order. */
-export function visiblePanels<P extends DashboardPanel>(order: readonly P[], counts: Readonly<Partial<Record<DashboardPanel, number>>>): P[] {
-  return order.filter((p) => (counts[p] ?? 0) > 0);
+/** Each panel's name, wherever one is written out (its boundary, Settings → Panels). */
+export const PANEL_LABEL: Readonly<Record<DashboardPanel, string>> = {
+  ai: "AI picks",
+  favorites: "Favorites",
+  signals: "Signals",
+  gainers: "Top Gainers",
+  pending: "News pending",
+  watch: "Pre-open watch",
+  ross: "Ross Panel",
+  hod: "HOD Momentum",
+  rocket: "Runners",
+  halt: "Halt watcher",
+  hot: "Hot stocks",
+  trades: "Trades",
+};
+
+/** The two pages laid out with these panels. */
+export type PanelPage = "dashboard" | "practice";
+/** Panels that exist on one page only: AI picks and the pre-open watch are live, past trades are practice. */
+const ONE_PAGE: Readonly<Partial<Record<DashboardPanel, PanelPage>>> = { ai: "dashboard", watch: "dashboard", trades: "practice" };
+export function panelOnPage(panel: DashboardPanel, page: PanelPage): boolean {
+  return (ONE_PAGE[panel] ?? page) === page;
+}
+
+/** The panels of one group that have items and that the owner did not hide, in the group's fixed order. */
+export function visiblePanels<P extends DashboardPanel>(order: readonly P[], counts: Readonly<Partial<Record<DashboardPanel, number>>>, hidden: readonly string[] = []): P[] {
+  return order.filter((p) => (counts[p] ?? 0) > 0 && !hidden.includes(p));
 }
 
 /**

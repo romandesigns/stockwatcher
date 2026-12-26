@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { detectionSnapshotView, EMPTY_DETECTION, type DetectionCoreEpisode, type DetectionMessage, type DetectionState } from "./detection.ts";
-import { detectionItemCount, detectionView, detectionViewCounts, BOTTOM_PANELS, panelsSettled, rocketItemCount, rocketSectionCounts, rossItemCount, SIDE_PANELS, spansPair, visiblePanels } from "./panels.ts";
+import { detectionItemCount, detectionView, detectionViewCounts, BOTTOM_PANELS, panelOnPage, panelsSettled, rocketItemCount, rocketSectionCounts, rossItemCount, SIDE_PANELS, spansPair, visiblePanels } from "./panels.ts";
 import { EMPTY_ROCKET, type RocketPanelWire, type RocketState } from "./rocket.ts";
 import { EMPTY_ROSS, type RossState } from "./ross.ts";
 import type { RossPanelWire } from "./protocol.ts";
@@ -75,6 +75,17 @@ describe("dashboard panels (web)", () => {
     expect(visiblePanels(SIDE_PANELS, { favorites: 3 })).toEqual(["favorites"]);
     expect(visiblePanels(BOTTOM_PANELS, { hot: 1, ross: 2, rocket: 0, halt: 1 })).toEqual(["ross", "halt", "hot"]);
     expect(visiblePanels(BOTTOM_PANELS, {})).toEqual([]);
+  });
+
+  test("a panel switched off is not shown however much it holds; all of them off leaves none", () => {
+    expect(visiblePanels(SIDE_PANELS, { signals: 2, gainers: 5 }, ["signals"])).toEqual(["gainers"]);
+    expect(visiblePanels(SIDE_PANELS, { signals: 2, gainers: 5 }, ["signals", "gainers", "ai"])).toEqual([]);
+  });
+
+  test("live-only panels are not offered for practice, nor past trades for the dashboard", () => {
+    const all = [...SIDE_PANELS, ...BOTTOM_PANELS];
+    expect(all.filter((p) => !panelOnPage(p, "practice"))).toEqual(["ai", "watch"]);
+    expect(all.filter((p) => !panelOnPage(p, "dashboard"))).toEqual(["trades"]);
   });
 
   test("the lone last item of an odd group (a single panel too) spans the pair; never in an even group", () => {

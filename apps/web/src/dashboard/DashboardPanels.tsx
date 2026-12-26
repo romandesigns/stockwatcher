@@ -6,13 +6,13 @@ import {
   pendingItemCount,
   prewatchItemCount,
   moversCount,
+  PANEL_LABEL,
   panelsSettled,
   rocketItemCount,
   rossItemCount,
   SIDE_PANELS,
   spansPair,
   visiblePanels,
-  type BottomPanel,
   type DashboardPanel,
   type DetectionChannel,
   type FavoritesChannel,
@@ -23,7 +23,6 @@ import {
   type MoversChannel,
   type RocketChannel,
   type RossChannel,
-  type SidePanel,
   type AiChannel,
 } from "@stockwatcher/shared";
 import {
@@ -55,7 +54,9 @@ import {
 import { useMovers } from "../feed/useMovers.ts";
 import { useRocket } from "../feed/useRocket.ts";
 import { useRossState } from "../feed/useRossState.ts";
+import type { PastTrades } from "../feed/usePaperTrades.ts";
 import { useHeld } from "../lib/useHeld.ts";
+import { TradesPanelView } from "../practice/TradesPanel.tsx";
 import { DetectionPanelView as DetectionPanelViewRaw } from "./DetectionPanel.tsx";
 import { HaltWatcherView as HaltWatcherViewRaw } from "./HaltWatcher.tsx";
 import { HodPanelView as HodPanelViewRaw } from "./HodPanel.tsx";
@@ -94,6 +95,7 @@ const WatchPanelM = memo(WatchPanelView);
 const HodPanelM = memo(HodPanelView);
 const RocketPanelM = memo(RocketPanelView);
 const HaltWatcherM = memo(HaltWatcherView);
+const TradesPanelM = memo(TradesPanelView);
 
 /** How long the layout waits for every channel's first word before deciding anyway. */
 export const SETTLE_MS = 1500;
@@ -176,6 +178,10 @@ export interface DashboardPanelsProps {
   pending?: PendingChannel;
   /** The pre-open Watch card (bottom row, after News pending; only 04:00–09:45 ET with a match). */
   prewatch?: PrewatchChannel;
+  /** The past practice trades (bottom row, last): the practice page only. */
+  trades?: PastTrades;
+  /** The panels the owner switched off on this page (Settings → Panels, app-state `hiddenPanels`). */
+  hidden?: readonly string[];
   onPick: (symbol: string) => void;
   onEpisodePick: (symbol: string, episodeId: string, runEpoch: string) => void;
   onEpisodeClear?: () => void;
@@ -209,7 +215,8 @@ export interface SideColumn {
  *   spanning the pair so no group ends on a gap.
  *
  * A panel with 0 items is hidden (owner, 2026-10-22; panels.ts): off, not yet known and empty all
- * count as 0. The rest share the space evenly; a group with none closes (the charts take its
+ * count as 0. So is one the owner switched off for this page (Settings → Panels, 2026-12-26), whose
+ * channel stays subscribed like any other's, so switching it on shows it at once. The rest share the space evenly; a group with none closes (the charts take its
  * width or height). Each change animates by real size (flex-grow, grid tracks), and reduced motion
  * makes it instant. Nothing is decided until every channel has said whether it is on (or
  * {@link SETTLE_MS} passed), so the first snapshots do not open the layout a panel at a time. A
@@ -230,6 +237,8 @@ export function DashboardPanels({
   ai,
   pending,
   prewatch,
+  trades,
+  hidden,
   onPick,
   onEpisodePick,
   onEpisodeClear,
@@ -265,6 +274,7 @@ export function DashboardPanels({
     hod: hod ? hodItemCount(hodState) : 0,
     pending: pending ? pendingItemCount(pendingState) : 0,
     watch: prewatch ? prewatchItemCount(prewatchState) : 0,
+    trades: trades?.data?.trades.length ?? 0,
   };
   // The movers and the Halt watcher have no on/off: they have answered once their first frame
   // landed (the movers hold rows; the pressure status records a frame).
@@ -280,15 +290,16 @@ export function DashboardPanels({
     ai && (!aiState.available ? true : aiState.panel ? true : null),
     pending && (!pendingState.available ? true : pendingState.snapshot ? true : null),
     prewatch && (!prewatchState.available ? true : prewatchState.snapshot ? true : null),
+    trades && (trades.ready ? true : null),
   ]);
   const timedOut = useSettleTimeout(settled);
   const side = useSettled(
-    visiblePanels(SIDE_PANELS, counts),
+    visiblePanels(SIDE_PANELS, counts, hidden),
     settled,
     timedOut,
   );
   const bottom = useSettled(
-    visiblePanels(BOTTOM_PANELS, counts),
+    visiblePanels(BOTTOM_PANELS, counts, hidden),
     settled,
     timedOut,
   );
@@ -333,6 +344,8 @@ export function DashboardPanels({
       <PendingPanelM state={pendingState} onPick={onPick} />
     ) : p === "watch" ? (
       <WatchPanelM state={prewatchState} onPick={onPick} />
+    ) : p === "trades" ? (
+      <TradesPanelM data={trades?.data ?? null} onPick={onPick} />
     ) : p === "hod" ? (
       <HodPanelM state={hodState} onPick={onPick} />
     ) : p === "rocket" ? (
@@ -425,7 +438,7 @@ export function DashboardPanels({
               id !== firstSide && (
                 <Separator
                   orientation="horizontal"
-                  label={`Resize ${SIDE_LABEL[id]} against the panel above`}
+                  label={`Resize ${PANEL_LABEL[id]} against the panel above`}
                   value={splits.share(sideSlots, id)}
                   min={0}
                   max={100}
@@ -469,7 +482,7 @@ export function DashboardPanels({
               id !== firstBottom && (
                 <Separator
                   orientation="vertical"
-                  label={`Resize ${BOTTOM_LABEL[id]} against the panel on its left`}
+                  label={`Resize ${PANEL_LABEL[id]} against the panel on its left`}
                   value={bottomSplits.share(bottomSlots, id)}
                   min={0}
                   max={100}
@@ -487,23 +500,6 @@ export function DashboardPanels({
     </div>
   );
 }
-
-const SIDE_LABEL: Record<SidePanel, string> = {
-  ai: "AI picks",
-  favorites: "Favorites",
-  signals: "Signals",
-  gainers: "Top Gainers",
-};
-
-const BOTTOM_LABEL: Record<BottomPanel, string> = {
-  pending: "News pending",
-  watch: "Pre-open watch",
-  ross: "Ross Panel",
-  hod: "HOD Momentum",
-  rocket: "Runners",
-  halt: "Halt watcher",
-  hot: "Hot stocks",
-};
 
 /** What a drag hook hands its separator. */
 interface DragHandlers {
@@ -654,7 +650,7 @@ function PanelSlot({
   handle,
   children,
 }: {
-  panel: SidePanel | BottomPanel;
+  panel: DashboardPanel;
   axis: "side" | "bottom";
   show: boolean;
   span: boolean;

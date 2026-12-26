@@ -2,6 +2,7 @@ import type { PaperState } from "@stockwatcher/chart-core";
 import { Icon } from "@stockwatcher/chart-web";
 import { cn, Popover, PopoverContent, PopoverTrigger, Tip, TOUCH_HIT } from "@stockwatcher/chart-web/ui";
 import type { OffPanel } from "./offPanels.ts";
+import { money } from "./money.ts";
 
 /**
  * The practice page's marker (owner, 2026-11-23: it must never be mistaken for live): the replay
@@ -63,8 +64,6 @@ export function NotInPractice({ panels, className }: { panels: readonly OffPanel
     </Tip>
   );
 }
-
-const money = (v: number) => `${v < 0 ? "−" : v > 0 ? "+" : ""}$${Math.abs(v).toFixed(2)}`;
 
 /**
  * The practice account at a glance: realized P&L (good/critical only because they carry meaning)

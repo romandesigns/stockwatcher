@@ -1,5 +1,5 @@
 import { parseIndicators, parseLayers, TIMEFRAMES, TRADE_SIZES, type ChartLayers, type IndicatorSpec, type Timeframe } from "@stockwatcher/chart-core";
-import { MAX_FAVORITES, MAX_TICKER_RECENTS } from "@stockwatcher/shared";
+import { MAX_FAVORITES, MAX_TICKER_RECENTS, type PanelPage } from "@stockwatcher/shared";
 
 // The app-level state that syncs across devices on top of chart-core's SYNC_NS (owner,
 // 2026-10-18: "sync everything possible"; docs/architecture/app-state.md). Same rules as the
@@ -17,6 +17,7 @@ import { MAX_FAVORITES, MAX_TICKER_RECENTS } from "@stockwatcher/shared";
 //                   dashboard's document shape, in its own namespace: the practice page reads the
 //                   replay market, the dashboard the live one, and a ticker or count changed on one
 //                   never moves the other (stockwatcher-live-vs-replay). Selection per device.
+// - `panels`        the panels switched off in Settings → Panels, per page.
 
 export const APP_NS = {
   view: "view",
@@ -33,6 +34,8 @@ export const APP_NS = {
   // What Claude last traded on the practice market through the MCP (crates/mcp writes it,
   // 2026-12-26): the practice page says so and can follow it.
   assistant: "assistant",
+  // Which panels the owner switched off (Settings → Panels, 2026-12-26), per page.
+  panels: "panels",
 } as const;
 
 /** The session volume profile's bin widths, the same on every client. */
@@ -54,6 +57,31 @@ export function parseSymbol(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const s = raw.trim().toUpperCase();
   return /^[A-Z][A-Z0-9.-]{0,11}$/.test(s) ? s : null;
+}
+
+/**
+ * The panels switched off on each page. The document is `{ dashboard: { hidden: [id] }, practice:
+ * { hidden: [id] } }`: one object per page, so an arrangement (an order, a group) can sit beside
+ * `hidden` later without a migration. Ids are kept as they come: a panel this build does not know
+ * is another build's, and dropping it here would switch it back on there.
+ */
+export type HiddenPanels = Readonly<Record<PanelPage, readonly string[]>>;
+const MAX_HIDDEN_PANELS = 40;
+
+export function parseHiddenPanels(raw: unknown): HiddenPanels {
+  const page = (p: PanelPage): string[] => {
+    const doc = isObj(raw) ? raw[p] : null;
+    const ids = isObj(doc) && Array.isArray(doc.hidden) ? doc.hidden : [];
+    return [...new Set(ids.filter((id): id is string => typeof id === "string" && id.length > 0 && id.length <= 40))].slice(0, MAX_HIDDEN_PANELS);
+  };
+  return { dashboard: page("dashboard"), practice: page("practice") };
+}
+
+/** The document with one panel shown or hidden on one page; everything else in it is left as it is. */
+export function withPanelShown(raw: unknown, page: PanelPage, id: string, shown: boolean): Record<string, unknown> {
+  const doc = isObj(raw) ? raw : {};
+  const rest = parseHiddenPanels(raw)[page].filter((p) => p !== id);
+  return { ...doc, [page]: { ...(isObj(doc[page]) ? doc[page] : {}), hidden: shown ? rest : [...rest, id] } };
 }
 
 /** Claude's last practice trade: the ticker, and when (epoch ms, the MCP's clock). */
