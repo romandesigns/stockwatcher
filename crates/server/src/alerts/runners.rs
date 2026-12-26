@@ -93,10 +93,11 @@
 //!
 //!   On the phone only, after those: a spread of 5 % or more at the alert ([`wide_held`]) ->
 //!   `wide_spread` (owner, 2026-12-26). Bought at the ask and sold at the bid those lost about 8 %
-//!   (5-10 %) and 19 % (wider) each over the same 9,810 pushes. It has a price: of 486 stock-days
-//!   that ran 20 % within half an hour of an alert, 20 no longer reach the phone at all and 124
-//!   reach it later (median 13 minutes). The desktop, web, panels and ledger keep every one, and a
-//!   held one does not count as sent, so the stock's next alert at a normal spread rings.
+//!   (5-10 %) and 19 % (wider) each over the same 9,810 pushes. A stock's first alert of the day
+//!   rings whatever its spread ([`RunnersDelivery::first_today`]; owner, the same day): with "At
+//!   trigger" off the phone too, 35 of 486 stock-days that ran 20 % within half an hour of an
+//!   alert had no phone alert at all; this leaves 1, for 303 pushes a day instead of 267. The
+//!   desktop, web, panels and ledger keep every held one.
 //!
 //!   None of these looks at the anti-spike guard (`super::spike`): "Warn on sudden spikes"
 //!   (`alerts.prefs` `warnSpikes`, default on) only marks a notice, it holds nothing (owner,
@@ -199,7 +200,7 @@ pub enum Hold {
 }
 
 /// Whether the phone stays quiet for a fire-time spread this wide (owner, 2026-12-26; module docs,
-/// "Limits"). An unknown spread is not a wide one.
+/// "Limits"), unless it is the stock's first alert of the day. An unknown spread is not a wide one.
 pub fn wide_held(spread_bp: Option<i32>) -> bool {
     spread_bp.is_some_and(|bp| bp >= WIDE_SPREAD_BP)
 }
@@ -432,6 +433,12 @@ impl RunnersDelivery {
 }
 
 impl RunnersDelivery {
+    /// Nothing about `symbol` has been sent on `today` yet. ([`Self::count_for`] alone still holds
+    /// yesterday's until the first decision of a new day.)
+    pub fn first_today(&self, symbol: &str, today: NaiveDate) -> bool {
+        self.s.day != today.to_string() || self.count_for(symbol) == 0
+    }
+
     /// Today's notices for `symbol` that were sent or grouped (the card's count; 0 = none yet).
     pub fn count_for(&self, symbol: &str) -> u32 {
         self.s.count_by_symbol.get(symbol).copied().unwrap_or(0)

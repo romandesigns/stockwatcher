@@ -1351,7 +1351,9 @@ impl Task {
         }
         // Every phone that wants this kind (runners, "Every distinct event is delivered").
         let tokens = self.devices.runner_tokens(&n);
-        let wide = runners::wide_held(n.spread_bp).then_some(runners::Hold::WideSpread);
+        let wide = (runners::wide_held(n.spread_bp)
+            && !self.runners.first_today(&n.symbol, now_et.date_naive()))
+        .then_some(runners::Hold::WideSpread);
         let phone = match pre.or(wide) {
             Some(h) => runners::Decision::Held(h),
             None => self.runners.decide_for(
@@ -2006,7 +2008,8 @@ mod tests {
     }
 
     /// A spread of 5 % or more keeps the phone quiet and nothing else: the desk gets the alert, the
-    /// log says why, and the stock's next alert at a normal spread rings.
+    /// log says why, and the stock's next alert at a normal spread rings. The stock's first alert
+    /// of the day rings at any spread.
     #[tokio::test]
     async fn a_wide_spread_keeps_only_the_phone_quiet() {
         use crate::rocket::{Notice, NoticeKind as K};
@@ -2047,12 +2050,14 @@ mod tests {
             ("WIDE", K::Fast, Some(500)),
             ("NEAR", K::Fast, Some(499)),
             ("NONE", K::Fast, None),
+            ("WIDE", K::Burst, Some(900)),
             ("WIDE", K::Burst, Some(120)),
         ];
-        for (sym, kind, spread_bp) in cases {
+        for (i, (sym, kind, spread_bp)) in cases.into_iter().enumerate() {
             sink.offer_runner(Notice {
                 at_ns: now_ms() * 1_000_000,
                 spread_bp,
+                alert_id: format!("{sym}-{i}"),
                 ..Notice::test(kind, sym)
             });
         }
@@ -2064,12 +2069,12 @@ mod tests {
                 desk.push(v["data"]["symbol"].as_str().unwrap().to_owned());
             }
         }
-        assert_eq!(desk, ["WIDE", "NEAR", "NONE", "WIDE"]);
+        assert_eq!(desk, ["WIDE", "NEAR", "NONE", "WIDE", "WIDE"]);
         let mut phone = Vec::new();
         while let Ok(j) = jobs.try_recv() {
             phone.push(j.runner.expect("a runners push").symbol);
         }
-        assert_eq!(phone, ["NEAR", "NONE", "WIDE"]);
+        assert_eq!(phone, ["WIDE", "NEAR", "NONE", "WIDE"]);
         let (items, _, _) = feed.items(today);
         assert!(items.iter().any(|i| i.to_string().contains("wide_spread")));
     }
