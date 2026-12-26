@@ -114,9 +114,10 @@ fn stop_limit_and_sell_stop_are_distinct_controls() {
     let trigger = b.on_trade("CSBR", Price::from_cents(1615), ANY, PLACED + 1);
     assert!(trigger.changed && trigger.fills.is_empty());
     assert_eq!(b.order(&id).unwrap().status, Status::Triggered);
-    // A later lower trade can fill a triggered stop-limit, but at its limit, not the print.
+    // A later lower trade can fill a triggered stop-limit: at the estimated ask (the highest of the
+    // last prints), inside its limit of 16.20.
     let fill = b.on_trade("CSBR", Price::from_cents(1606), ANY, PLACED + 2);
-    assert_eq!(fill.fills[0].price, Price::from_cents(1620));
+    assert_eq!(fill.fills[0].price, Price::from_cents(1615));
     assert_eq!(fill.fills[0].audit.as_ref().unwrap().fill_seq, 3);
 
     let cmd: PlaceCommand = serde_json::from_value(json!({

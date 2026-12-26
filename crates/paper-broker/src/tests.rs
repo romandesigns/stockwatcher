@@ -199,9 +199,11 @@ fn stop_limit_triggers_then_is_a_limit_checked_from_the_next_trade() {
     assert!(out.changed && out.fills.is_empty());
     let o = b.order(&id).unwrap();
     assert_eq!((o.status, o.updated_at), (Status::Triggered, T0 + 1));
-    // Now an ordinary buy limit 3.60: touch does not fill, through does, at the limit.
-    assert!(b.on_trade("SMPL", c(360), ANY, T0 + 2).fills.is_empty());
-    let out = b.on_trade("SMPL", c(355), ANY, T0 + 3);
+    // The market is outside the limit by the next trade, so it waits like any buy limit: a touch
+    // does not fill, through does, at the limit.
+    assert!(b.on_trade("SMPL", c(361), ANY, T0 + 2).fills.is_empty());
+    assert!(b.on_trade("SMPL", c(360), ANY, T0 + 3).fills.is_empty());
+    let out = b.on_trade("SMPL", c(355), ANY, T0 + 4);
     assert_eq!(out.fills[0].price, c(360));
     assert_eq!(status(&b, &id), Status::Filled);
 }
@@ -213,11 +215,63 @@ fn sell_stop_limit_triggers_downward() {
     assert!(!b.on_trade("SMPL", c(301), ANY, T0).changed);
     assert!(b.on_trade("SMPL", c(299), ANY, T0).fills.is_empty());
     assert_eq!(status(&b, &id), Status::Triggered);
+    assert!(b.on_trade("SMPL", c(294), ANY, T0).fills.is_empty());
     assert!(
         b.on_trade("SMPL", c(295), ANY, T0).fills.is_empty(),
         "touch"
     );
     assert_eq!(b.on_trade("SMPL", c(296), ANY, T0).fills[0].price, c(295));
+}
+
+/// Owner's replay of 2026-12-07: NTHI was bought at $3.07, the most the order allowed, while it
+/// traded cheaper. Four breakout entries in that session paid their limit the same way.
+#[test]
+fn a_limit_already_at_the_market_pays_the_market_price_not_its_limit() {
+    // A buy limit above the market, and its mirror.
+    let mut b = Broker::new();
+    b.on_trade("SMPL", c(300), ANY, T0 - 1);
+    let id = place(&mut b, limit(Side::Buy, 100, c(307)));
+    let out = b.on_trade("SMPL", c(301), ANY, T0);
+    assert_eq!(out.fills[0].price, c(301));
+    assert_eq!(status(&b, &id), Status::Filled);
+    place(&mut b, limit(Side::Sell, 100, c(290)));
+    // The estimated bid is the lowest of the last prints.
+    assert_eq!(b.on_trade("SMPL", c(301), ANY, T0).fills[0].price, c(300));
+
+    // A stop-limit triggered inside its limit.
+    let mut b = Broker::new();
+    place(&mut b, stop_limit(Side::Buy, 100, c(300), c(307)));
+    assert!(b.on_trade("SMPL", c(300), ANY, T0).fills.is_empty());
+    assert_eq!(b.on_trade("SMPL", c(302), ANY, T0).fills[0].price, c(302));
+
+    // It pays the spread, and never more than the limit: an ask beyond it makes the order wait.
+    let mut b = Broker::new();
+    b.set_spread("SMPL", Some(0.04));
+    b.on_trade("SMPL", c(300), ANY, T0 - 1);
+    place(&mut b, limit(Side::Buy, 100, c(310)));
+    assert_eq!(b.on_trade("SMPL", c(300), ANY, T0).fills[0].price, c(306));
+    place(&mut b, limit(Side::Buy, 100, c(303)));
+    assert_eq!(b.on_trade("SMPL", c(300), ANY, T0).fills[0].price, c(303));
+}
+
+/// Once the market has left it, the rest of an order waits, and is not improved again; moving the
+/// limit back to the market is a new arrival.
+#[test]
+fn a_limit_the_market_left_waits_until_it_is_moved() {
+    let mut b = Broker::new();
+    b.on_trade("SMPL", c(300), ANY, T0 - 1);
+    let id = place(&mut b, limit(Side::Buy, 100, c(305)));
+    assert_eq!(b.on_trade("SMPL", c(300), 40, T0).fills[0].qty, 40);
+    assert!(b.on_trade("SMPL", c(306), ANY, T0).fills.is_empty());
+    let out = b.on_trade("SMPL", c(301), 10, T0 + 60_000);
+    assert_eq!((out.fills[0].qty, out.fills[0].price), (10, c(305)));
+    let to = |cents| Modify {
+        limit_price: Some(c(cents)),
+        ..Modify::default()
+    };
+    b.modify(&id, to(320), T0 + 60_000).unwrap();
+    let out = b.on_trade("SMPL", c(301), ANY, T0 + 60_001);
+    assert_eq!((out.fills[0].qty, out.fills[0].price), (50, c(301)));
 }
 
 #[test]
@@ -473,7 +527,7 @@ fn a_triggered_stop_limit_can_move_its_limit_but_not_its_stop() {
         ..Modify::default()
     };
     b.modify(&id, limit_move, T0).unwrap();
-    assert_eq!(b.on_trade("SMPL", c(358), ANY, T0).fills[0].price, c(360));
+    assert_eq!(b.on_trade("SMPL", c(358), ANY, T0).fills[0].price, c(358));
 }
 
 #[test]
@@ -916,10 +970,10 @@ fn exits_open_on_the_entry_fill_but_never_fill_on_that_same_trade() {
     let out = b.on_trade("SMPL", c(355), ANY, T0 + 1);
     assert_eq!(
         (out.fills[0].order_num, out.fills[0].price),
-        (2, c(350)),
-        "sell limit 3.50 traded through, fills at its limit"
+        (2, c(355)),
+        "sell limit 3.50 opened below the market, so it sells at the market"
     );
-    assert_eq!(b.realized(), -10 * 1_000_000, "(3.50 - 3.60) x 100");
+    assert_eq!(b.realized(), -5 * 1_000_000, "(3.55 - 3.60) x 100");
 
     // Short, market entry: the entry's own print is through the take-profit.
     let mut b = Broker::new();
@@ -934,7 +988,8 @@ fn exits_open_on_the_entry_fill_but_never_fill_on_that_same_trade() {
         statuses(&b, [&e, &tp, &sl]),
         [Status::Filled, Status::Open, Status::Open]
     );
-    assert_eq!(b.on_trade("SMPL", c(379), ANY, T0).fills[0].price, c(380));
+    // The buy limit 3.80 opened above the market: it buys at the ask, not at its limit.
+    assert_eq!(b.on_trade("SMPL", c(379), ANY, T0).fills[0].price, c(379));
     assert_eq!(
         statuses(&b, [&e, &tp, &sl]),
         [Status::Filled, Status::Filled, Status::Cancelled]

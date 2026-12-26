@@ -989,12 +989,14 @@ async fn a_limit_order_fills_during_replay_and_every_connection_hears_it() {
         (fill["side"].as_str(), fill["qty"].as_i64()),
         (Some("buy"), Some(100))
     );
-    assert_eq!(fill["price"], limit, "a limit fills at its limit");
-    assert_eq!(order(&filled, &id).unwrap()["avgFillPrice"], limit);
+    // It was above the market when it arrived, so it pays the market's price, not its limit.
+    let paid = fill["price"].as_f64().unwrap();
+    assert!((p - 0.10..limit).contains(&paid), "{paid}, limit {limit}");
+    assert_eq!(order(&filled, &id).unwrap()["avgFillPrice"], paid);
     assert_eq!(filled["positions"][0]["symbol"], "SMPL");
     assert_eq!(filled["positions"][0]["qty"], 100);
     let cash = filled["account"]["cash"].as_f64().unwrap();
-    assert!((cash - (100_000.0 - 100.0 * limit)).abs() < 1e-6, "{cash}");
+    assert!((cash - (100_000.0 - 100.0 * paid)).abs() < 1e-6, "{cash}");
 
     // The other connection (no chart subscription) got the same broadcast. Matched on the state
     // rather than the fill: this socket is not read while the replay plays, so it may lag, and a
@@ -1147,7 +1149,8 @@ async fn a_bracket_fills_its_entry_then_one_exit_and_cancels_the_other() {
     assert_eq!(order(&opened, sl_id).unwrap()["status"], "open");
     assert_eq!(opened["positions"][0]["qty"], 100);
 
-    // The next print fills the take-profit at its limit and cancels the stop-loss.
+    // The next print fills the take-profit, at the market's price as that is better than the limit
+    // it opened under, and cancels the stop-loss.
     let closed = paper_state(&mut ws, |m| {
         order(m, tp_id).is_some_and(|o| o["status"] == "filled")
     })
@@ -1161,9 +1164,10 @@ async fn a_bracket_fills_its_entry_then_one_exit_and_cancels_the_other() {
     let fill = next(&mut ws, is("paper.fill")).await;
     assert_eq!(fill["orderId"], tp_id.as_str());
     assert_eq!(
-        (fill["side"].as_str(), fill["price"].as_f64()),
-        (Some("sell"), Some(tp))
+        (fill["side"].as_str(), fill["qty"].as_i64()),
+        (Some("sell"), Some(100))
     );
+    assert!(fill["price"].as_f64().unwrap() > tp);
 
     // A bracket out of order is refused when modified, and the order stays as it was.
     send(&mut ws, json!({"type":"paper.reset"})).await;

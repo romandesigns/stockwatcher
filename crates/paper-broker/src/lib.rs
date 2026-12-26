@@ -27,7 +27,9 @@
 //!   estimated ask and sells at the estimated bid, never better than the print.
 //! - **Size**: one print fills at most the shares it traded, so a big order fills over many prints.
 //!
-//! A limit order still fills at its limit, only when traded through.
+//! A limit order that waits fills at its limit, only when traded through. One already at the market
+//! when it arrives (a limit above the ask, or a stop-limit triggered inside its limit) pays the
+//! market's price, not its limit: the limit is the worst price it accepts, not the price it asks for.
 
 pub mod wire;
 
@@ -325,6 +327,10 @@ pub struct Order {
     pub(crate) cover: Option<i64>,
     /// What the filled shares cost (always positive): `avg_fill_price` is this over `filled_qty`.
     pub(crate) fill_cost: i128,
+    /// Whether the limit waits in the book (fills at its limit) or was at the market when it
+    /// arrived and has not met a worse price since (fills at the market's). Set when the limit goes
+    /// live: placed, moved, triggered, or opened by the entry.
+    pub(crate) resting: bool,
 }
 
 impl Order {
@@ -398,6 +404,14 @@ impl Tape {
             Side::Sell if snapped.is_positive() => snapped.min(price),
             Side::Sell => price,
         }
+    }
+}
+
+/// Whether paying (or getting) `at` is allowed by a limit of `l`.
+fn within(side: Side, at: Price, l: Price) -> bool {
+    match side {
+        Side::Buy => at <= l,
+        Side::Sell => at >= l,
     }
 }
 
@@ -635,6 +649,16 @@ impl Broker {
         price.map_or(0, |p| opening as i128 * p.micros() as i128)
     }
 
+    /// Whether `o`'s limit would wait in the book at `t` rather than trade at once, by the latest
+    /// print. With no print known it waits, which is the worse fill.
+    fn rests(&self, o: &Order, t: i64) -> bool {
+        let Some((l, tape)) = o.limit_price.zip(self.tape.get(&o.symbol)) else {
+            return true;
+        };
+        let last = tape.prints.back().map(|p| p.0).or(tape.last);
+        last.is_none_or(|p| !within(o.side, tape.cost(o.side, p, t), l))
+    }
+
     /// The spread of `symbol`'s current quote, as a fraction of its mid (`None` = no market quote).
     /// The caller has the quotes; this crate only sees trades.
     pub fn set_spread(&mut self, symbol: &str, spread: Option<f64>) {
@@ -742,7 +766,9 @@ impl Broker {
             oco_group: group,
             cover: None,
             fill_cost: 0,
+            resting: true,
         };
+        order.resting = self.rests(&order, now);
         let need = self.need(&order);
         if reject.is_none() && need > 0 && need > self.available_except(None) {
             reject = Some(RejectReason::InsufficientBuyingPower);
@@ -779,6 +805,7 @@ impl Broker {
                     oco_group: group,
                     cover: Some(0),
                     fill_cost: 0,
+                    resting: true,
                 };
                 let tp = exit(
                     num + 1,
@@ -888,7 +915,15 @@ impl Broker {
                 return Err(CommandError::Invalid(RejectReason::InsufficientBuyingPower));
             }
         }
+        let resting = m.limit_price.map(|l| {
+            let mut new = self.working[idx].clone();
+            new.limit_price = Some(l);
+            self.rests(&new, now)
+        });
         let order = &mut self.working[idx];
+        if let Some(r) = resting {
+            order.resting = r;
+        }
         if let Some(q) = m.qty {
             order.qty = q;
         }
@@ -1062,7 +1097,13 @@ impl Broker {
                         Side::Buy => price < l,
                         Side::Sell => price > l,
                     };
-                    through.then_some(l)
+                    let at = at_market();
+                    if !o.resting && within(side, at, l) {
+                        Some(at)
+                    } else {
+                        self.working[i].resting = true;
+                        through.then_some(l)
+                    }
                 }
                 (OrderType::Stop | OrderType::StopLimit, Status::Open) => {
                     if !stop_hit(side, price, o.stop_price.expect("validated stop")) {
@@ -1070,8 +1111,10 @@ impl Broker {
                     }
                     // A stop becomes a market order when hit and starts filling on this print.
                     let at = (o.order_type == OrderType::Stop).then(at_market);
+                    let resting = self.rests(o, t);
                     let o = &mut self.working[i];
                     o.status = Status::Triggered;
+                    o.resting = resting;
                     o.updated_at = t;
                     out.changed = true;
                     at
@@ -1134,13 +1177,16 @@ impl Broker {
                 continue;
             };
             let (status, filled) = (e.status, e.filled_qty);
-            for o in self
-                .working
-                .iter_mut()
-                .filter(|o| o.parent_num == Some(num) && o.status.is_working())
-            {
+            for i in 0..self.working.len() {
+                let o = &self.working[i];
+                if o.parent_num != Some(num) || !o.status.is_working() {
+                    continue;
+                }
+                let resting = self.rests(o, t);
+                let o = &mut self.working[i];
                 if qty > 0 && o.status == Status::Pending {
                     o.status = Status::Open;
+                    o.resting = resting;
                     o.updated_at = t;
                 }
                 o.cover = o.cover.map(|c| c + qty).filter(|_| status.is_working());

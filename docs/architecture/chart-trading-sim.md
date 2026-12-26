@@ -133,12 +133,15 @@ fill or trigger anything.
 | Order | Fills when a qualifying trade prints at P | Fill price |
 |---|---|---|
 | market | the first trade after it was placed | the estimated ask (buy) or bid (sell) |
-| buy limit L | P **< L** (traded through; a touch at L does not fill) | L |
-| sell limit L | P **> L** | L |
+| buy limit L, waiting below the market | P **< L** (traded through; a touch at L does not fill) | L |
+| sell limit L, waiting above it | P **> L** | L |
+| limit already at the market when it arrives | the estimated ask (buy) or bid (sell) is within L | that ask or bid, never L; once a print is outside L it waits like the rows above |
 | buy stop S | P ≥ S triggers it, and it fills on the same trade as a market order | as a market order |
 | sell stop S | P ≤ S | as a market order |
-| stop-limit S/L | P crosses S: becomes a limit L (status `triggered`), checked from the **next** trade | L |
+| stop-limit S/L | P crosses S: becomes a limit L (status `triggered`), checked from the **next** trade | as a limit arriving on that trade |
 
+- A limit is the worst price an order accepts. Until 2026-12-26 a buy limit placed above the market
+  filled at the limit itself, so four breakout entries in one replay session each paid their maximum.
 - Size, price and cash: "Realism" above. Orders on one print share its shares.
 - Fills are applied in order of arrival. Within one trade, orders fill in creation order.
 - Modifying an open order keeps its id. Modifying a filled, cancelled or rejected order rejects the
