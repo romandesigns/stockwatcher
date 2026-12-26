@@ -7,12 +7,12 @@ import { TradingAccountPanel } from "./TradingAccountPanel.tsx";
  * Alpaca paper account. Synced (app-state `tradingAccount`), so every device trades the same
  * account; the server reports whether Alpaca paper is configured (`broker.status`).
  */
-export function tradingAccountSection(account: LiveAccount, status: BrokerStatus, onChange: (a: LiveAccount) => void): SettingsDialogSection {
+export function tradingAccountSection(account: LiveAccount, status: BrokerStatus, onChange: (a: LiveAccount) => void, cash: number, onCash: (dollars: number) => void): SettingsDialogSection {
   return {
     id: "trading",
     label: "Trading",
     icon: "trade",
-    description: "Which account the live market's chart orders go to.",
-    render: () => <TradingAccountPanel account={account} status={status} onChange={onChange} />,
+    description: "Which account your orders go to, and how much the simulator starts with.",
+    render: () => <TradingAccountPanel account={account} status={status} onChange={onChange} cash={cash} onCash={onCash} />,
   };
 }

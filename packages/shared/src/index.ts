@@ -43,3 +43,4 @@ export * from "./glyphs.ts";
 export * from "./palette.ts";
 export * from "./rowGlyphs.ts";
 export * from "./help.ts";
+export * from "./opportunity.ts";

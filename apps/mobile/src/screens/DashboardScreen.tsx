@@ -1,5 +1,5 @@
 import { themed, Icon, Segmented, useThemeVersion } from "@stockwatcher/chart-native";
-import { lastSessionLabel } from "@stockwatcher/shared";
+import { lastSessionLabel, type OpportunityAlert } from "@stockwatcher/shared";
 import { useCallback, useEffect, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -22,6 +22,7 @@ import { useCandidates } from "../feed/hooks";
 import type { MobileFeed } from "../feed/serverFeed";
 import { useConnection } from "../feed/useConnection";
 import { phoneNotices } from "../notifications/runnersNotices";
+import { openOpportunity } from "../opportunity/OpportunitySheet";
 import { useReducedMotion } from "../motion/useReducedMotion";
 import { openTickerChart } from "../navigation/ref";
 import { TickerSearchSheet } from "../search/TickerSearchSheet";
@@ -76,6 +77,7 @@ function DashboardView({ feed, token }: { feed: MobileFeed; token: string | null
   // Every row, gauge and search result opens through the app's one action (navigation/ref.ts),
   // which also records the recents.
   const open = useCallback((symbol: string, detectionEpisodeId?: string, detectionRunEpoch?: string) => openTickerChart(symbol, detectionEpisodeId, detectionRunEpoch), []);
+  const plan = useCallback((a: OpportunityAlert) => openOpportunity(a, feed), [feed]);
 
   return (
     <View style={[styles.screen, { paddingTop: insets.top + 4 }]}>
@@ -125,7 +127,7 @@ function DashboardView({ feed, token }: { feed: MobileFeed; token: string | null
         {/* The HOD Momentum scanner (owner, 2026-11-22): new highs of day by category, not alerts. */}
         <HodPanel channel={feed.hod} onPick={open} reducedMotion={reducedMotion} gap={GAP} />
         {/* Rocket watch (owner, 2026-10-21; experimental): same row gestures. */}
-        <RocketPanel channel={feed.rocket} onPick={open} reducedMotion={reducedMotion} gap={GAP} />
+        <RocketPanel channel={feed.rocket} onPick={open} onPlan={plan} reducedMotion={reducedMotion} gap={GAP} />
         {/* The owner's own list (owner, 2026-10-26). */}
         <FavoritesPanel channel={feed.favorites} runners={feed.rocket} onPick={open} reducedMotion={reducedMotion} gap={GAP} />
         {/* Signals (design canvas "Detection Panel", phone): only while the server's detector is

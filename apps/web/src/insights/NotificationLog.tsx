@@ -1,13 +1,14 @@
 import { formatEtTime12, type IconName } from "@stockwatcher/chart-core";
 import { Icon } from "@stockwatcher/chart-web";
 import { cn, Collapsible, CollapsibleContent, CollapsibleTrigger, Input, OptionSelect, ScrollArea, Tip, TOUCH_HIT_Y } from "@stockwatcher/chart-web/ui";
-import { confidenceView, quoteWarningView, dayLabel, filterNotices, logSummary, noticeDayOptions, latencyText, NOTICE_GROUPS, noticeEvidence, noticeIcon, noticeKind, pathText, rowHeldText, rowStatus, tickerPageHash, tickerSymbol, type NoticeGroup, type NoticeItemWire, type NoticePathWire, type NoticesChannel, type NoticeStatus } from "@stockwatcher/shared";
+import { confidenceView, quoteWarningView, dayLabel, filterNotices, logSummary, noticeAlert, noticeDayOptions, latencyText, NOTICE_GROUPS, noticeEvidence, noticeIcon, noticeKind, pathText, rowHeldText, rowStatus, tickerPageHash, tickerSymbol, type NoticeGroup, type NoticeItemWire, type NoticePathWire, type NoticesChannel, type NoticeStatus } from "@stockwatcher/shared";
 import { useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import { openTickerChart } from "../nav/openTicker.ts";
 import { BREAKOUT_LABEL, noticeChartContext } from "@stockwatcher/shared";
 import { Reveal } from "../dashboard/Reveal.tsx";
 import { ConfidenceChip } from "../dashboard/ConfidenceChip.tsx";
 import { NoQuoteChip } from "../dashboard/NoQuoteChip.tsx";
+import { PlanButton } from "../opportunity/PlanButton.tsx";
 import { useNoticeLog } from "./useNoticeLog.ts";
 
 // The filters are icons, their names in tooltips and for screen readers (owner, 2026-10-31).
@@ -136,7 +137,7 @@ export function NotificationLog({ notices, dayState, tickerPages = false, onOpen
           <ul className="m-0 flex list-none flex-col gap-1 p-0">
             {items.map((i) => (
               <li key={i.event_id}>
-                <NoticeRow item={i} />
+                <NoticeRow item={i} past={day !== null} />
               </li>
             ))}
           </ul>
@@ -194,7 +195,7 @@ function SummaryLine({ sent, held, reasons }: { sent: number; held: number; reas
  * path. A breakout's measured record (every clock, rule, source) sits behind "Details" (owner,
  * 2026-10-30: no debug walls), which is its own button beside the row's open-the-chart one.
  */
-export function NoticeRow({ item }: { item: NoticeItemWire }) {
+export function NoticeRow({ item, past = false }: { item: NoticeItemWire; past?: boolean }) {
   const kind = noticeKind(item.notice);
   const context = noticeChartContext(item);
   const label = context ? BREAKOUT_LABEL : kind.label;
@@ -205,19 +206,20 @@ export function NoticeRow({ item }: { item: NoticeItemWire }) {
   const held = rowHeldText(item);
   const latency = latencyText(item);
   const text = item.body ? `${item.title ?? ""} · ${item.body.replace(/[\r\n]+/g, " · ")}` : (item.title ?? "");
-  const row = (
+  const plan = noticeAlert(item, past);
+  const open = (
     <button
       type="button"
       onClick={() => item.symbol && openTickerChart(item.symbol, context)}
       disabled={!item.symbol}
       aria-label={`${item.symbol ?? "Notice"}: ${label}, ${sent ? "sent" : `held, ${held}`}. ${line ?? ""}. ${text}. Open the chart.`}
-      className="grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-lg bg-card px-3 py-2 text-left pointer-coarse:min-h-11 outline-none transition-colors duration-150 hover:bg-bg-row focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none @2xl/log:grid-cols-[6.5rem_minmax(8rem,12rem)_minmax(0,1fr)_auto]"
+      className="grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-lg bg-card px-3 py-2 text-left pointer-coarse:min-h-11 outline-none transition-colors duration-150 hover:bg-bg-row focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none @2xl/log:grid-cols-[6.5rem_minmax(8rem,12rem)_minmax(0,1fr)_auto]"
     >
       <Tip label={context ? "History decision time" : "History time: first decision or recorded fallback"}><span className="font-mono text-xs text-muted-foreground">{item.at ? formatEtTime12(item.at, true) : "—"}</span></Tip>
-      <span className="flex min-w-0 items-center gap-2">
+      <span className="flex min-w-0 overflow-hidden items-center gap-2">
         <span className="font-mono text-[13px] font-bold">{item.symbol ?? "—"}</span>
         <Tip label={label}>
-          <span className="inline-flex items-center gap-1 text-xs text-muted-foreground [&_svg]:size-3.5">
+          <span className="hidden min-w-0 items-center gap-1 @xs/log:inline-flex text-xs text-muted-foreground [&_svg]:size-3.5 [&_svg]:shrink-0">
             <Icon name={noticeIcon(item.notice)} />
             <span className="truncate">{label}</span>
           </span>
@@ -247,6 +249,12 @@ export function NoticeRow({ item }: { item: NoticeItemWire }) {
         </Tip>
       </span>
     </button>
+  );
+  const row = (
+    <div className="flex items-center gap-1 rounded-lg bg-card pr-1.5">
+      {open}
+      {plan ? <PlanButton from={() => plan} className="pointer-coarse:size-11" /> : <span className="size-7 shrink-0 pointer-coarse:size-11" aria-hidden />}
+    </div>
   );
   if (details.length === 0) return row;
   return (

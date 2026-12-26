@@ -66,7 +66,9 @@ describe("Insights: notification log", () => {
     expect(html).toContain("Desktop and web: sent to 1 device");
     // House rules: no borders, a real button that opens the chart.
     expect(html).not.toMatch(/class="[^"]*\bborder/);
-    expect(html).toMatch(/^<button type="button"/);
+    expect(html).toContain("Open the chart.");
+    // The plan opens from its own button beside the row, never from inside it.
+    expect(html).toMatch(/<\/button><button type="button" aria-label="Record and trade plan"/);
   });
 
   test("a sent notice is quiet; a path that never saw it draws nothing", () => {

@@ -21,6 +21,8 @@ export interface ValuesSheetState {
   title?: string;
   lines: readonly ValueLine[];
   onOpen: (() => void) | null;
+  /** An alert row's record and trade plan; absent on rows that are not alerts. */
+  onPlan?: (() => void) | null;
 }
 
 let state: ValuesSheetState = { open: false, symbol: "", lines: [], onOpen: null };
@@ -39,9 +41,9 @@ export const valuesSheet = {
 };
 
 /** Opens the values sheet for a row. */
-export function openValues(symbol: string, lines: readonly ValueLine[], onOpen: () => void, title?: string): void {
+export function openValues(symbol: string, lines: readonly ValueLine[], onOpen: () => void, title?: string, onPlan?: () => void): void {
   playHaptic("light");
-  valuesSheet.set({ open: true, symbol, lines, onOpen, title });
+  valuesSheet.set({ open: true, symbol, lines, onOpen, title, onPlan: onPlan ?? null });
 }
 
 /**
@@ -49,16 +51,16 @@ export function openValues(symbol: string, lines: readonly ValueLine[], onOpen: 
  * the copy gesture moved into the sheet), a 450 ms press-and-hold opens the values sheet. A press
  * the list takes away (scrolling) fires neither: Pressable's own rule.
  */
-export function useRowPress(symbol: string, onTap: () => void, lines: readonly ValueLine[], title?: string) {
-  const latest = useRef({ symbol, onTap, lines, title });
+export function useRowPress(symbol: string, onTap: () => void, lines: readonly ValueLine[], title?: string, onPlan?: () => void) {
+  const latest = useRef({ symbol, onTap, lines, title, onPlan });
   useLayoutEffect(() => {
-    latest.current = { symbol, onTap, lines, title };
+    latest.current = { symbol, onTap, lines, title, onPlan };
   });
   return {
     onPress: () => latest.current.onTap(),
     onLongPress: () => {
       const l = latest.current;
-      openValues(l.symbol, l.lines, l.onTap, l.title);
+      openValues(l.symbol, l.lines, l.onTap, l.title, l.onPlan);
     },
     delayLongPress: 450,
   };
@@ -111,6 +113,21 @@ export function ValuesSheet() {
         >
           <Text style={styles.actionText}>Copy ticker</Text>
         </Pressable>
+        {s.onPlan && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Record and trade plan"
+            onPress={() => {
+              const plan = s.onPlan;
+              close();
+              plan?.();
+            }}
+            style={({ pressed }) => [styles.action, pressed && styles.pressed]}
+            testID="values-plan"
+          >
+            <Text style={styles.actionText}>Trade plan</Text>
+          </Pressable>
+        )}
         <Pressable
           accessibilityRole="button"
           onPress={() => {

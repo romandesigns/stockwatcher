@@ -13,6 +13,7 @@ import { Collapse } from "../motion/Collapse";
 import { useReducedMotion } from "../motion/useReducedMotion";
 import { ConfidenceChip } from "../dashboard/ConfidenceChip";
 import { NoQuoteChip } from "../dashboard/NoQuoteChip";
+import { openOpportunity, PlanAction } from "../opportunity/OpportunitySheet";
 import { openInsightsTicker, openTickerChart } from "../navigation/ref";
 import { colors, fonts, keyboardAppearance } from "../theme";
 
@@ -79,7 +80,7 @@ function NotificationLog() {
   const feed = useDashboardFeed();
   const load = useNoticeLog(day, feed?.notices);
   const log = load.state === "ok" ? load.log : null;
-  const rows = useMemo(() => (log ? filterNotices(log.items, { groups, status: status === "all" ? null : status, ticker }).map(noticeRowView) : []), [log, groups, status, ticker]);
+  const rows = useMemo(() => (log ? filterNotices(log.items, { groups, status: status === "all" ? null : status, ticker }).map((i) => noticeRowView(i, day !== null)) : []), [log, groups, status, ticker, day]);
   // The server's day summary (notices.rows.v1).
   const summary = useMemo(() => logSummary(log), [log]);
   // The ticker page is offered only by a server that builds it (insights.ticker.v1).
@@ -245,6 +246,15 @@ function NotificationLog() {
           <View style={{ gap: 10 }}>
             <Text style={styles.readout}>{readout.a11y.split(". ").join("\n")}</Text>
             {readout.details.length > 0 && <Text style={styles.readoutDetails}>{readout.details.join("\n")}</Text>}
+            {readout.alert && feed && (
+              <PlanAction
+                onPress={() => {
+                  const a = readout.alert;
+                  setReadout(null);
+                  if (a) openOpportunity(a, feed);
+                }}
+              />
+            )}
           </View>
         )}
       </Sheet>

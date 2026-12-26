@@ -6,6 +6,7 @@ import { NavToggle } from "../nav/NavToggle.tsx";
 import { useHasRail } from "../nav/navRail.ts";
 import { SettingsButton } from "../nav/settings.tsx";
 import { useHash } from "../nav/routes.ts";
+import { OpportunityHost } from "../opportunity/OpportunityCard.tsx";
 import { NotificationLog } from "./NotificationLog.tsx";
 import { ScorecardView } from "./ScorecardView.tsx";
 import { TickerPage } from "./TickerPage.tsx";
@@ -18,7 +19,12 @@ import { useTickerAvailable } from "./useTickerPage.ts";
  * sign-in when the server needs a token.
  */
 export function InsightsPage() {
-  return <ConnectionGate source="live">{(c) => <Insights notices={c.feed.notices} ticker={c.feed.ticker} />}</ConnectionGate>;
+  return <ConnectionGate source="live">{(c) => (
+        <>
+          <Insights notices={c.feed.notices} ticker={c.feed.ticker} />
+          <OpportunityHost feed={c.feed} />
+        </>
+      )}</ConnectionGate>;
 }
 
 type Tab = "notifications" | "scorecard";

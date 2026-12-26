@@ -100,7 +100,7 @@ function KindCard({ row }: { row: ScorecardRow }) {
             {row.label}
           </Text>
           {e ? (
-            <Record e={e} />
+            <SetupRecord e={e} />
           ) : (
             <>
               <Text style={styles.rate}>{pct(k?.rate ?? null)}</Text>
@@ -129,7 +129,7 @@ function KindCard({ row }: { row: ScorecardRow }) {
 }
 
 /** The result after costs: the average trade, the verdict, and the likely range against zero. */
-function Record({ e }: { e: SetupEvidence }) {
+export function SetupRecord({ e }: { e: SetupEvidence }) {
   useThemeVersion();
   const bar = evidenceBar(e);
   const tone = e.verdict === "proven" ? colors.good : e.verdict === "losing" ? colors.critical : colors.textDim;
@@ -181,9 +181,9 @@ const styles = themed(() => StyleSheet.create({
   grow: { flex: 1, minWidth: 0, gap: 2 },
   record: { gap: 6 },
   headline: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: space.sm, rowGap: 4 },
-  verdict: { backgroundColor: colors.bgRow, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 2 },
+  verdict: { backgroundColor: colors.bgRaised, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 2 },
   verdictText: { fontFamily: fonts.semibold, fontSize: 11 },
-  bar: { height: 6, maxWidth: 192, borderRadius: 3, backgroundColor: colors.bgRow },
+  bar: { height: 6, maxWidth: 192, borderRadius: 3, backgroundColor: colors.bgRaised },
   range: { position: "absolute", top: 0, bottom: 0, borderRadius: 3, backgroundColor: colors.textFaint },
   zero: { position: "absolute", top: -4, bottom: -4, left: "50%", width: 2, marginLeft: -1, borderRadius: 1, backgroundColor: colors.text },
   trend: { alignItems: "flex-end", gap: 2 },

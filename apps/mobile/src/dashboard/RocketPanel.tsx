@@ -1,6 +1,6 @@
 import { themed, Icon, UI, useThemeVersion } from "@stockwatcher/chart-native";
 import { formatEtTime, withAlpha } from "@stockwatcher/chart-core";
-import { burstsInfoGlyph, glyphAria, rocketHeaderView, rocketServerNow, rocketRecordGlyph, rocketRowGlyphs, rocketRowMarks, type RocketRowWire, rocketSectionCounts, rocketSectionsView, type RocketChannel, type RocketRowView, type RocketSectionsView, type RocketTone, type RowMarks, withZoneSections } from "@stockwatcher/shared";
+import { burstsInfoGlyph, glyphAria, rocketHeaderView, rocketAlert, type OpportunityAlert, rocketServerNow, rocketRecordGlyph, rocketRowGlyphs, rocketRowMarks, type RocketRowWire, rocketSectionCounts, rocketSectionsView, type RocketChannel, type RocketRowView, type RocketSectionsView, type RocketTone, type RowMarks, withZoneSections } from "@stockwatcher/shared";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Animated, Pressable, StyleSheet, Text, View } from "react-native";
 
@@ -67,7 +67,7 @@ const CARD_GAP = 6;
  * Bursts section without bursts, no Flags without flags. Each opens and closes by its real height
  * (Collapse: layout, not a transform, so taps stay true); a reconnect keeps the last rows, dimmed.
  */
-export function RocketPanel({ channel, onPick, reducedMotion, gap = 0 }: { channel: RocketChannel; onPick: (symbol: string) => void; reducedMotion: boolean; gap?: number }) {
+export function RocketPanel({ channel, onPick, onPlan, reducedMotion, gap = 0 }: { channel: RocketChannel; onPick: (symbol: string) => void; onPlan?: (a: OpportunityAlert) => void; reducedMotion: boolean; gap?: number }) {
   useThemeVersion();
   const state = useRocket(channel);
   const { panel } = state;
@@ -126,7 +126,7 @@ export function RocketPanel({ channel, onPick, reducedMotion, gap = 0 }: { chann
             </View>
             <View style={[styles.rows, !state.connected && styles.dimmed]}>
               {bursts.rows.map((r) => (
-                <Row key={r.key} row={r} wire={marks.get(r.key)?.wire} marks={marks.get(r.key)?.marks ?? NO_MARKS} trigger={marks.get(r.key)?.trigger ?? null} onPick={onPick} reducedMotion={reducedMotion} />
+                <Row key={r.key} row={r} wire={marks.get(r.key)?.wire} marks={marks.get(r.key)?.marks ?? NO_MARKS} trigger={marks.get(r.key)?.trigger ?? null} onPick={onPick} onPlan={onPlan} reducedMotion={reducedMotion} />
               ))}
             </View>
           </View>
@@ -142,7 +142,7 @@ export function RocketPanel({ channel, onPick, reducedMotion, gap = 0 }: { chann
           </Collapse>
           <View style={[styles.rows, !state.connected && styles.dimmed]}>
             {rows.map((r) => (
-              <Row key={r.key} row={r} wire={marks.get(r.key)?.wire} marks={marks.get(r.key)?.marks ?? NO_MARKS} trigger={marks.get(r.key)?.trigger ?? null} onPick={onPick} reducedMotion={reducedMotion} />
+              <Row key={r.key} row={r} wire={marks.get(r.key)?.wire} marks={marks.get(r.key)?.marks ?? NO_MARKS} trigger={marks.get(r.key)?.trigger ?? null} onPick={onPick} onPlan={onPlan} reducedMotion={reducedMotion} />
             ))}
           </View>
         </View>
@@ -190,7 +190,7 @@ const PRICE_MIN_ROW = 300;
  * and the warning chips. Press and hold opens the values sheet with every exact value, the old
  * sentences included. The flame lights on a fresh burst that holds its alert price.
  */
-const Row = memo(function Row({ row: r, wire, marks, trigger, onPick, reducedMotion }: { row: RocketRowView; wire: RocketRowWire | undefined; marks: RowMarks; trigger: number | null; onPick: (symbol: string) => void; reducedMotion: boolean }) {
+const Row = memo(function Row({ row: r, wire, marks, trigger, onPick, onPlan, reducedMotion }: { row: RocketRowView; wire: RocketRowWire | undefined; marks: RowMarks; trigger: number | null; onPick: (symbol: string) => void; onPlan?: (a: OpportunityAlert) => void; reducedMotion: boolean }) {
   useThemeVersion();
   const [width, setWidth] = useState(0);
   // Under 400 dp (the Fold's cover screen) the confidence chip says "High".
@@ -198,7 +198,7 @@ const Row = memo(function Row({ row: r, wire, marks, trigger, onPick, reducedMot
   const g = useMemo(() => (wire ? rocketRowGlyphs(wire, r, marks) : null), [wire, r, marks]);
   const m = r.momentum;
   const b = r.burst;
-  const press = useRowPress(r.symbol, () => onPick(r.symbol), g?.values ?? [], [b?.live ? b.headline : "", g?.momentum.value].filter(Boolean).join(" · "));
+  const press = useRowPress(r.symbol, () => onPick(r.symbol), g?.values ?? [], [b?.live ? b.headline : "", g?.momentum.value].filter(Boolean).join(" · "), wire && onPlan ? () => onPlan(rocketAlert(wire)) : undefined);
   // A live burst takes the accent edge; once it settles the row falls back to its momentum edge
   // (the change crossfades like a state change).
   const fade = useCrossfade(`${m.state}${b?.live ? ":live" : ""}`, reducedMotion);

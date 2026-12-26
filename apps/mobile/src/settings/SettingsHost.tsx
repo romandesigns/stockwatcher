@@ -24,6 +24,7 @@ export function SettingsHost() {
   // The shared indicator set, for the per-indicator legend switches (ids are the same on every chart).
   const indicators = useApp((s) => s.indicators);
   const liveAccount = useApp((s) => s.tradingAccount.live);
+  const simulatorCash = useApp((s) => s.simulatorCash);
   const brokerStatus = useApp((s) => s.brokerStatus);
   const reducedMotion = useReducedMotion();
   // The synced theme setting into the theme store (cached on this phone for the next launch).
@@ -33,7 +34,7 @@ export function SettingsHost() {
     <SettingsSheet
       open={open}
       onClose={() => app.setSettingsOpen(false)}
-      sections={[tradingAccountSection(liveAccount, brokerStatus, app.setLiveAccount), chartSettingsSection(chartSettings, app.setChartSettings, indicators), drawingSettingsSection(drawingSettings, app.setDrawingSettings, reducedMotion), rocketSection(), appearanceSection(), helpSection(() => {
+      sections={[tradingAccountSection(liveAccount, brokerStatus, app.setLiveAccount, simulatorCash, app.setSimulatorCash), chartSettingsSection(chartSettings, app.setChartSettings, indicators), drawingSettingsSection(drawingSettings, app.setDrawingSettings, reducedMotion), rocketSection(), appearanceSection(), helpSection(() => {
         app.setSettingsOpen(false);
         openHelp();
       })]}

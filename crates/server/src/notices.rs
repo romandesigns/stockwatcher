@@ -160,6 +160,8 @@ pub fn group_summarized(text: &str) -> (Vec<Value>, bool, Value) {
                     // No live quote at decision time (`crate::rocket::Notice::no_quote`): the
                     // clients' "No live quote" chip in the log.
                     "no_quote",
+                    // The spread it would have cost (basis points): the opportunity card.
+                    "spread_bp",
                 ] {
                     set_if_absent(item, k, v.get(k).cloned());
                 }

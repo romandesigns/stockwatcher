@@ -1,7 +1,8 @@
 import { Button, cn, Tip } from "@stockwatcher/chart-web/ui";
-import { evidenceBar, evidenceText, HOLD_LABELS, parseEvidence, parseScorecard, pct, SCORECARD_SEGMENTS, scorecardRows, serverUrl, netPct, VERDICT_LABEL, type ScorecardDay, type ScorecardKind, type ScorecardRow, type SetupEvidence, type SetupVerdict } from "@stockwatcher/shared";
+import { HOLD_LABELS, parseEvidence, parseScorecard, pct, SCORECARD_SEGMENTS, scorecardRows, serverUrl, netPct, type ScorecardDay, type ScorecardKind, type ScorecardRow, type SetupEvidence } from "@stockwatcher/shared";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getToken } from "../feed/token.ts";
+import { SetupRecord } from "../opportunity/SetupRecord.tsx";
 
 // Insights › Scorecard (owner, 2026-10-26): every alert kind scored each night by the maintainer
 // (crates/market-providers/src/import/scorecard.rs, GET /api/scorecard): how many fired and
@@ -98,7 +99,7 @@ function KindCard({ row }: { row: ScorecardRow }) {
       <div className="flex items-start gap-3">
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <h3 className="m-0 truncate text-sm font-semibold">{row.label}</h3>
-          {row.evidence && <Record e={row.evidence} />}
+          {row.evidence && <SetupRecord e={row.evidence} />}
           {!row.evidence && (
           <Tip label={k ? `${k.follow_through} of ${k.scored} scored alerts followed through on the latest day (${k.stopped} stopped out, the rest neither within the window)` : "Did not fire on the latest day"}>
             <span className="w-fit font-mono text-2xl font-semibold tabular-nums">{pct(k?.rate ?? null)}</span>
@@ -115,32 +116,6 @@ function KindCard({ row }: { row: ScorecardRow }) {
       </div>
       {k ? <Facts k={k} /> : <p className="m-0 text-xs text-text-faint">Did not fire on the latest day.</p>}
     </article>
-  );
-}
-
-const VERDICT_TONE: Record<SetupVerdict, string> = { proven: "bg-good-bg text-good", unproven: "bg-secondary text-muted-foreground", losing: "bg-critical-bg text-critical" };
-
-/** The result after costs: the average trade, the verdict, and the likely range against zero. */
-function Record({ e }: { e: SetupEvidence }) {
-  const bar = evidenceBar(e);
-  return (
-    <Tip label={evidenceText(e)}>
-      <span tabIndex={0} aria-label={`${VERDICT_LABEL[e.verdict]}. ${evidenceText(e)}`} className="flex w-full cursor-default flex-col gap-1.5">
-        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="font-mono text-2xl font-semibold tabular-nums">{netPct(e.net_pct)}</span>
-          <span className={cn("rounded-full px-2 py-0.5 text-[11px] font-medium", VERDICT_TONE[e.verdict])}>{VERDICT_LABEL[e.verdict]}</span>
-        </span>
-        {bar && (
-          <span aria-hidden className="relative h-1.5 w-full max-w-48 rounded-full bg-secondary">
-            <span className="absolute inset-y-0 rounded-full bg-muted-foreground/60" style={{ left: `${bar.low * 100}%`, width: `${Math.max(1, (bar.high - bar.low) * 100)}%` }} />
-            <span className="absolute -inset-y-1 left-1/2 w-0.5 -translate-x-1/2 rounded-full bg-foreground" />
-          </span>
-        )}
-        <span className="text-[11px] text-text-faint">
-          per trade after costs · {e.trades} trades, {e.days} {e.days === 1 ? "day" : "days"}
-        </span>
-      </span>
-    </Tip>
   );
 }
 

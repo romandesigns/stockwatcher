@@ -28,7 +28,7 @@ import {
 } from "@stockwatcher/chart-core";
 import { DETECTORS_NS, HOD_FILTER_NS, detectorPatch, parseThemePref, type PanelPage, type ThemePref, parseDetectorSwitches, parseNoticeChartContext, pushRecentTicker, type NoticeChartContext, type AlertEventWire, type AlertsServerMessage, type AlertsStatusWire, type SettingsSync } from "@stockwatcher/shared";
 import { createStore, type StoreApi } from "zustand/vanilla";
-import { parseBrokerStatus, parseTradingAccount, TRADING_NS, type BrokerStatus, type LiveAccount, type TradingAccount } from "./trading.ts";
+import { parseBrokerStatus, parseStartingCash, parseTradingAccount, TRADING_NS, type BrokerStatus, type LiveAccount, type TradingAccount } from "./trading.ts";
 import { ALERTS_NS, editedAlert, mergeActivity, parseAlertPrefs, parseAlertRules, parseAlertStates, type AlertPrefs, type AlertRule, type AlertStateWire } from "./alerts.ts";
 import {
   APP_NS,
@@ -172,6 +172,8 @@ export interface AppState {
   /** Which account the live market's orders go to (Settings → Trading), and the server's word on Alpaca paper. */
   tradingAccount: TradingAccount;
   brokerStatus: BrokerStatus;
+  /** What the simulator starts with, dollars (Settings → Trading). */
+  simulatorCash: number;
 
   // Server-pushed (the alerts service; not synced, not persisted: every connection gets it again).
   /** Activity, newest first (fires and hold-backs). */
@@ -252,6 +254,7 @@ export interface AppState {
   /** Which market the dashboard reads (Settings → Data). */
   /** Which account the live market's chart orders go to (Settings → Trading). */
   setLiveAccount(account: LiveAccount): void;
+  setSimulatorCash(dollars: number): void;
   /** Loads a ticker into one dashboard chart (and the search recents). */
   setDashboardSymbol(slot: number, symbol: string): void;
   setDashboardTimeframe(slot: number, tf: Timeframe): void;
@@ -370,6 +373,7 @@ function syncedFrom(sync: SettingsSync, shownSymbol: string) {
     hiddenPanels: parseHiddenPanels(sync.get(APP_NS.panels)),
     tradingAccount: parseTradingAccount(sync.get(TRADING_NS.account)),
     brokerStatus: parseBrokerStatus(sync.get(TRADING_NS.status)),
+    simulatorCash: parseStartingCash(sync.get(TRADING_NS.simulator)),
   };
 }
 
@@ -600,6 +604,9 @@ export function createAppStore({ sync, device, legacy }: AppStoreOptions): AppSt
     setDashboardCount: panels.dashboard.setCount,
     setLiveAccount: (account) => {
       sync.set(TRADING_NS.account, { live: account === "alpaca_paper" ? "alpaca_paper" : "simulator" });
+    },
+    setSimulatorCash: (dollars) => {
+      sync.set(TRADING_NS.simulator, { startingCash: parseStartingCash({ startingCash: dollars }) });
     },
     setDashboardSymbol: panels.dashboard.setSymbol,
     // Read from the engine, not the slice, so two quick toggles both land.

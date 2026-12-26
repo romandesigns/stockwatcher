@@ -7,6 +7,7 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
 import { ValuesSheet } from "./glyphs/ValuesSheet";
+import { OpportunitySheet } from "./opportunity/OpportunitySheet";
 import { AlertSheet } from "./alerts/AlertSheet";
 import { useFiredBanner } from "./alerts/useFiredBanner";
 import { ErrorBoundary } from "./ErrorBoundary";
@@ -83,6 +84,7 @@ export default function App() {
         <AlertSheet />
         {/* A panel row's values (press-and-hold on a row), once for every screen. */}
         <ValuesSheet />
+        <OpportunitySheet />
         {/* Over every screen and above the tab bar ("Copied AAL", an alert's Undo, a fired alert). */}
         <Toaster />
         {/* Android's navigation bar in the accent's deepest shade, over every screen. */}

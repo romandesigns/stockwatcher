@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 
-/// The account's starting cash: $100,000.
+/// The account's starting cash unless the owner set another ([`Broker::set_starting_cash`]): $100,000.
 pub const STARTING_CASH_MICROS: i128 = 100_000 * 1_000_000;
 /// Largest order size accepted, in shares.
 pub const MAX_QTY: i64 = 1_000_000;
@@ -565,6 +565,8 @@ pub struct Broker {
     next_num: u64,
     /// Next bracket (`ocoGroup`) number; never reset, for the same reason as `next_num`.
     next_group: u64,
+    /// What a reset puts in `cash` ([`Broker::set_starting_cash`]).
+    starting: i128,
     cash: i128,
     realized: i128,
     /// Working (pending, open or triggered) orders in creation order; that order decides who
@@ -593,6 +595,7 @@ impl Broker {
             seq: 0,
             next_num: 1,
             next_group: 1,
+            starting: STARTING_CASH_MICROS,
             cash: STARTING_CASH_MICROS,
             realized: 0,
             working: Vec::new(),
@@ -606,6 +609,30 @@ impl Broker {
 
     pub fn seq(&self) -> u64 {
         self.seq
+    }
+
+    /// What the account starts with after a reset, in micro-dollars ([`STARTING_CASH_MICROS`]
+    /// unless [`Broker::set_starting_cash`] changed it).
+    pub fn starting_cash(&self) -> i128 {
+        self.starting
+    }
+
+    /// Sets what the account starts with (the owner's account size). An untouched account takes it
+    /// at once; one with any order or trade keeps its money and takes it at the next reset, so a
+    /// settings change can never rewrite a trade in progress. True when the cash changed now.
+    pub fn set_starting_cash(&mut self, micros: i128) -> bool {
+        self.starting = micros;
+        let untouched = self.working.is_empty()
+            && self.finished.is_empty()
+            && self.positions.is_empty()
+            && self.fills.is_empty()
+            && self.realized == 0;
+        if !untouched || self.cash == micros {
+            return false;
+        }
+        self.cash = micros;
+        self.seq += 1;
+        true
     }
 
     /// Cash in micro-dollars. Includes what shorts were sold for, which is not spendable
@@ -1032,7 +1059,7 @@ impl Broker {
     /// Flat account, no orders. Used by `paper.reset` and by every replay rebuild (seek): orders
     /// cannot survive the tape being rewritten under them.
     pub fn reset(&mut self) {
-        self.cash = STARTING_CASH_MICROS;
+        self.cash = self.starting;
         self.realized = 0;
         self.working.clear();
         self.finished.clear();

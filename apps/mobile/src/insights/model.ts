@@ -1,6 +1,6 @@
 import { formatEtTime12, type IconName } from "@stockwatcher/chart-core";
 import { confidenceView, quoteWarningView, latencyText, noticeEvidence, noticeIcon, noticeKind, pathText, rowHeldText, rowStatus, type NoticeItemWire } from "@stockwatcher/shared";
-import { BREAKOUT_LABEL, noticeChartContext, type ConfidenceView, type QuoteWarningView, type NoticeChartContext } from "@stockwatcher/shared";
+import { BREAKOUT_LABEL, noticeChartContext, type ConfidenceView, type QuoteWarningView, type NoticeChartContext, noticeAlert, type OpportunityAlert } from "@stockwatcher/shared";
 
 // One notification-log row on the phone (the web's NoticeRow, apps/web/src/insights): what the
 // row shows, derived once so the screen stays layout only and the wording is tested.
@@ -26,13 +26,15 @@ export interface NoticeRowView {
   /** The full technical record, only in the read-out sheet ("Details" or a long press; owner, 2026-10-30: no debug walls). */
   details: string[];
   noticeContext?: NoticeChartContext;
+  /** What the opportunity sheet opens for, or null when the notice is not a setup. */
+  alert: OpportunityAlert | null;
   /** b-good-1's "High confidence" tag of this notice, 30 s after it (packages/shared confidence.ts), or null. */
   confidence: ConfidenceView | null;
   /** "No live quote" when the notice fired with none (packages/shared quoteWarning.ts), or null. */
   noQuote: QuoteWarningView | null;
 }
 
-export function noticeRowView(item: NoticeItemWire): NoticeRowView {
+export function noticeRowView(item: NoticeItemWire, past = false): NoticeRowView {
   const kind = noticeKind(item.notice);
   const context = noticeChartContext(item);
   const label = context ? BREAKOUT_LABEL : kind.label;
@@ -54,6 +56,7 @@ export function noticeRowView(item: NoticeItemWire): NoticeRowView {
   const detail = sent ? (item.failed ? `${text} · push service refused it` : text) : `Held: ${held}`;
   return {
     key: item.event_id,
+    alert: noticeAlert(item, past),
     time: item.at ? formatEtTime12(item.at, true) : "—",
     symbol: item.symbol ?? null,
     kind: label,

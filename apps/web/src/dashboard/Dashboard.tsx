@@ -15,6 +15,7 @@ import { SettingsButton } from "../nav/settings.tsx";
 import { getAppStore, useApp } from "../state/store.ts";
 import { ChartGrid } from "./ChartGrid.tsx";
 import { DashboardPanels } from "./DashboardPanels.tsx";
+import { OpportunityHost } from "../opportunity/OpportunityCard.tsx";
 import { useRunnersToasts } from "./runnersToasts.ts";
 import { LinkChartsToggle } from "./LinkChartsToggle.tsx";
 import { MultiViewMenu } from "./MultiViewMenu.tsx";
@@ -157,6 +158,7 @@ export function Dashboard({ choice, feed }: Connection) {
         </DashboardPanels>
       </ScrollArea>
 
+      <OpportunityHost feed={feed} />
       <TickerSearch open={searchOpen} onOpenChange={app.setSearchOpen} symbols={candidates.symbols} search={feed.quoteSearch} mock={current.fixtureData} current={shown[selected] ?? ""} recents={recents} onSelect={openTickerChart} />
     </div>
   );

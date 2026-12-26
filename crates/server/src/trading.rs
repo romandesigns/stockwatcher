@@ -6,6 +6,10 @@
 //!   "alpaca_paper"}`. Anything else, or nothing, is `simulator`, today's behaviour. It only ever
 //!   applies to the LIVE market; the replay market is always the simulator
 //!   ([`crate::Market::set_paper_route`] refuses anything else).
+//! - `simulatorAccount` (synced setting, written by clients): `{"startingCash": 200}`, what the
+//!   simulator starts with, in whole dollars, on both markets (owner, 2026-12-26: practise with the
+//!   capital there really is). Nothing, or a value outside $50 to $10M, is the $100,000 default.
+//!   An account with a trade in it takes it at its next reset.
 //! - `broker.status` (server-owned, like `alerts.state`): `{"alpacaPaper": {configured, state,
 //!   message, keys}}`, so Settings can say "not configured" and why. Never a key, never account
 //!   data.
@@ -25,6 +29,8 @@ use crate::settings::{Settings, SettingsOp};
 
 /// Client-written: the live market's account.
 pub const ACCOUNT_NS: &str = "tradingAccount";
+/// Client-written: the simulator's account size.
+pub const SIM_ACCOUNT_NS: &str = "simulatorAccount";
 /// Server-written: the Alpaca paper route's health.
 pub const STATUS_NS: &str = "broker.status";
 
@@ -38,6 +44,43 @@ pub fn wants_alpaca(v: Option<&Value>) -> bool {
     v.and_then(|v| v.get("live"))
         .and_then(Value::as_str)
         .is_some_and(|s| s == "alpaca_paper")
+}
+
+/// The simulator's starting cash in micro-dollars from the `simulatorAccount` value.
+pub fn starting_cash_micros(v: Option<&Value>) -> i128 {
+    v.and_then(|v| v.get("startingCash"))
+        .and_then(Value::as_f64)
+        .filter(|d| (50.0..=10_000_000.0).contains(d))
+        .map_or(paper_broker::STARTING_CASH_MICROS, |d| {
+            d.round() as i128 * 1_000_000
+        })
+}
+
+/// Applies `simulatorAccount` to `markets` now and on every change.
+pub fn follow_account_size(settings: Settings, markets: Vec<Market>) {
+    tokio::spawn(async move {
+        let mut rx = settings.subscribe();
+        loop {
+            let v = settings.get(SIM_ACCOUNT_NS).await.map(|(_, v)| v);
+            let micros = starting_cash_micros(v.as_ref());
+            for m in &markets {
+                m.set_paper_starting_cash(micros);
+            }
+            loop {
+                match rx.recv().await {
+                    Ok(frame) => {
+                        if serde_json::from_str::<Value>(&frame).is_ok_and(|v| {
+                            v["type"] == "settings.changed" && v["ns"] == SIM_ACCOUNT_NS
+                        }) {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                }
+            }
+        }
+    });
 }
 
 /// Builds the Alpaca paper route from the environment (unconfigured without keys) and follows
@@ -140,6 +183,20 @@ mod tests {
             assert!(!wants_alpaca(Some(&v)), "{v}");
         }
         assert!(!wants_alpaca(None));
+    }
+
+    #[test]
+    fn the_account_size_is_read_strictly() {
+        for (v, dollars) in [
+            (json!({"startingCash": 200}), 200),
+            (json!({"startingCash": 10}), 100_000),
+            (json!({"startingCash": 1e12}), 100_000),
+            (json!({"startingCash": "200"}), 100_000),
+            (json!(null), 100_000),
+        ] {
+            assert_eq!(starting_cash_micros(Some(&v)), dollars * 1_000_000, "{v}");
+        }
+        assert_eq!(starting_cash_micros(None), 100_000 * 1_000_000);
     }
 
     fn route() -> Service {

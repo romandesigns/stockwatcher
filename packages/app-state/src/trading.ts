@@ -3,12 +3,16 @@
 //
 // - `tradingAccount` (synced, written by clients): `{ live: "simulator" | "alpaca_paper" }`.
 //   Anything else reads as the simulator, as on the server. Replay is always the simulator.
+// - `simulatorAccount` (synced, written by clients): `{ startingCash: 200 }`, what the simulator
+//   starts with on both markets, whole dollars; the server applies it (an account with a trade in
+//   it takes it at its next reset).
 // - `broker.status` (written by the server only): the Alpaca paper route's health, so Settings
 //   can say "not configured" and why.
 
 export const TRADING_NS = {
   account: "tradingAccount",
   status: "broker.status",
+  simulator: "simulatorAccount",
 } as const;
 
 export type LiveAccount = "simulator" | "alpaca_paper";
@@ -22,6 +26,21 @@ export const DEFAULT_TRADING_ACCOUNT: TradingAccount = { live: "simulator" };
 export function parseTradingAccount(raw: unknown): TradingAccount {
   const live = typeof raw === "object" && raw !== null ? (raw as { live?: unknown }).live : undefined;
   return { live: live === "alpaca_paper" ? "alpaca_paper" : "simulator" };
+}
+
+/** The server's bounds and default (crates/server/src/trading.rs `starting_cash_micros`). */
+export const SIM_CASH = { min: 50, max: 10_000_000, default: 100_000 } as const;
+
+/** The simulator's starting cash; the default for anything the server would not accept either. */
+export function parseStartingCash(raw: unknown): number {
+  const v = typeof raw === "object" && raw !== null ? (raw as { startingCash?: unknown }).startingCash : undefined;
+  return typeof v === "number" && v >= SIM_CASH.min && v <= SIM_CASH.max ? Math.round(v) : SIM_CASH.default;
+}
+
+/** A typed amount ("$1,500") as whole dollars, or null when it is not an account size. */
+export function readStartingCash(text: string): number | null {
+  const v = Number(text.replace(/[$,\s]/g, ""));
+  return text.trim() !== "" && Number.isFinite(v) && v >= SIM_CASH.min && v <= SIM_CASH.max ? Math.round(v) : null;
 }
 
 /** The Alpaca paper route as the server reports it. */

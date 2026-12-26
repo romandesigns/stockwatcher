@@ -338,7 +338,7 @@ impl Broker {
             broker: SIMULATOR,
             seq: self.seq(),
             account: AccountWire {
-                starting_cash: dollars(crate::STARTING_CASH_MICROS),
+                starting_cash: dollars(self.starting_cash()),
                 cash: dollars(self.cash()),
                 realized_pnl: dollars(self.realized()),
                 buying_power: dollars(self.available()),

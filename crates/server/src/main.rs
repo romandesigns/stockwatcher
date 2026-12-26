@@ -323,6 +323,11 @@ async fn serve(config: Config) -> std::io::Result<()> {
         settings.clone(),
         vec![markets.live.clone(), markets.replay.clone()],
     );
+    // The simulator's account size (synced setting `simulatorAccount`), on both markets.
+    stockwatcher_server::trading::follow_account_size(
+        settings.clone(),
+        vec![markets.live.clone(), markets.replay.clone()],
+    );
     // Chart orders on the live market can go to the owner's Alpaca PAPER account (synced
     // setting `tradingAccount`; crate::trading). Paper host only, keys from this environment.
     stockwatcher_server::trading::start(settings.clone(), markets.live.clone(), |k| {

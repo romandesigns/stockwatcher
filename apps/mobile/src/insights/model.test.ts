@@ -73,3 +73,10 @@ describe("Insights row on the phone", () => {
     expect(noticeRowView({ event_id: "f", notice: "runners.followup" }).icon).toBe("plus");
   });
 });
+
+test("a setup notice can open the opportunity sheet; a past day's only shows its record", () => {
+  const item = { event_id: "e1", symbol: "ROCK", at: 1_792_075_200_000, price: 4, notice: "runners.burst", spread_bp: 85, status: "sent" as const };
+  expect(noticeRowView(item).alert).toMatchObject({ kind: "runners.burst", spreadBp: 85, past: false });
+  expect(noticeRowView(item, true).alert?.past).toBe(true);
+  expect(noticeRowView({ ...item, notice: "price.alert" }).alert).toBeNull();
+});

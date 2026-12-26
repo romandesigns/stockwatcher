@@ -67,6 +67,8 @@ export interface NoticeItemWire {
    * Drawn with quoteWarning.ts `quoteWarningView`.
    */
   no_quote?: boolean;
+  /** The bid-ask spread when it fired, basis points; absent without a quote and before 2026-11-19. */
+  spread_bp?: number;
   /**
    * The row as the server assembled it (`notices.rows.v1`, crates/server/src/notices.rs): sent or
    * held, the hold's code and the same in plain words. Absent from older servers, whose log the
@@ -158,6 +160,7 @@ export function parseNoticeLog(raw: unknown): NoticeLogWire | null {
       // and confidence chips never appeared on the web or the phone, although the server sends
       // both (crates/server/src/notices.rs; found by the integrated UI check, 2026-11-22).
       ...(r.no_quote === true ? { no_quote: true } : {}),
+      ...(num(r.spread_bp) !== undefined ? { spread_bp: num(r.spread_bp)! } : {}),
       ...(isObj(r.confidence) ? { confidence: { tier: str(r.confidence.tier) ?? null, score: num(r.confidence.score) ?? null, held: str(r.confidence.held) ?? null, at: num(r.confidence.at) ?? null } } : {}),
       ...(r.status === "sent" || r.status === "held" ? { status: r.status, reason: str(r.reason) ?? null, reason_text: str(r.reason_text) ?? null } : {}),
     });

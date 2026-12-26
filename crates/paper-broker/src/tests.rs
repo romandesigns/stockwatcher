@@ -650,6 +650,23 @@ fn only_the_last_fifty_finished_orders_are_kept() {
 }
 
 #[test]
+fn the_account_size_applies_to_an_untouched_account_and_never_to_a_trade_in_progress() {
+    let small = 200 * 1_000_000;
+    let mut b = Broker::new();
+    let seq = b.seq();
+    assert!(b.set_starting_cash(small));
+    assert_eq!((b.cash(), b.available()), (small, small));
+    assert!(b.seq() > seq);
+    assert!(!b.set_starting_cash(small), "nothing changed");
+    fill_market(&mut b, Side::Buy, 10, 300);
+    assert!(!b.set_starting_cash(500 * 1_000_000));
+    assert_eq!(b.cash(), small - 30 * 1_000_000, "the open trade's money");
+    b.reset();
+    assert_eq!(b.cash(), 500 * 1_000_000);
+    assert_eq!(b.starting_cash(), 500 * 1_000_000);
+}
+
+#[test]
 fn reset_is_a_flat_account_with_no_orders_and_ids_keep_counting() {
     let mut b = Broker::new();
     fill_market(&mut b, Side::Buy, 100, 300);

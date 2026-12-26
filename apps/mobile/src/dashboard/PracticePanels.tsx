@@ -1,9 +1,10 @@
 import { themed, useThemeVersion } from "@stockwatcher/chart-native";
-import { EMPTY_HOD, EMPTY_PENDING, glyphAria, infoGlyph, type HodChannel, type PendingChannel } from "@stockwatcher/shared";
+import { EMPTY_HOD, EMPTY_PENDING, glyphAria, infoGlyph, type HodChannel, type OpportunityAlert, type PendingChannel } from "@stockwatcher/shared";
 import { useCallback, useSyncExternalStore } from "react";
 import { Pressable, ScrollView, StyleSheet, Text } from "react-native";
 
 import { Glyph } from "../glyphs/Glyph";
+import { openOpportunity } from "../opportunity/OpportunitySheet";
 import { showToast } from "../ui/toast";
 
 import type { MobileFeed } from "../feed/serverFeed";
@@ -44,6 +45,7 @@ export function PracticePanels({ feed, onPick, reducedMotion, style }: { feed: M
   const pending = useChannel<ReturnType<PendingChannel["get"]>>(feed.pending, EMPTY_PENDING);
   const off = [hod.available && hod.connected && !hod.enabled ? "HOD Momentum" : null, pending.available && pending.snapshot && !pending.enabled ? "News pending" : null].filter((x): x is string => x !== null);
   const open = useCallback((symbol: string) => onPick(symbol), [onPick]);
+  const plan = useCallback((a: OpportunityAlert) => openOpportunity(a, feed), [feed]);
   return (
     <ScrollView style={[{ flex: 1 }, style]} showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 8, gap: GAP }}>
       {off.length > 0 && <LiveOnlyNote names={off} />}
@@ -51,7 +53,7 @@ export function PracticePanels({ feed, onPick, reducedMotion, style }: { feed: M
       <PendingPanel channel={feed.pending} onPick={open} reducedMotion={reducedMotion} gap={GAP} />
       <RossPanel channel={feed.ross} detection={feed.detection} runners={feed.rocket} onPick={open} reducedMotion={reducedMotion} gap={GAP} />
       <HodPanel channel={feed.hod} onPick={open} reducedMotion={reducedMotion} gap={GAP} />
-      <RocketPanel channel={feed.rocket} onPick={open} reducedMotion={reducedMotion} gap={GAP} />
+      <RocketPanel channel={feed.rocket} onPick={open} onPlan={plan} reducedMotion={reducedMotion} gap={GAP} />
       <FavoritesPanel channel={feed.favorites} runners={feed.rocket} onPick={open} reducedMotion={reducedMotion} gap={GAP} />
       <DetectionPanel channel={feed.detection} onPick={open} reducedMotion={reducedMotion} gap={GAP} />
       <MoversPanel kind="gainers" channel={feed.movers} runners={feed.rocket} onPick={open} reducedMotion={reducedMotion} gap={GAP} />

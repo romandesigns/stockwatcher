@@ -1,7 +1,7 @@
 import { Icon } from "@stockwatcher/chart-web";
 import { cn, ScrollArea, Tip } from "@stockwatcher/chart-web/ui";
 import { formatEtTime } from "@stockwatcher/chart-core";
-import { burstsInfoGlyph, rocketRecordGlyph, rocketRowGlyphs, type RocketRowWire, rocketHeaderView, rocketServerNow, rocketRowMarks, rocketSectionsView, rocketShadowView, type RocketRowView, type RocketSectionsView, type RocketShadowRowView, type RocketShadowView, type RocketState, type RocketTone, type RowMarks, withZoneSections } from "@stockwatcher/shared";
+import { burstsInfoGlyph, rocketRecordGlyph, rocketRowGlyphs, type RocketRowWire, rocketHeaderView, rocketAlert, rocketServerNow, rocketRowMarks, rocketSectionsView, rocketShadowView, type RocketRowView, type RocketSectionsView, type RocketShadowRowView, type RocketShadowView, type RocketState, type RocketTone, type RowMarks, withZoneSections } from "@stockwatcher/shared";
 import { memo, useMemo } from "react";
 import { useTickerPress } from "../lib/useTickerPress.ts";
 import { Glyph } from "../glyphs/Glyph.tsx";
@@ -14,6 +14,7 @@ import { ConfidenceChip } from "./ConfidenceChip.tsx";
 import { NoQuoteChip } from "./NoQuoteChip.tsx";
 import { SpikeChip } from "./SpikeChip.tsx";
 import { AlertCountChip } from "./AlertCountChip.tsx";
+import { PlanButton } from "../opportunity/PlanButton.tsx";
 
 
 /**
@@ -191,13 +192,17 @@ const NO_MARKS: RowMarks = { flame: null, pillars: null, rvol: null, news: null,
 function RowList({ rows, marks, onPick }: { rows: RocketRowView[]; marks: MarksById; onPick: (symbol: string) => void }) {
   return (
     <ul className="m-0 flex list-none flex-col gap-1 p-0">
-      {rows.map((r) => (
+      {rows.map((r) => {
+        const wire = marks.get(r.key)?.wire;
+        return (
         <li key={r.key} className="@container/row relative">
           <RocketRow row={r} marks={marks.get(r.key)?.marks ?? NO_MARKS} trigger={marks.get(r.key)?.trigger ?? null} wire={marks.get(r.key)?.wire ?? null} onPick={onPick} />
           {/* Beside the row, not in it (a button cannot hold a button). */}
           <StarButton symbol={r.symbol} className="absolute top-1 right-1" />
+          {wire && <PlanButton from={() => rocketAlert(wire)} className="absolute right-1 bottom-1" />}
         </li>
-      ))}
+        );
+      })}
     </ul>
   );
 }
@@ -228,7 +233,8 @@ const RocketRow = memo(function RocketRow({ row: r, marks, trigger, wire, onPick
         data-kind={r.source.kind}
         className={cn(
           // State changes crossfade (colours, edge, wash); reduced motion: instant.
-          "flex w-full cursor-pointer touch-manipulation flex-col gap-1 bg-bg-row px-2.5 py-2 text-left font-mono outline-none select-none transition-[background-color,box-shadow,opacity,color] duration-300 hover:bg-bg-raised focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
+          // Coarse pointers: tall enough that the star and the plan button keep 44 px each.
+          "flex w-full cursor-pointer touch-manipulation flex-col gap-1 bg-bg-row px-2.5 py-2 text-left font-mono outline-none select-none pointer-coarse:min-h-22 transition-[background-color,box-shadow,opacity,color] duration-300 hover:bg-bg-raised focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
           edge && EDGE[edge],
           m.state === "breaking_out" && "bg-primary/10",
           m.dimmed && "opacity-60",
@@ -249,6 +255,7 @@ const RocketRow = memo(function RocketRow({ row: r, marks, trigger, wire, onPick
         <RowLine line={r.line} tail={marks.tail} h={18} tone="text-muted-foreground" stretch className="w-full @[15.5rem]/row:hidden" />
         <MarksLine
           marks={marks}
+          className="min-h-5 pr-7"
           extra={
             <>
               <Glyph g={g?.progress} />

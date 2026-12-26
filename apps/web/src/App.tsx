@@ -30,6 +30,7 @@ import { useHod } from "./feed/useHod.ts";
 import { usePending } from "./feed/usePending.ts";
 import { NavToggle } from "./nav/NavToggle.tsx";
 import { SettingsButton } from "./nav/settings.tsx";
+import { OpportunityHost } from "./opportunity/OpportunityCard.tsx";
 import { usePaperTrading } from "./feed/usePaperTrading.ts";
 import { usePaperTrades } from "./feed/usePaperTrades.ts";
 import { useReplayDays } from "./feed/useReplayDays.ts";
@@ -343,6 +344,7 @@ function PracticeApp({ choice, feed }: { choice: SourceChoice; feed: ChartFeed }
           design draws it (ReplayBar picks the compact one-row bar itself when the window is
           narrower). It pads itself. Outside the scroll, so it stays in reach. One bar for every
           chart: they all run on the one replay clock. */}
+      <OpportunityHost feed={feed} />
       <section aria-label="Replay" className="shrink-0 rounded-[14px] bg-card">
         <PracticeReplayBar
           feed={feed}

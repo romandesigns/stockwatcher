@@ -5209,6 +5209,15 @@ impl Market {
         Ok(())
     }
 
+    /// The simulator's account size (crate::trading, `simulatorAccount`): now when the account is
+    /// untouched, else at its next reset ([`paper_broker::Broker::set_starting_cash`]).
+    pub fn set_paper_starting_cash(&self, micros: i128) {
+        let mut paper = self.0.paper.lock().expect("paper lock");
+        if paper.set_starting_cash(micros) {
+            self.publish_paper(&paper, &[]);
+        }
+    }
+
     /// `paper.reset`.
     pub fn paper_reset(&self) {
         let mut paper = self.0.paper.lock().expect("paper lock");
