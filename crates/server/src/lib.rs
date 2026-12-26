@@ -43,6 +43,7 @@ pub mod observe;
 pub mod oplog;
 pub mod pending;
 pub mod practice;
+pub mod practice_state;
 pub mod pressure;
 pub mod prev_highs;
 pub mod prewatch;

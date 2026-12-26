@@ -297,7 +297,7 @@ pub struct Modify {
     pub stop_price: Option<Price>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Order {
     /// Numeric part of the wire id `o-<n>`; also the creation order.
     pub num: u64,
@@ -358,7 +358,7 @@ impl Order {
 /// What the tape says about one symbol's bid and ask: its latest prints, and the spread of its
 /// last known quote. Prints alone show only about half the spread (in a fast tape they all land on
 /// one side), so with a quote the prints' range is widened to it, evenly on both sides.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Tape {
     prints: VecDeque<(Price, i64)>,
     /// The market's last price when an order was placed, for its cost before this broker has seen
@@ -459,7 +459,7 @@ fn parse_id(id: &str) -> Option<u64> {
 }
 
 /// The order's effective terms and broker state ordering at execution.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FillAudit {
     pub order_type: OrderType,
     /// Effective prices at execution, which may have been modified since placement.
@@ -476,7 +476,7 @@ pub struct FillAudit {
 /// An execution and its snapshot, retained independently of order history. One print fills part of an
 /// order at most ([`TradeOutcome::fills`]); the retained record is the whole order's: its shares so
 /// far, their average price and the last print's time, so a large order is one mark, not hundreds.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Fill {
     pub order_num: u64,
     pub symbol: String,
@@ -491,7 +491,7 @@ pub struct Fill {
 
 /// One symbol's open position. `qty` is signed (negative = short); `basis` is the signed cost of
 /// the open shares, so the average price is `basis / qty` and is always positive.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Position {
     pub qty: i64,
     pub basis: i128,
@@ -555,8 +555,9 @@ pub struct TradeOutcome {
     pub changed: bool,
 }
 
-/// The paper account. See the crate docs.
-#[derive(Clone, Debug)]
+/// The paper account. See the crate docs. It serializes whole, so a server can put it back after
+/// a restart ([`Broker::to_save`]).
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Broker {
     /// Bumped on every state change and never reset, so a client can drop a stale `paper.state`.
     seq: u64,
@@ -617,17 +618,56 @@ impl Broker {
         self.starting
     }
 
+    /// No order, trade or result since the last reset.
+    pub fn untouched(&self) -> bool {
+        self.working.is_empty()
+            && self.finished.is_empty()
+            && self.positions.is_empty()
+            && self.fills.is_empty()
+            && self.realized == 0
+    }
+
+    /// A copy to keep across a restart: the whole account, and the tape only of stocks it still
+    /// has something in (the others' prints cost nothing to forget, and there are thousands).
+    pub fn to_save(&self) -> Broker {
+        let live = |s: &String| {
+            self.positions.contains_key(s) || self.working.iter().any(|o| o.symbol == *s)
+        };
+        Broker {
+            seq: self.seq,
+            next_num: self.next_num,
+            next_group: self.next_group,
+            starting: self.starting,
+            cash: self.cash,
+            realized: self.realized,
+            working: self.working.clone(),
+            finished: self.finished.clone(),
+            positions: self.positions.clone(),
+            fills: self.fills.clone(),
+            tape: self
+                .tape
+                .iter()
+                .filter(|(s, _)| live(s))
+                .map(|(s, t)| (s.clone(), t.clone()))
+                .collect(),
+            open_trades: self.open_trades.clone(),
+        }
+    }
+
+    /// The latest market time anything in the account happened at, epoch ms: a clock put back
+    /// earlier than this would let prints it has already used fill it again.
+    pub fn last_event(&self) -> Option<i64> {
+        let orders = self.working.iter().chain(&self.finished);
+        let fills = self.fills.iter().map(|(f, _)| f.t);
+        orders.map(|o| o.updated_at).chain(fills).max()
+    }
+
     /// Sets what the account starts with (the owner's account size). An untouched account takes it
     /// at once; one with any order or trade keeps its money and takes it at the next reset, so a
     /// settings change can never rewrite a trade in progress. True when the cash changed now.
     pub fn set_starting_cash(&mut self, micros: i128) -> bool {
         self.starting = micros;
-        let untouched = self.working.is_empty()
-            && self.finished.is_empty()
-            && self.positions.is_empty()
-            && self.fills.is_empty()
-            && self.realized == 0;
-        if !untouched || self.cash == micros {
+        if !self.untouched() || self.cash == micros {
             return false;
         }
         self.cash = micros;

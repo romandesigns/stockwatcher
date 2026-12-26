@@ -37,7 +37,9 @@ impl ReplayProvider {
                 })?,
         };
         let source = ArchiveDaySource::new(archive, day).map_err(ProviderError::NoData)?;
-        let start = cfg.start_et.and_then(|t| et_instant(day, t));
+        let start = cfg
+            .start_at
+            .or_else(|| cfg.start_et.and_then(|t| et_instant(day, t)));
         Ok(ReplayProvider::new(
             Arc::new(source),
             ReplayOptions {

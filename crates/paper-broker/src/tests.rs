@@ -1805,3 +1805,45 @@ fn an_order_is_costed_before_the_first_print() {
     assert_eq!(status(&b, &id), Status::Open);
     assert_eq!(b.fills().count(), 0);
 }
+
+/// A restart in the middle of a trade: the account read back from its file does exactly what the
+/// one that never stopped does, down to the finished round trip.
+#[test]
+fn a_saved_account_carries_on_exactly() {
+    let mut b = Broker::new();
+    b.set_spread("SMPL", Some(0.004));
+    b.on_trade("SMPL", Price::from_cents(1_000), ANY, T0);
+    b.on_trade("FXLO", Price::from_cents(200), ANY, T0);
+    let mut o = order(Side::Buy, OrderType::Market, 500);
+    o.bracket = Some(Bracket {
+        take_profit: Some(Price::from_cents(1_100)),
+        stop_loss: Some(Price::from_cents(950)),
+    });
+    place(&mut b, o);
+    // Part filled: an entry still working, and exits that cover what it bought.
+    b.on_trade("SMPL", Price::from_cents(1_001), 200, T0 + 1_000);
+    let text = serde_json::to_string(&b.to_save()).unwrap();
+    let mut back: Broker = serde_json::from_str(&text).unwrap();
+    assert_eq!(back.last_event(), Some(T0 + 1_000));
+    assert!(!text.contains("FXLO"), "only stocks with something open");
+    assert_eq!(
+        back.set_starting_cash(200 * 1_000_000),
+        false,
+        "its own money"
+    );
+    b.set_starting_cash(200 * 1_000_000);
+    for (i, cents) in [1_002, 1_010, 1_101, 1_102].into_iter().enumerate() {
+        let t = T0 + 2_000 + i as i64 * 1_000;
+        let p = Price::from_cents(cents);
+        assert_eq!(
+            back.on_trade("SMPL", p, 400, t),
+            b.on_trade("SMPL", p, 400, t)
+        );
+    }
+    assert_eq!(
+        serde_json::to_value(back.state()).unwrap(),
+        serde_json::to_value(b.state()).unwrap()
+    );
+    assert!(b.positions().next().is_none(), "the target sold it all");
+    assert!(b.realized() > 0);
+}

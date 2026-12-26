@@ -321,6 +321,9 @@ pub struct MarketConfig {
     pub meta_check: Duration,
     /// `REPLAY_FOLLOW_LATEST` (off by default: a switch resets the paper account).
     pub follow_latest: bool,
+    /// Where the simulated accounts outlive a restart (`crate::practice_state`); set by `main`
+    /// (`DATA_DIR/paper-trades`), unset = in memory only (tests, tools).
+    pub practice_dir: Option<std::path::PathBuf>,
     /// `LIVE_HISTORY_PRELOAD` (default on): the live market loads every symbol's recorded history
     /// in the background, busiest first, not only the ones a chart asks for (`crate::history`).
     pub history_preload: bool,
@@ -407,6 +410,7 @@ impl Default for MarketConfig {
             band: PriceBand::DEFAULT,
             meta_check: Duration::from_secs(60),
             follow_latest: false,
+            practice_dir: None,
             history_preload: true,
             stock_context: false,
             detection_panel: false,
@@ -923,6 +927,9 @@ pub(crate) struct Inner {
     trades: crate::trade_log::TradeLog,
     /// Beside it: the latest refusal, and part fills not broadcast yet ([`PaperDesk`]).
     paper_desk: Mutex<PaperDesk>,
+    /// Where the account is kept across a restart (`crate::practice_state`), and its write lock.
+    practice_file: std::sync::OnceLock<std::path::PathBuf>,
+    practice_writing: Mutex<()>,
     /// Quotes for the simulator's spread ([`Market::paper_submit`]). None: prints alone.
     paper_quotes: std::sync::OnceLock<crate::spread::QuoteSource>,
     /// The live market's order route when the owner picked his Alpaca paper account
@@ -1454,6 +1461,8 @@ impl Market {
             paper: Mutex::new(Broker::new()),
             trades: crate::trade_log::TradeLog::default(),
             paper_desk: Mutex::new(PaperDesk::default()),
+            practice_file: std::sync::OnceLock::new(),
+            practice_writing: Mutex::new(()),
             paper_quotes: std::sync::OnceLock::new(),
             paper_route: std::sync::RwLock::new(None),
             assets: Mutex::new(assets),
@@ -3072,7 +3081,30 @@ impl Market {
         let files = MetaFiles::new(archive.clone());
         let assets = load_assets(&archive);
         let closes = Arc::new(load_closes(&archive));
-        let started = market_providers::from_config(&cfg.provider).and_then(|p| p.start());
+        // The account and the replay's place as a restart left them (crate::practice_state).
+        let practice_file = cfg
+            .practice_dir
+            .as_deref()
+            .map(|d| crate::practice_state::file(d, mode.as_str()));
+        let mut kept = practice_file
+            .as_deref()
+            .and_then(crate::practice_state::read);
+        let mut provider = cfg.provider.clone();
+        if mode == ClockMode::Replay
+            && let Some(saved) = kept.take()
+            && let Some(place) = saved.place
+            // `REPLAY_DAY` is a decision made after the file was; a day no longer kept is gone.
+            && provider.day.is_none_or(|d| d == place.day)
+            && archive.ready_days().is_ok_and(|d| d.contains(&place.day))
+        {
+            provider.day = Some(place.day);
+            if !saved.broker.untouched() {
+                provider.start_at = Some(UnixNanos(place.at_ns));
+                provider.autoplay = false;
+                kept = Some(saved);
+            }
+        }
+        let started = market_providers::from_config(&provider).and_then(|p| p.start());
         let mut session = match started {
             Ok(s) => s,
             Err(e) => {
@@ -3134,6 +3166,19 @@ impl Market {
                 follow_latest: cfg.follow_latest,
             },
         );
+        // Before the first item is applied: the replay opens with a `Reset`, which keeps the account
+        // this once (time stands where the account left it).
+        if let Some(saved) = kept {
+            tracing::info!(mode = mode.as_str(), place = ?saved.place, "practice account restored");
+            *market.0.paper.lock().expect("paper lock") = saved.broker;
+            if mode == ClockMode::Replay {
+                market.0.scope.lock().expect("scope lock").keep_paper = true;
+            }
+        }
+        if let Some(file) = practice_file {
+            let _ = market.0.practice_file.set(file);
+            market.spawn_practice_keeper();
+        }
         market.configure_features(cfg, mode, &archive, session.recorder.clone());
         if let Some(q) = session.quote_recorder.clone() {
             let _ = market.0.quote_recorder.set(q);
@@ -5216,6 +5261,73 @@ impl Market {
         if paper.set_starting_cash(micros) {
             self.publish_paper(&paper, &[]);
         }
+    }
+
+    /// The simulated account and the replay's place, as one moment. `None` while a replay rebuilds:
+    /// the account is already the new time's and the clock still the old one's.
+    fn practice_saved(&self) -> Option<crate::practice_state::Saved> {
+        let paper = self.0.paper.lock().expect("paper lock");
+        let place = if self.0.mode == ClockMode::Replay {
+            if self.0.loading.lock().expect("loading lock").is_some() {
+                return None;
+            }
+            let clock = self.clock().filter(|c| c.now.0 > 0)?;
+            Some(crate::practice_state::Place {
+                day: clock.day?,
+                at_ns: clock.now.0,
+            })
+        } else {
+            None
+        };
+        Some(crate::practice_state::Saved::new(&paper, place))
+    }
+
+    /// Writes the practice account now (`crate::practice_state`): at shutdown, after the last
+    /// command. Nothing to do without a file.
+    pub fn save_practice(&self) {
+        let (Some(file), Some(saved)) = (self.0.practice_file.get(), self.practice_saved()) else {
+            return;
+        };
+        // One writer at a time: the keeper may be mid-write.
+        let _one = self.0.practice_writing.lock().expect("practice write lock");
+        if let Err(e) = saved.write(file) {
+            tracing::error!(file = %file.display(), error = %e, "practice account not saved; a restart would lose it");
+        }
+    }
+
+    /// Saves the account within a second of every change, and a moving replay's place with it.
+    fn spawn_practice_keeper(&self) {
+        let inner = Arc::downgrade(&self.0);
+        tokio::spawn(async move {
+            let mut last = None;
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                let Some(inner) = inner.upgrade() else { return };
+                let market = Market(inner);
+                let now = {
+                    let paper = market.0.paper.lock().expect("paper lock");
+                    // An untouched account keeps only its day, so its moving clock is not news.
+                    let at = (market.0.mode == ClockMode::Replay)
+                        .then(|| market.clock())
+                        .flatten()
+                        .map(|c| (c.day, if paper.untouched() { 0 } else { c.now.0 }));
+                    (paper.seq(), at)
+                };
+                if last.as_ref() == Some(&now) {
+                    continue;
+                }
+                let saving = market.clone();
+                // Off the runtime: a write ends in an fsync.
+                if tokio::task::spawn_blocking(move || saving.save_practice())
+                    .await
+                    .is_ok()
+                {
+                    last = Some(now);
+                }
+            }
+        });
     }
 
     /// `paper.reset`.

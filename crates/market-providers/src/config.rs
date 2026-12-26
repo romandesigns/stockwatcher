@@ -47,6 +47,9 @@ pub struct ProviderConfig {
     pub archive: ArchiveConfig,
     pub day: Option<NaiveDate>,
     pub start_et: Option<NaiveTime>,
+    /// The exact instant a replay opens at, over `start_et` (a session put back after a restart).
+    /// Set by the server, never by an environment variable.
+    pub start_at: Option<market_events::UnixNanos>,
     pub speed: Speed,
     pub autoplay: bool,
     pub live: LiveConfig,
@@ -101,6 +104,7 @@ impl Default for ProviderConfig {
             archive: ArchiveConfig::default(),
             day: None,
             start_et: NaiveTime::from_hms_opt(10, 40, 0),
+            start_at: None,
             speed: Speed::Times(10),
             autoplay: true,
             live: LiveConfig::default(),

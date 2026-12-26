@@ -36,7 +36,7 @@ impl RoundTrip {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct Open {
     side: Side,
     opened_at: i64,
@@ -48,7 +48,7 @@ struct Open {
 }
 
 /// The trades still open, by symbol.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct TradeBook(BTreeMap<String, Open>);
 
 fn money(qty: i64, price: Price) -> i128 {

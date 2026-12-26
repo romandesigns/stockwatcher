@@ -241,7 +241,11 @@ async fn serve(config: Config) -> std::io::Result<()> {
     // like an unusable DATA_DIR: running on would accept writes it cannot keep.
     let settings = Settings::open(config.data_dir.join("settings"))?;
     // Live and replay side by side (the dashboard reads live, the chart page practises on replay).
-    let (markets, sim) = Markets::start(&config.market);
+    // The practice accounts come back as the last process left them (crate::practice_state).
+    let (markets, sim) = Markets::start(&stockwatcher_server::MarketConfig {
+        practice_dir: Some(config.data_dir.join("paper-trades")),
+        ..config.market.clone()
+    });
     // The Practice page's quick mode outlives a restart (every deploy): the last choice is kept
     // beside the settings and put back here, which cuts the startup's whole-market rebuild short.
     markets
@@ -271,6 +275,7 @@ async fn serve(config: Config) -> std::io::Result<()> {
         markets.replay.set_ross_news_required(required);
     }
     spawn_memory_stats(&markets);
+    let practice = markets.clone();
     // The Insights log's pushed copy of the ledger (crate::notices, `notices.v1`), primed with
     // today's file so a restart mid-day still shows the whole day.
     let notices_dir = config
@@ -415,6 +420,10 @@ async fn serve(config: Config) -> std::io::Result<()> {
             shutdown_requested().await;
             tracing::info!("shutdown requested; draining connections");
             state.close_sessions(Duration::from_secs(5)).await;
+            // No client can place an order any more: the accounts as they stand.
+            for market in [&practice.live, &practice.replay] {
+                market.save_practice();
+            }
             // Inside compose's 15 s stop grace: sessions (≤5 s), then the recording (≤5 s), so
             // a deploy loses none of the day's recorded events.
             state.close_recording(Duration::from_secs(5)).await;
