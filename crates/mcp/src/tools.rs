@@ -634,7 +634,7 @@ impl Tools {
         ))
     }
 
-    #[tool(description = "The nightly scorecards (GET /api/scorecard), newest first.")]
+    #[tool(description = "The nightly scorecards (GET /api/scorecard), newest first, and `evidence`: each alert kind after costs over every scored day, with its verdict (proven / unproven / losing).")]
     async fn sw_scorecard(
         &self,
         Parameters(a): Parameters<ScorecardArgs>,

@@ -1,5 +1,5 @@
 import { themed, useThemeVersion } from "@stockwatcher/chart-native";
-import { authenticatedFetch, parseScorecard, pct, scorecardRows, type ScorecardDay, type ScorecardRow } from "@stockwatcher/shared";
+import { authenticatedFetch, evidenceBar, evidenceText, parseEvidence, parseScorecard, pct, scorecardRows, netPct, VERDICT_LABEL, type ScorecardDay, type ScorecardRow, type SetupEvidence } from "@stockwatcher/shared";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from "react-native";
 import Svg, { Circle, Line, Polyline } from "react-native-svg";
@@ -13,7 +13,7 @@ import { detailLines, summaryLine, trendRuns } from "./scorecardText";
 // keystore unless one is passed, fetches, and handles loading, empty and error. No ScrollView of
 // its own: the Insights screen scrolls, so this never nests one scroller in another.
 
-type Load = { state: "loading" } | { state: "error" } | { state: "ready"; days: ScorecardDay[] };
+type Load = { state: "loading" } | { state: "error" } | { state: "ready"; days: ScorecardDay[]; evidence: Record<string, SetupEvidence> };
 
 function useScorecard(days: number, token: string | null | undefined): { load: Load; retry: () => void } {
   const [attempt, setAttempt] = useState(0);
@@ -25,7 +25,7 @@ function useScorecard(days: number, token: string | null | undefined): { load: L
       .then((t) => authenticatedFetch(`${SERVER_URL}/api/scorecard?days=${days}`, t))
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(String(res.status)))))
       .then((body: unknown) => {
-        if (live) setGot({ key, load: { state: "ready", days: parseScorecard(body) } });
+        if (live) setGot({ key, load: { state: "ready", days: parseScorecard(body), evidence: parseEvidence(body) } });
       })
       .catch(() => {
         if (live) setGot({ key, load: { state: "error" } });
@@ -53,12 +53,12 @@ export function ScorecardView({ days = 30, token }: { days?: number; token?: str
       </View>
     );
   }
-  return <ScorecardBody days={load.days} />;
+  return <ScorecardBody days={load.days} evidence={load.evidence} />;
 }
 
-function ScorecardBody({ days }: { days: readonly ScorecardDay[] }) {
+function ScorecardBody({ days, evidence }: { days: readonly ScorecardDay[]; evidence: Readonly<Record<string, SetupEvidence>> }) {
   useThemeVersion();
-  const rows = useMemo(() => scorecardRows(days), [days]);
+  const rows = useMemo(() => scorecardRows(days, evidence), [days, evidence]);
   const latest = days[0];
   if (!latest || rows.length === 0) {
     return (
@@ -72,7 +72,7 @@ function ScorecardBody({ days }: { days: readonly ScorecardDay[] }) {
   return (
     <View style={styles.stack}>
       <Text style={styles.faint}>
-        Latest scored day {dayLabel(latest.date)} · follow-through = +{r.target_pct}% before −{r.stop_pct}% within {r.window_min} min · tap a card for details
+        Latest scored day {dayLabel(latest.date)}{Object.keys(evidence).length > 0 ? " · big number = buying every alert, spread paid" : ""} · follow-through = +{r.target_pct}% before −{r.stop_pct}% within {r.window_min} min · tap a card for details
       </Text>
       {rows.map((row) => (
         <KindCard key={row.kind} row={row} />
@@ -86,31 +86,38 @@ function KindCard({ row }: { row: ScorecardRow }) {
   const [open, setOpen] = useState(false);
   const [width, setWidth] = useState(0);
   const k = row.latest;
+  const e = row.evidence;
   const onLayout = (e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width);
   // The trend takes about a third of the card, between 72 and 140 dp, so it fits the Fold's cover
   // screen and does not sprawl unfolded.
   const tw = Math.max(72, Math.min(140, Math.round(width * 0.34)));
-  const label = `${row.label}: ${k ? `${pct(k.rate)} followed through on the latest day` : "did not fire on the latest day"}; ${pct(row.pooled.rate)} over the period`;
+  const label = `${row.label}: ${e ? `${VERDICT_LABEL[e.verdict]}. ${evidenceText(e)} ` : ""}${k ? `${pct(k.rate)} followed through on the latest day` : "did not fire on the latest day"}; ${pct(row.pooled.rate)} over the period`;
   return (
-    <Pressable onLayout={onLayout} onPress={() => k && setOpen((o) => !o)} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ expanded: open }} style={({ pressed }) => [styles.card, pressed && styles.pressed]}>
+    <Pressable onLayout={onLayout} onPress={() => (k || e) && setOpen((o) => !o)} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ expanded: open }} style={({ pressed }) => [styles.card, pressed && styles.pressed]}>
       <View style={styles.row}>
         <View style={styles.grow}>
           <Text style={styles.strong} numberOfLines={1}>
             {row.label}
           </Text>
-          <Text style={styles.rate}>{pct(k?.rate ?? null)}</Text>
-          <Text style={styles.faint}>follow-through, latest day</Text>
+          {e ? (
+            <Record e={e} />
+          ) : (
+            <>
+              <Text style={styles.rate}>{pct(k?.rate ?? null)}</Text>
+              <Text style={styles.faint}>follow-through, latest day</Text>
+            </>
+          )}
         </View>
         <View style={styles.trend}>
           <Trend values={row.trend} w={tw} h={32} />
-          <Text style={styles.mono}>{pct(row.pooled.rate)} pooled</Text>
+          <Text style={styles.mono}>{pct(row.pooled.rate)} followed</Text>
         </View>
       </View>
       {k ? <Text style={styles.dim}>{summaryLine(k)}</Text> : <Text style={styles.faint}>Did not fire on the latest day.</Text>}
       {k?.batch.fired ? <Text style={styles.warning}>{k.batch.fired} on the 04:00 report batch</Text> : null}
-      {open && k ? (
+      {open && (k || e) ? (
         <View style={styles.detail}>
-          {detailLines(k).map((l) => (
+          {[...(e ? [evidenceText(e)] : []), ...(k ? detailLines(k) : [])].map((l) => (
             <Text key={l} style={styles.dim}>
               {l}
             </Text>
@@ -118,6 +125,32 @@ function KindCard({ row }: { row: ScorecardRow }) {
         </View>
       ) : null}
     </Pressable>
+  );
+}
+
+/** The result after costs: the average trade, the verdict, and the likely range against zero. */
+function Record({ e }: { e: SetupEvidence }) {
+  useThemeVersion();
+  const bar = evidenceBar(e);
+  const tone = e.verdict === "proven" ? colors.good : e.verdict === "losing" ? colors.critical : colors.textDim;
+  return (
+    <View style={styles.record}>
+      <View style={styles.headline}>
+        <Text style={styles.rate}>{netPct(e.net_pct)}</Text>
+        <View style={styles.verdict}>
+          <Text style={[styles.verdictText, { color: tone }]}>{VERDICT_LABEL[e.verdict]}</Text>
+        </View>
+      </View>
+      {bar ? (
+        <View style={styles.bar}>
+          <View style={[styles.range, { left: `${bar.low * 100}%`, width: `${Math.max(1, (bar.high - bar.low) * 100)}%` }]} />
+          <View style={styles.zero} />
+        </View>
+      ) : null}
+      <Text style={styles.faint}>
+        per trade after costs · {e.trades} trades, {e.days} {e.days === 1 ? "day" : "days"}
+      </Text>
+    </View>
   );
 }
 
@@ -146,6 +179,13 @@ const styles = themed(() => StyleSheet.create({
   pressed: { backgroundColor: colors.bgRow },
   row: { flexDirection: "row", alignItems: "flex-start", gap: space.md },
   grow: { flex: 1, minWidth: 0, gap: 2 },
+  record: { gap: 6 },
+  headline: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: space.sm, rowGap: 4 },
+  verdict: { backgroundColor: colors.bgRow, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 2 },
+  verdictText: { fontFamily: fonts.semibold, fontSize: 11 },
+  bar: { height: 6, maxWidth: 192, borderRadius: 3, backgroundColor: colors.bgRow },
+  range: { position: "absolute", top: 0, bottom: 0, borderRadius: 3, backgroundColor: colors.textFaint },
+  zero: { position: "absolute", top: -4, bottom: -4, left: "50%", width: 2, marginLeft: -1, borderRadius: 1, backgroundColor: colors.text },
   trend: { alignItems: "flex-end", gap: 2 },
   detail: { gap: 4, paddingTop: 4 },
   body: { color: colors.text, fontFamily: fonts.regular, fontSize: 14 },

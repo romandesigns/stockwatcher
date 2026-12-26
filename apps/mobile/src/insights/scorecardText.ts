@@ -1,8 +1,6 @@
 // The phone scorecard's words (pure, so they are tested without React Native). The phone has no
 // hover, so what the web shows in tooltips is the card's expanded detail here.
-import { HOLD_LABELS, pct, SCORECARD_SEGMENTS, type ScorecardKind } from "@stockwatcher/shared";
-
-const signed = (v: number | null) => (v === null ? "—" : `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)}%`);
+import { HOLD_LABELS, pct, SCORECARD_SEGMENTS, netPct as signed, type ScorecardKind } from "@stockwatcher/shared";
 
 /** The one-line summary under a card's rate: fired, sent / held, gain, drop. */
 export function summaryLine(k: ScorecardKind): string {

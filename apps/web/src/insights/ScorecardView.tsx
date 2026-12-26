@@ -1,14 +1,16 @@
 import { Button, cn, Tip } from "@stockwatcher/chart-web/ui";
-import { HOLD_LABELS, parseScorecard, pct, SCORECARD_SEGMENTS, scorecardRows, serverUrl, type ScorecardDay, type ScorecardKind, type ScorecardRow } from "@stockwatcher/shared";
+import { evidenceBar, evidenceText, HOLD_LABELS, parseEvidence, parseScorecard, pct, SCORECARD_SEGMENTS, scorecardRows, serverUrl, netPct, VERDICT_LABEL, type ScorecardDay, type ScorecardKind, type ScorecardRow, type SetupEvidence, type SetupVerdict } from "@stockwatcher/shared";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getToken } from "../feed/token.ts";
 
 // Insights › Scorecard (owner, 2026-10-26): every alert kind scored each night by the maintainer
 // (crates/market-providers/src/import/scorecard.rs, GET /api/scorecard): how many fired and
 // reached you, how many followed through (+10% before −5% within 30 minutes), how big, how fast
-// and how late in the move. Self-contained: it fetches its own data; the Insights page mounts it.
+// and how late in the move. Since 2026-12-26 the headline is the result after costs, judged by the
+// server (crates/market-providers/src/backtest.rs): follow-through alone made costly alerts look
+// good. Self-contained: it fetches its own data; the Insights page mounts it.
 
-type Load = { state: "loading" } | { state: "error" } | { state: "ready"; days: ScorecardDay[] };
+type Load = { state: "loading" } | { state: "error" } | { state: "ready"; days: ScorecardDay[]; evidence: Record<string, SetupEvidence> };
 
 function useScorecard(days: number): { load: Load; retry: () => void } {
   const [attempt, setAttempt] = useState(0);
@@ -22,7 +24,7 @@ function useScorecard(days: number): { load: Load; retry: () => void } {
     fetch(serverUrl(`/api/scorecard?days=${days}`), { headers: token ? { Authorization: `Bearer ${token}` } : {} })
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(String(res.status)))))
       .then((body: unknown) => {
-        if (live) setGot({ key, load: { state: "ready", days: parseScorecard(body) } });
+        if (live) setGot({ key, load: { state: "ready", days: parseScorecard(body), evidence: parseEvidence(body) } });
       })
       .catch(() => {
         if (live) setGot({ key, load: { state: "error" } });
@@ -36,7 +38,6 @@ function useScorecard(days: number): { load: Load; retry: () => void } {
 }
 
 const dayLabel = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
-const signed = (v: number | null) => (v === null ? "—" : `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)}%`);
 const seconds = (ms: number | null) => (ms === null ? "—" : `${(ms / 1000).toFixed(1)} s`);
 
 /** The view (no page chrome: the Insights page owns the heading and tabs). */
@@ -59,11 +60,11 @@ export function ScorecardView({ days = 30 }: { days?: number }) {
       </div>
     );
   }
-  return <ScorecardBody days={load.days} />;
+  return <ScorecardBody days={load.days} evidence={load.evidence} />;
 }
 
-export function ScorecardBody({ days }: { days: readonly ScorecardDay[] }) {
-  const rows = useMemo(() => scorecardRows(days), [days]);
+export function ScorecardBody({ days, evidence }: { days: readonly ScorecardDay[]; evidence?: Readonly<Record<string, SetupEvidence>> }) {
+  const rows = useMemo(() => scorecardRows(days, evidence), [days, evidence]);
   const latest = days[0];
   if (!latest || rows.length === 0) {
     return (
@@ -77,7 +78,7 @@ export function ScorecardBody({ days }: { days: readonly ScorecardDay[] }) {
   return (
     <section aria-label="Scorecard" className="@container/score flex min-w-0 flex-col gap-3">
       <p className="m-0 px-1 text-xs text-text-faint">
-        Latest scored day <span className="text-muted-foreground">{dayLabel(latest.date)}</span> · follow-through = +{rule.target_pct}% before −{rule.stop_pct}% within {rule.window_min} min of the alert price · trend over the last {days.length} scored {days.length === 1 ? "day" : "days"}
+        Latest scored day <span className="text-muted-foreground">{dayLabel(latest.date)}</span>{evidence && Object.keys(evidence).length > 0 && <> · big number = buying every alert 5 s after it fired, spread paid</>} · follow-through = +{rule.target_pct}% before −{rule.stop_pct}% within {rule.window_min} min of the alert price · trend over the last {days.length} scored {days.length === 1 ? "day" : "days"}
       </p>
       <ul className="m-0 grid list-none grid-cols-1 gap-2 p-0 @2xl/score:grid-cols-2 @6xl/score:grid-cols-3">
         {rows.map((r) => (
@@ -97,20 +98,49 @@ function KindCard({ row }: { row: ScorecardRow }) {
       <div className="flex items-start gap-3">
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <h3 className="m-0 truncate text-sm font-semibold">{row.label}</h3>
+          {row.evidence && <Record e={row.evidence} />}
+          {!row.evidence && (
           <Tip label={k ? `${k.follow_through} of ${k.scored} scored alerts followed through on the latest day (${k.stopped} stopped out, the rest neither within the window)` : "Did not fire on the latest day"}>
             <span className="w-fit font-mono text-2xl font-semibold tabular-nums">{pct(k?.rate ?? null)}</span>
           </Tip>
-          <span className="text-[11px] text-text-faint">follow-through, latest day</span>
+          )}
+          {!row.evidence && <span className="text-[11px] text-text-faint">follow-through, latest day</span>}
         </div>
         <Tip label={`Follow-through per day, oldest to newest. Pooled over the period: ${row.pooled.follow_through} of ${row.pooled.scored} (${pct(row.pooled.rate)}).`}>
           <span className="flex flex-col items-end gap-0.5">
             <Trend values={row.trend} />
-            <span className="font-mono text-[11px] text-text-faint">{pct(row.pooled.rate)} pooled</span>
+            <span className="font-mono text-[11px] text-text-faint">{pct(row.pooled.rate)} followed through</span>
           </span>
         </Tip>
       </div>
       {k ? <Facts k={k} /> : <p className="m-0 text-xs text-text-faint">Did not fire on the latest day.</p>}
     </article>
+  );
+}
+
+const VERDICT_TONE: Record<SetupVerdict, string> = { proven: "bg-good-bg text-good", unproven: "bg-secondary text-muted-foreground", losing: "bg-critical-bg text-critical" };
+
+/** The result after costs: the average trade, the verdict, and the likely range against zero. */
+function Record({ e }: { e: SetupEvidence }) {
+  const bar = evidenceBar(e);
+  return (
+    <Tip label={evidenceText(e)}>
+      <span tabIndex={0} aria-label={`${VERDICT_LABEL[e.verdict]}. ${evidenceText(e)}`} className="flex w-full cursor-default flex-col gap-1.5">
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="font-mono text-2xl font-semibold tabular-nums">{netPct(e.net_pct)}</span>
+          <span className={cn("rounded-full px-2 py-0.5 text-[11px] font-medium", VERDICT_TONE[e.verdict])}>{VERDICT_LABEL[e.verdict]}</span>
+        </span>
+        {bar && (
+          <span aria-hidden className="relative h-1.5 w-full max-w-48 rounded-full bg-secondary">
+            <span className="absolute inset-y-0 rounded-full bg-muted-foreground/60" style={{ left: `${bar.low * 100}%`, width: `${Math.max(1, (bar.high - bar.low) * 100)}%` }} />
+            <span className="absolute -inset-y-1 left-1/2 w-0.5 -translate-x-1/2 rounded-full bg-foreground" />
+          </span>
+        )}
+        <span className="text-[11px] text-text-faint">
+          per trade after costs · {e.trades} trades, {e.days} {e.days === 1 ? "day" : "days"}
+        </span>
+      </span>
+    </Tip>
   );
 }
 
@@ -127,8 +157,8 @@ function Facts({ k }: { k: ScorecardKind }) {
         <Fact label={`To your phone: ${sent} sent · ${heldLabel}`}>
           {sent} sent{heldTotal > 0 ? ` · ${heldTotal} held` : ""}
         </Fact>
-        <Fact label="Median largest gain within 30 minutes of the alert price">gain {signed(k.median_gain_pct)}</Fact>
-        <Fact label="Median deepest drop within 30 minutes of the alert price">drop {signed(k.median_drawdown_pct)}</Fact>
+        <Fact label="Median largest gain within 30 minutes of the alert price">gain {netPct(k.median_gain_pct)}</Fact>
+        <Fact label="Median deepest drop within 30 minutes of the alert price">drop {netPct(k.median_drawdown_pct)}</Fact>
         <Fact label="Median time from the triggering print to the push service">{seconds(k.median_latency_ms)}</Fact>
         <Fact label="Median share of the hour's move already behind the alert (lowest price in the hour before to highest in the hour after)">late {pct(k.median_share_before)}</Fact>
         {k.batch.fired > 0 && (

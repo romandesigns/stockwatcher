@@ -207,7 +207,9 @@ pub struct ScorecardQuery {
 
 /// The daily scorecards (`market_providers::import::scorecard`, written by the maintainer after
 /// each nightly import), newest first, at most `days` (default 30, capped at the retention). An
-/// empty list before the first night has been scored; the clients say so.
+/// empty list before the first night has been scored; the clients say so. `evidence` is each alert
+/// kind's record after costs over **every** card kept, whatever `days` asks for: a verdict that
+/// moved with the period picked would not be one.
 pub async fn scorecard(State(state): State<AppState>, Query(q): Query<ScorecardQuery>) -> Response {
     use market_providers::import::scorecard;
     let days = q
@@ -218,14 +220,19 @@ pub async fn scorecard(State(state): State<AppState>, Query(q): Query<ScorecardQ
         .market_for(Some(Source::Live))
         .archive_root()
         .or_else(|| state.market_for(Some(Source::Replay)).archive_root());
-    let cards = match root {
+    let (cards, evidence) = match root {
         // A few dozen small files, still file IO: off the async workers.
-        Some(root) => tokio::task::spawn_blocking(move || scorecard::recent(&root, days))
-            .await
-            .unwrap_or_default(),
-        None => Vec::new(),
+        Some(root) => tokio::task::spawn_blocking(move || {
+            let mut cards = scorecard::recent(&root, scorecard::RETENTION_DAYS as usize);
+            let evidence = scorecard::evidence(&cards);
+            cards.truncate(days);
+            (cards, evidence)
+        })
+        .await
+        .unwrap_or_default(),
+        None => Default::default(),
     };
-    Json(json!({ "days": cards })).into_response()
+    Json(json!({ "days": cards, "evidence": evidence })).into_response()
 }
 
 /// Same bounded state/history as the opt-in socket. Export is deliberately a research seam,

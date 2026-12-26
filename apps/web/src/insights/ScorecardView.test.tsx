@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseScorecard } from "@stockwatcher/shared";
+import { parseEvidence, parseScorecard } from "@stockwatcher/shared";
 import { renderToStaticMarkup } from "react-dom/server";
 import { TooltipProvider } from "@stockwatcher/chart-web/ui";
 import { ScorecardBody, ScorecardView } from "./ScorecardView.tsx";
@@ -39,6 +39,18 @@ describe("Insights › Scorecard", () => {
     // House rules: no borders, no native form controls.
     expect(out).not.toMatch(/class="[^"]*\bborder\b/);
     expect(out).not.toMatch(/<select|<dialog|<details/);
+  });
+
+  test("with a record after costs, that is the headline, with its verdict", () => {
+    const e = { trades: 200, days: 21, wins: 60, net_pct: -3.45, gross_pct: 0.1, low_pct: -4.2, high_pct: -2.4, no_quote: 0, no_entry: 0, forward_trades: 0, forward_days: 0, need_trades: 100, need_days: 20 };
+    const evidence = parseEvidence({ evidence: { "runners.fast": { ...e, verdict: "losing" }, "runners.burst": { ...e, verdict: "unproven" } } });
+    const out = html(<ScorecardBody days={days} evidence={evidence} />);
+    expect(out).toContain("−3.5%");
+    expect(out).toContain("Loses money");
+    expect(out).toContain("Not proven");
+    expect(out).toContain("200 trades, 21 days");
+    expect(out).not.toContain("follow-through, latest day");
+    expect(out).not.toMatch(/class="[^"]*\bborder\b/);
   });
 
   test("an honest empty state before the first night is scored, and a loading line first", () => {

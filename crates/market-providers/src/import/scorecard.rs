@@ -24,6 +24,11 @@
 //!   minutes is a timeout, not a loss. Prints are those that move OHLC (`Trade::effect`, so
 //!   canceled / incorrect and restricted conditions are out); corrections are not replayed, which
 //!   can differ from the chart on the rare symbol-day that has them.
+//! - **After costs** (`net`, 2026-12-26): what buying every alert made once the spread is paid, by
+//!   the one house rule ([`crate::backtest`]): in 5 s after the alert, the same bracket from that
+//!   entry, minus the spread the ledger measured. Follow-through alone flatters an alert: it
+//!   starts at a price nobody could still buy and ignores a spread that is often the larger half
+//!   of the result. An alert without a quote (or older than the ledger) counts as `no_quote`.
 //! - **Max gain / drawdown**: the highest and lowest counted print in those 30 minutes against the
 //!   alert price, in percent.
 //! - **How late**: `(alert price − L) / (H − L)` with `L` the lowest print in the 60 minutes before
@@ -40,9 +45,10 @@
 //!
 //! # Output
 //!
-//! `scorecard/<date>.json`, one object (`"v": 1`, see [`DayCard`]), written atomically. A day is
-//! scored again when its input logs changed size since (the file records them) and never
-//! otherwise, so re-running is free. Files older than [`RETENTION_DAYS`] are removed.
+//! `scorecard/<date>.json`, one object (`"v"` = [`VERSION`], see [`DayCard`]), written atomically.
+//! A day is scored again when its input logs changed size since (the file records them) or the
+//! card is of an older version, and never otherwise, so re-running is free. A day whose tape has
+//! left the archive keeps the card it had. Files older than [`RETENTION_DAYS`] are removed.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -54,10 +60,14 @@ use market_events::MarketEvent;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::backtest::{self, DayResult, Evidence, Plan};
+
 /// Where the cards are written, under the archive root.
 pub const DIR: &str = "scorecard";
 /// About 19 months of trading days: long enough for a seasonal comparison, a few MB in all.
 pub const RETENTION_DAYS: i64 = 400;
+/// 2: `net`, the result after costs.
+pub const VERSION: u32 = 2;
 /// The bracket (the hand-made scorecard's): +10 % before −5 % within 30 minutes.
 pub const TARGET: f64 = 0.10;
 pub const STOP: f64 = 0.05;
@@ -79,6 +89,8 @@ pub struct Event {
     pub phone: Option<String>,
     pub desk: Option<String>,
     pub latency_ms: Option<f64>,
+    /// The spread the ledger measured when it fired.
+    pub spread_bp: Option<f64>,
 }
 
 /// What the tape said after (and before) one alert.
@@ -91,6 +103,8 @@ pub struct Outcome {
     /// Share of the hour's move before the alert, when there was a move.
     pub share_before: Option<f64>,
     pub batch: bool,
+    /// The house-rule trade on this alert, before the spread (`None`: nothing traded in time).
+    pub trade: Option<backtest::Fill>,
 }
 
 /// One print: execution time (ns) and price. `ohlc` = it moves the price (`Trade::effect`; the
@@ -152,7 +166,9 @@ pub fn score(all: &[Print], t0: i64, p0: f64) -> Option<Outcome> {
         .filter(|p| p.ns > t0 - BATCH_LOOKBACK_NS && p.ns <= t0)
         .collect();
     let batch = !recent.is_empty() && recent.iter().filter(|p| p.d_t).count() * 2 > recent.len();
+    let path: Vec<(i64, f64)> = prints.iter().map(|p| (p.ns, p.price)).collect();
     Some(Outcome {
+        trade: backtest::simulate(&path, t0, &Plan::default()),
         hit,
         max_gain_pct: (hi / p0 - 1.0) * 100.0,
         max_drawdown_pct: (lo / p0 - 1.0) * 100.0,
@@ -221,6 +237,7 @@ pub fn events(rocket_watch: &str, ledger: &str) -> Vec<Event> {
         symbol: String,
         at_ns: i64,
         price: f64,
+        spread_bp: Option<f64>,
         phone: Option<String>,
         desk: Option<String>,
     }
@@ -252,6 +269,7 @@ pub fn events(rocket_watch: &str, ledger: &str) -> Vec<Event> {
                     symbol: symbol.to_string(),
                     at_ns: line.get("at_ns").and_then(Value::as_i64).unwrap_or(0),
                     price: line.get("price").and_then(Value::as_f64).unwrap_or(0.0),
+                    spread_bp: line.get("spread_bp").and_then(Value::as_f64),
                     phone: None,
                     desk: None,
                 });
@@ -303,13 +321,18 @@ pub fn events(rocket_watch: &str, ledger: &str) -> Vec<Event> {
             })
             .min_by_key(|(_, d)| (d.at_ns - at_ns).abs())
             .map(|(id, _)| id.clone());
-        let (phone, desk, lat) = match &matched {
+        let (phone, desk, lat, spread_bp) = match &matched {
             Some(id) => {
                 used.push(id.clone());
                 let d = &by_id[id];
-                (d.phone.clone(), d.desk.clone(), latency.get(id).copied())
+                (
+                    d.phone.clone(),
+                    d.desk.clone(),
+                    latency.get(id).copied(),
+                    d.spread_bp,
+                )
             }
-            None => (None, None, None),
+            None => (None, None, None, None),
         };
         out.push(Event {
             kind: kind.to_string(),
@@ -319,6 +342,7 @@ pub fn events(rocket_watch: &str, ledger: &str) -> Vec<Event> {
             phone,
             desk,
             latency_ms: lat,
+            spread_bp,
         });
     }
     for (id, d) in by_id {
@@ -334,6 +358,7 @@ pub fn events(rocket_watch: &str, ledger: &str) -> Vec<Event> {
             phone: d.phone,
             desk: d.desk,
             latency_ms: latency.get(&id).copied(),
+            spread_bp: d.spread_bp,
         });
     }
     out.sort_by(|a, b| a.at_ns.cmp(&b.at_ns).then(a.symbol.cmp(&b.symbol)));
@@ -383,6 +408,9 @@ pub struct KindCard {
     pub segments: BTreeMap<String, Tally>,
     /// The alerts that fired on a trade-report batch (module docs).
     pub batch: Tally,
+    /// The result after costs (module docs); `None` on a card older than version 2.
+    #[serde(default)]
+    pub net: Option<DayResult>,
 }
 
 /// The day's card (`scorecard/<date>.json`).
@@ -471,6 +499,9 @@ pub fn card(
         *k.desk
             .entry(e.desk.clone().unwrap_or_else(|| "unknown".into()))
             .or_default() += 1;
+        k.net
+            .get_or_insert_default()
+            .add(o.as_ref().and_then(|o| o.trade.as_ref()), e.spread_bp);
         if let Some(o) = o {
             gains.push(o.max_gain_pct);
             dds.push(o.max_drawdown_pct);
@@ -495,7 +526,7 @@ pub fn card(
         })
         .collect();
     DayCard {
-        v: 1,
+        v: VERSION,
         date,
         computed_at: now.to_rfc3339(),
         inputs,
@@ -623,7 +654,7 @@ pub fn run(
             rocket_watch_bytes: rw_n,
             notices_bytes: nl_n,
         };
-        if read_card(&root, day).is_some_and(|c| c.inputs == inputs) {
+        if read_card(&root, day).is_some_and(|c| c.inputs == inputs && c.v >= VERSION) {
             r.unchanged += 1;
             continue;
         }
@@ -635,6 +666,24 @@ pub fn run(
     }
     r.pruned = prune(&root, now.date_naive());
     r
+}
+
+/// Every alert kind's record over `cards`, by the house rule ([`backtest::evidence`]). Computed
+/// here, not in the clients, so every screen shows the same verdict. Cards without `net` (older
+/// than version 2) add nothing.
+pub fn evidence(cards: &[DayCard]) -> BTreeMap<String, Evidence> {
+    let mut kinds: BTreeMap<String, BTreeMap<NaiveDate, DayResult>> = BTreeMap::new();
+    for c in cards {
+        for k in &c.kinds {
+            if let Some(n) = k.net {
+                kinds.entry(k.kind.clone()).or_default().insert(c.date, n);
+            }
+        }
+    }
+    kinds
+        .into_iter()
+        .map(|(k, days)| (k, backtest::evidence(&days)))
+        .collect()
 }
 
 fn write_atomic(path: &Path, c: &DayCard) -> Result<(), String> {
@@ -759,7 +808,7 @@ mod tests {
             serde_json::json!({"kind":"burst","v":1,"symbol":"SRTM","alert_ns":T0 + 178 * S,"price":0.60}),
         );
         let ledger = [
-            serde_json::json!({"kind":"decision","event_id":"r1","notice":"runners.run","symbol":"SRTM","price":0.55,"at_ns":T0 + 1,"path":"phone","decision":"sent","held":null}),
+            serde_json::json!({"kind":"decision","event_id":"r1","notice":"runners.run","symbol":"SRTM","price":0.55,"spread_bp":87,"at_ns":T0 + 1,"path":"phone","decision":"sent","held":null}),
             serde_json::json!({"kind":"decision","event_id":"r1","notice":"runners.run","symbol":"SRTM","price":0.55,"at_ns":T0 + 1,"path":"desk","decision":"sent","held":null}),
             serde_json::json!({"kind":"pushed","event_id":"r1","trade_to_expo_ms":1044.6}),
             serde_json::json!({"kind":"decision","event_id":"p1","notice":"runners.pullback","symbol":"SRTM","price":0.56,"at_ns":T0 + 223 * S,"path":"phone","decision":"held","held":"symbol_limit","title":"SRTM · Pullback setting up · $0.56"}),
@@ -782,6 +831,7 @@ mod tests {
             ]
         );
         assert_eq!(e[0].latency_ms, Some(1044.6));
+        assert_eq!((e[0].spread_bp, e[1].spread_bp), (Some(87.0), None));
     }
 
     #[test]
@@ -794,6 +844,15 @@ mod tests {
             phone: phone.map(Into::into),
             desk: None,
             latency_ms: Some(900.0),
+            spread_bp: phone.map(|_| 200.0),
+        };
+        let fill = |gross_pct| backtest::Fill {
+            entry_ns: T0,
+            entry: 1.0,
+            exit_ns: T0,
+            exit: 1.0,
+            how: backtest::Exit::Time,
+            gross_pct,
         };
         let won = Outcome {
             hit: Some(true),
@@ -801,6 +860,7 @@ mod tests {
             max_drawdown_pct: -1.0,
             share_before: Some(0.5),
             batch: false,
+            trade: Some(fill(10.0)),
         };
         let lost = Outcome {
             hit: Some(false),
@@ -808,6 +868,7 @@ mod tests {
             max_drawdown_pct: -6.0,
             share_before: Some(0.9),
             batch: true,
+            trade: Some(fill(-6.0)),
         };
         let c = card(
             NaiveDate::from_ymd_opt(2026, 10, 26).unwrap(),
@@ -837,6 +898,12 @@ mod tests {
         assert_eq!(k.segments.get("rth").map(|t| t.fired), Some(3));
         assert_eq!(k.median_share_before, Some(0.7));
         assert_eq!(k.median_latency_ms, Some(900.0));
+        // Won with a quote: +10 % less 2 % of spread. No ledger line: no quote. Not scored: no entry.
+        let n = k.net.unwrap();
+        assert_eq!((n.trades, n.wins, n.no_quote, n.no_entry), (1, 1, 1, 1));
+        assert!((n.sum_net_pct - 8.0).abs() < 1e-9);
+        let e = &evidence(std::slice::from_ref(&c))["runners.burst"];
+        assert_eq!((e.trades, e.verdict), (1, backtest::Verdict::Unproven));
     }
 
     #[test]
