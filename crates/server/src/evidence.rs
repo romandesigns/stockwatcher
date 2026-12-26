@@ -103,6 +103,10 @@ const LOOKBACK: Duration = Duration::days(2);
 /// margin; `float_lookback_covers_the_policy` keeps it at least the policy's window.
 const FLOAT_LOOKBACK: Duration = Duration::days(5);
 
+/// A nightly split-snapshot set whose newest file is older than this is complete (its files land
+/// about 6 s apart).
+const SNAPSHOT_SET_LANDS: Duration = Duration::minutes(2);
+
 /// The session date's evidence as delivered so far, each record stamped with a delivery
 /// sequence so a board can take only what it has not got ([`EvidenceLog::since`]).
 #[derive(Default)]
@@ -889,17 +893,43 @@ impl EvidenceLoader {
                 Err(e) => (raw, Vec::new(), Some(format!("split snapshots: {e}"))),
             })
         };
-        let cached = self.replay_bars.take().filter(|b| b.day == day);
+        let cached = self
+            .replay_bars
+            .take()
+            .filter(|b| b.day == day && b.settled);
         let first_build = cached.is_none();
         let bars = if self.live {
-            read(as_of).map(|(raw, split, e)| (ReplayBars { day, raw, split }, e))
+            read(as_of).map(|(raw, split, e)| {
+                let settled = true;
+                (
+                    ReplayBars {
+                        day,
+                        raw,
+                        split,
+                        settled,
+                    },
+                    e,
+                )
+            })
         } else if let Some(b) = cached {
             Ok((b, None))
         } else {
-            read(crate::observe::utc_now()).map(|(raw, split, e)| {
+            let now = crate::observe::utc_now();
+            read(now).map(|(raw, split, e)| {
+                let settled = split
+                    .iter()
+                    .all(|s| now - s.fetch.retrieved_at > SNAPSHOT_SET_LANDS);
                 let raw = reconstruct_raw(raw);
                 let split = reconstruct_split(split, p);
-                (ReplayBars { day, raw, split }, e)
+                (
+                    ReplayBars {
+                        day,
+                        raw,
+                        split,
+                        settled,
+                    },
+                    e,
+                )
             })
         };
         let bars = match bars {
@@ -1018,6 +1048,10 @@ struct ReplayBars {
     day: NaiveDate,
     raw: BTreeMap<NaiveDate, RawDayBars>,
     split: Vec<SplitSnapshot>,
+    /// The nightly snapshot set had finished landing when this was read. Its four files take
+    /// about 20 s to write (each server start writes a set), and a day loaded in that window got
+    /// some of the symbols only; the next build then reads the disk again.
+    settled: bool,
 }
 
 /// When `date`'s daily bar was public: its last session's end.
@@ -2518,6 +2552,39 @@ mod tests {
                 m % 60
             );
         }
+    }
+
+    /// A day loaded while the nightly snapshot set is still being written (every server start
+    /// writes one) gets its missing baselines once the rest lands, without loading it again.
+    #[test]
+    fn a_replay_loaded_during_a_snapshot_refresh_gets_the_rest_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = archive(dir.path());
+        write_daily_world(&a);
+        let now = crate::observe::utc_now();
+        let whole = a.read_split_snapshots().unwrap().remove(0);
+        std::fs::remove_dir_all(a.split_snapshots_dir()).unwrap();
+        let part = |sym: &str, secs_ago: i64| {
+            let mut s = whole.clone();
+            s.symbols = vec![sym.into()];
+            s.bars.retain(|k, _| k == sym);
+            s.fetch.retrieved_at = now - Duration::seconds(secs_ago);
+            s.set = Some(now.format("%Y%m%dT%H%M%SZ").to_string());
+            a.write_split_snapshot(&s).unwrap();
+        };
+        part(OTHER, 10);
+        let log = Mutex::new(EvidenceLog::default());
+        let has = |sym: &str| {
+            let log = log.lock().unwrap();
+            log.baselines.values().any(|(_, b)| b.id.contains(sym))
+        };
+        let mut l = EvidenceLoader::new(a.clone(), Price::from_cents(2500), false);
+        l.refresh(dd(), utc(t(9, 30, 0)), &log);
+        assert!(has(OTHER) && !has(SYM), "only the half that had landed");
+        part(SYM, 4);
+        let rep = l.refresh(dd(), utc(t(9, 30, 0)), &log);
+        assert!(rep.rebuilt, "{rep:?}");
+        assert!(has(SYM), "{rep:?}");
     }
 
     /// Every stored bar re-fetched a week later (what the maintainer does): a replay of D still
