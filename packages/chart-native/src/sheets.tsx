@@ -336,7 +336,7 @@ export function OrderTicketSheet({
   /** This symbol's fills and realized P&L: the history under the action buttons. */
   fills?: readonly FillMark[];
   realized?: number;
-  /** The account's state: its badge and (Alpaca paper) buying power. */
+  /** The account's state: its badge and buying power. */
   account?: PaperState | null;
 }) {
   useThemeVersion();

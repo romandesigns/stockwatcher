@@ -16,6 +16,11 @@ export interface RunnersPushPrefs {
   pushSignalsCrossing: boolean;
   pushRossTrigger: boolean;
   pushSignalsTrigger: boolean;
+  /**
+   * The two "At trigger" switches were read after 2026-12-26, when the owner took those alerts off
+   * the phone. A value saved before that is read as off, once; turning one on again sticks.
+   */
+  triggerChoice: boolean;
   pushHalt: boolean;
   pushPullback: boolean;
   /** Exchange halts / resumptions of a covered stock (plan "halt sounds", 2026-11-16). */
@@ -53,6 +58,7 @@ export const RUNNERS_PUSH_DEFAULTS: RunnersPushPrefs = {
   pushSignalsCrossing: true,
   pushRossTrigger: false,
   pushSignalsTrigger: false,
+  triggerChoice: true,
   pushHalt: false,
   // "Pullback setting up": on, the owner asked for it (2026-10-25); the server's default too.
   pushPullback: true,
@@ -116,6 +122,7 @@ export function readRunnersPush(v: unknown): RunnersPushPrefs {
   const o = v && typeof v === "object" ? (v as Record<string, unknown>) : {};
   const out = { ...RUNNERS_PUSH_DEFAULTS };
   for (const k of Object.keys(out) as (keyof RunnersPushPrefs)[]) if (typeof o[k] === "boolean") out[k] = o[k];
+  if (o.triggerChoice !== true) Object.assign(out, { pushRossTrigger: false, pushSignalsTrigger: false, triggerChoice: true });
   return out;
 }
 
@@ -133,6 +140,7 @@ export interface RunnersRegisterFields {
   signalsCrossing: boolean;
   rossTrigger: boolean;
   signalsTrigger: boolean;
+  triggerChoice: boolean;
   haltWatch: boolean;
   runnersPullback: boolean;
   halted: boolean;
@@ -163,6 +171,7 @@ export function registerFieldsOf(p: RunnersPushPrefs): RunnersRegisterFields {
     signalsCrossing: p.pushSignalsCrossing,
     rossTrigger: p.pushRossTrigger,
     signalsTrigger: p.pushSignalsTrigger,
+    triggerChoice: p.triggerChoice,
     haltWatch: p.pushHalt,
     runnersPullback: p.pushPullback,
     halted: p.pushHalted,

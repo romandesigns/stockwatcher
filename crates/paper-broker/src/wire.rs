@@ -124,6 +124,8 @@ pub struct AccountWire {
     pub starting_cash: f64,
     pub cash: f64,
     pub realized_pnl: f64,
+    /// What a new order may spend ([`Broker::available`]).
+    pub buying_power: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -210,6 +212,18 @@ pub struct PaperState {
     /// The last [`crate::FILLS_RETAINED`] fills, oldest first, so a client that connects later or
     /// reloads can still draw fill markers and the trade list.
     pub fills: Vec<FillWire>,
+    /// The latest refusal in words, for a one-time toast (the Alpaca route's field, same shape).
+    /// The caller's: it carries a wall-clock time, and this crate has no clock.
+    pub notice: Option<NoticeWire>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoticeWire {
+    pub at: i64,
+    pub text: String,
+    pub order_id: Option<String>,
+    pub fresh: bool,
 }
 
 /// Simulator order snapshot shared by retained and event fills.
@@ -322,6 +336,7 @@ impl Broker {
                 starting_cash: dollars(crate::STARTING_CASH_MICROS),
                 cash: dollars(self.cash()),
                 realized_pnl: dollars(self.realized()),
+                buying_power: dollars(self.available()),
             },
             orders: self.orders().into_iter().map(OrderWire::from).collect(),
             positions: self
@@ -329,6 +344,7 @@ impl Broker {
                 .map(|(s, p)| PositionWire::new(s, p))
                 .collect(),
             fills: self.fills().map(|(f, r)| FillWire::new(f, r)).collect(),
+            notice: None,
         }
     }
 }

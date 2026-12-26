@@ -19,6 +19,7 @@ test("the defaults are the server's and the desk clients': evidence on; breakout
     signalsCrossing: true,
     rossTrigger: false,
     signalsTrigger: false,
+    triggerChoice: true,
     haltWatch: false,
     runnersPullback: true,
     halted: true,
@@ -46,4 +47,12 @@ test("a value saved before the new switches existed keeps its own and takes the 
 test("every shared switch has a phone pref, and a switched pref is what push.register sends", () => {
   for (const s of ALERT_SWITCH_SECTIONS) for (const i of s.items) expect(PUSH_PREF_OF[i.key]).toBeDefined();
   expect(registerFieldsOf({ ...RUNNERS_PUSH_DEFAULTS, pushHalt: true, pushRossCrossing: false })).toMatchObject({ haltWatch: true, rossCrossing: false, signalsCrossing: true });
+});
+
+test("At trigger saved on before it left the phone reads off once; chosen again it stays on", () => {
+  const old = readRunnersPush({ pushSignalsTrigger: true, pushRossTrigger: true, pushBurst: false });
+  expect([old.pushSignalsTrigger, old.pushRossTrigger, old.pushBurst]).toEqual([false, false, false]);
+  const again = readRunnersPush({ ...old, pushSignalsTrigger: true });
+  expect([again.pushSignalsTrigger, again.pushRossTrigger]).toEqual([true, false]);
+  expect(registerFieldsOf(again)).toMatchObject({ signalsTrigger: true, triggerChoice: true });
 });

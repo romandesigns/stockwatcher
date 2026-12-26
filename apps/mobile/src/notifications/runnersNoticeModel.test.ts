@@ -11,7 +11,7 @@ test("the phone's switches map onto the shared kinds one for one", () => {
   expect(kinds.burst).toBe(false);
   expect(kinds.halt).toBe(true);
   expect(kinds.new).toBe(true);
-  expect(Object.keys(kinds).length).toBe(Object.keys(RUNNERS_PUSH_DEFAULTS).length);
+  expect(Object.keys(kinds).length).toBe(Object.keys(RUNNERS_PUSH_DEFAULTS).filter((k) => k !== "triggerChoice").length);
 });
 
 test("rings only with the server's flag, no push token and the kind's switch on, once per id", () => {

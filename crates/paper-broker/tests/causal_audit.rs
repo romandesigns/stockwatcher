@@ -5,6 +5,7 @@ use paper_broker::{Broker, Modify, NewOrder, OrderType, Side, Status};
 use serde_json::json;
 
 const PLACED: i64 = 1_800_000_000_000;
+const ANY: u64 = u64::MAX;
 
 fn buy_stop(b: &mut Broker, now: i64) -> String {
     let cmd: PlaceCommand = serde_json::from_value(json!({
@@ -23,12 +24,12 @@ fn threshold_and_precision_controls_do_not_reproduce_a_below_stop_buy() {
         let id = buy_stop(&mut b, PLACED);
         let before = b.state();
         assert!(
-            b.on_trade("OTHER", Price::from_micros(micros), PLACED + 1)
+            b.on_trade("OTHER", Price::from_micros(micros), ANY, PLACED + 1)
                 .fills
                 .is_empty()
         );
         assert_eq!(b.state(), before);
-        let out = b.on_trade("CSBR", Price::from_micros(micros), PLACED + 2);
+        let out = b.on_trade("CSBR", Price::from_micros(micros), ANY, PLACED + 2);
         if micros < 16_150_000 {
             assert!(!out.changed);
             assert!(out.fills.is_empty());
@@ -55,7 +56,7 @@ fn threshold_and_precision_controls_do_not_reproduce_a_below_stop_buy() {
             );
             // Stop orders filled already cannot fill again on a subsequent lower print.
             assert!(
-                !b.on_trade("CSBR", Price::from_cents(1606), PLACED + 3)
+                !b.on_trade("CSBR", Price::from_cents(1606), ANY, PLACED + 3)
                     .changed
             );
         }
@@ -68,12 +69,12 @@ fn processing_before_placement_is_distinct_from_an_old_timestamp_delivered_after
     // placement is not remembered as a trigger for a later order.
     let mut b = Broker::new();
     assert!(
-        !b.on_trade("CSBR", Price::from_cents(1700), PLACED + 60_000)
+        !b.on_trade("CSBR", Price::from_cents(1700), ANY, PLACED + 60_000)
             .changed
     );
     let id = buy_stop(&mut b, PLACED);
     assert!(
-        b.on_trade("CSBR", Price::from_cents(1606), PLACED + 1)
+        b.on_trade("CSBR", Price::from_cents(1606), ANY, PLACED + 1)
             .fills
             .is_empty()
     );
@@ -83,7 +84,7 @@ fn processing_before_placement_is_distinct_from_an_old_timestamp_delivered_after
     // (it used to; changed 2026-12-25). The order keeps working for the next print.
     let mut b = Broker::new();
     let id = buy_stop(&mut b, PLACED);
-    let late = b.on_trade("CSBR", Price::from_cents(1615), PLACED - 1);
+    let late = b.on_trade("CSBR", Price::from_cents(1615), ANY, PLACED - 1);
     assert!(!late.changed && late.fills.is_empty());
     assert_eq!(b.order(&id).unwrap().status, Status::Open);
 
@@ -91,7 +92,7 @@ fn processing_before_placement_is_distinct_from_an_old_timestamp_delivered_after
     for t in [PLACED, PLACED + 1] {
         let mut b = Broker::new();
         let id = buy_stop(&mut b, PLACED);
-        let out = b.on_trade("CSBR", Price::from_cents(1615), t);
+        let out = b.on_trade("CSBR", Price::from_cents(1615), ANY, t);
         assert_eq!(out.fills.len(), 1);
         assert_eq!(out.fills[0].t, t);
         assert_eq!(b.order(&id).unwrap().updated_at, t);
@@ -110,11 +111,11 @@ fn stop_limit_and_sell_stop_are_distinct_controls() {
     }))
     .unwrap();
     let id = b.place(cmd.into_new_order(), PLACED, |_| true);
-    let trigger = b.on_trade("CSBR", Price::from_cents(1615), PLACED + 1);
+    let trigger = b.on_trade("CSBR", Price::from_cents(1615), ANY, PLACED + 1);
     assert!(trigger.changed && trigger.fills.is_empty());
     assert_eq!(b.order(&id).unwrap().status, Status::Triggered);
     // A later lower trade can fill a triggered stop-limit, but at its limit, not the print.
-    let fill = b.on_trade("CSBR", Price::from_cents(1606), PLACED + 2);
+    let fill = b.on_trade("CSBR", Price::from_cents(1606), ANY, PLACED + 2);
     assert_eq!(fill.fills[0].price, Price::from_cents(1620));
     assert_eq!(fill.fills[0].audit.as_ref().unwrap().fill_seq, 3);
 
@@ -124,11 +125,11 @@ fn stop_limit_and_sell_stop_are_distinct_controls() {
     .unwrap();
     b.place(cmd.into_new_order(), PLACED, |_| true);
     assert!(
-        b.on_trade("CSBR", Price::from_cents(1616), PLACED)
+        b.on_trade("CSBR", Price::from_cents(1616), ANY, PLACED)
             .fills
             .is_empty()
     );
-    let out = b.on_trade("CSBR", Price::from_cents(1596), PLACED);
+    let out = b.on_trade("CSBR", Price::from_cents(1596), ANY, PLACED);
     assert_eq!(
         (out.fills[0].side, out.fills[0].price),
         (Side::Sell, Price::from_cents(1596))
@@ -149,7 +150,7 @@ fn effective_order_snapshot_survives_modification_eviction_and_rewinds() {
         PLACED + 1,
     )
     .unwrap();
-    let out = b.on_trade("CSBR", Price::from_micros(16_060_123), PLACED + 1);
+    let out = b.on_trade("CSBR", Price::from_micros(16_060_123), ANY, PLACED + 1);
     let expected = b.state().fills[0].clone();
     assert_eq!(
         expected
@@ -209,7 +210,7 @@ fn sub_penny_fill_wire_restores_exact_snapshot_after_order_history_eviction() {
     }))
     .unwrap();
     let id = b.place(cmd.into_new_order(), PLACED, |_| true);
-    let out = b.on_trade("CSBR", Price::from_micros(123_456), PLACED + 1);
+    let out = b.on_trade("CSBR", Price::from_micros(123_456), ANY, PLACED + 1);
     assert_eq!(out.fills[0].price.micros(), 123_456);
     let event = serde_json::to_value(PaperFill::from(&out.fills[0])).unwrap();
     for _ in 0..paper_broker::FINISHED_RETAINED {

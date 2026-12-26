@@ -1351,7 +1351,8 @@ impl Task {
         }
         // Every phone that wants this kind (runners, "Every distinct event is delivered").
         let tokens = self.devices.runner_tokens(&n);
-        let phone = match pre {
+        let wide = runners::wide_held(n.spread_bp).then_some(runners::Hold::WideSpread);
+        let phone = match pre.or(wide) {
             Some(h) => runners::Decision::Held(h),
             None => self.runners.decide_for(
                 &event_id,
@@ -2002,6 +2003,75 @@ mod tests {
             next_notice(&mut frames).await.expect("on again")["data"]["symbol"],
             "DDDD"
         );
+    }
+
+    /// A spread of 5 % or more keeps the phone quiet and nothing else: the desk gets the alert, the
+    /// log says why, and the stock's next alert at a normal spread rings.
+    #[tokio::test]
+    async fn a_wide_spread_keeps_only_the_phone_quiet() {
+        use crate::rocket::{Notice, NoticeKind as K};
+        let live = Market::idle(market_providers::ClockMode::Live, "idle", None);
+        let (job_tx, mut jobs) = mpsc::channel(16);
+        let (_res_tx, res_rx) = mpsc::channel(4);
+        let today = et(now_ms()).date_naive();
+        let feed = crate::notices::NoticeFeed::open(None, today);
+        let alerts = Alerts::start_with(
+            Settings::in_memory(),
+            live.clone(),
+            None,
+            job_tx,
+            res_rx,
+            ledger::Ledger::default().with_feed(feed.clone()),
+        );
+        let mut frames = alerts.subscribe();
+        let _desk = alerts.desk(DeskKinds::default());
+        assert!(alerts.register_device(
+            "ExponentPushToken[fold]",
+            "android",
+            "Fold",
+            RunnersOptIn::default()
+        ));
+        // The task has the phone once it answers with alerts.status.
+        loop {
+            let f = tokio::time::timeout(Duration::from_secs(5), frames.recv());
+            if f.await
+                .unwrap()
+                .unwrap()
+                .starts_with("{\"type\":\"alerts.status\"")
+            {
+                break;
+            }
+        }
+        let sink = live.alert_sink().expect("attached").clone();
+        let cases = [
+            ("WIDE", K::Fast, Some(500)),
+            ("NEAR", K::Fast, Some(499)),
+            ("NONE", K::Fast, None),
+            ("WIDE", K::Burst, Some(120)),
+        ];
+        for (sym, kind, spread_bp) in cases {
+            sink.offer_runner(Notice {
+                at_ns: now_ms() * 1_000_000,
+                spread_bp,
+                ..Notice::test(kind, sym)
+            });
+        }
+        let mut desk = Vec::new();
+        while let Ok(Ok(f)) = tokio::time::timeout(Duration::from_millis(400), frames.recv()).await
+        {
+            if f.contains("\"runners.notice\"") {
+                let v: Value = serde_json::from_str(&f).unwrap();
+                desk.push(v["data"]["symbol"].as_str().unwrap().to_owned());
+            }
+        }
+        assert_eq!(desk, ["WIDE", "NEAR", "NONE", "WIDE"]);
+        let mut phone = Vec::new();
+        while let Ok(j) = jobs.try_recv() {
+            phone.push(j.runner.expect("a runners push").symbol);
+        }
+        assert_eq!(phone, ["NEAR", "NONE", "WIDE"]);
+        let (items, _, _) = feed.items(today);
+        assert!(items.iter().any(|i| i.to_string().contains("wide_spread")));
     }
 
     /// A fund's setup alert through the real task: held `fund` on both paths and in the log, while

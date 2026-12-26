@@ -42,7 +42,7 @@ export function BuyingPower({ state }: { state: PaperState | null | undefined })
   );
 }
 
-/** Alpaca paper's latest refusal, shown once for a few seconds; tap to dismiss. */
+/** The account's latest refusal, shown once for a few seconds; tap to dismiss. */
 export function BrokerNotice({ state }: { state: PaperState | null | undefined }) {
   useThemeVersion();
   const [seenAt, setSeenAt] = useState(() => state?.notice?.at ?? 0);

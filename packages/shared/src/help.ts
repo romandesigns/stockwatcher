@@ -830,7 +830,7 @@ const STATUS: HelpItem[] = [
     meaning: "Which account an order goes to. Never real money.",
     visual: sample("accountBadge", icon("gauge", "warning")),
     states: [
-      { name: "Simulator (amber)", meaning: "Simulated fills on our own server.", tone: "warning", visual: icon("gauge", "warning") },
+      { name: "Simulator (amber)", meaning: "Simulated fills on our own server: cash only, with the spread charged and big orders filled bit by bit.", tone: "warning", visual: icon("gauge", "warning") },
       { name: "Alpaca paper (green)", meaning: "Your Alpaca paper account (paper money, real market).", tone: "good", visual: icon("trade", "good") },
       { name: "Alpaca paper · offline (amber)", meaning: "The paper account is not connected right now.", tone: "warning", visual: icon("trade", "warning") },
     ],

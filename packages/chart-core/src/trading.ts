@@ -75,7 +75,7 @@ export interface PaperAccount {
   startingCash: number;
   cash: number;
   realizedPnl: number;
-  /** Alpaca paper only (absent from the simulator, which does not enforce buying power). */
+  /** What a new order may spend. The simulator's is cash only (absent from servers before 2026-12-26). */
   buyingPower?: number | null;
   equity?: number | null;
 }
@@ -89,7 +89,7 @@ export interface BrokerLink {
   message: string;
 }
 
-/** The last refusal from Alpaca paper (place, modify or cancel), for a one-time toast. */
+/** The last refusal (Alpaca paper: place, modify or cancel; the simulator: place), for a one-time toast. */
 export interface BrokerNotice {
   at: number;
   text: string;
@@ -111,6 +111,7 @@ export interface PaperState {
   fills?: FillMark[];
   /** Alpaca paper only. */
   link?: BrokerLink;
+  /** From the simulator too since 2026-12-26 (an order the cash does not cover). */
   notice?: BrokerNotice | null;
 }
 
@@ -166,9 +167,8 @@ export function brokerLabel(b: BrokerId): string {
   return b === "alpaca_paper" ? "Alpaca paper" : "Simulator";
 }
 
-/** Buying power to show, or null (the simulator has none). */
+/** Buying power to show, or null when the server sends none. */
 export function buyingPower(state: PaperState | null | undefined): number | null {
-  if (brokerOf(state) !== "alpaca_paper") return null;
   const v = state?.account.buyingPower;
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
@@ -248,7 +248,7 @@ const TYPE_SHORT: Readonly<Record<OrderType, string>> = { market: "MKT", limit: 
 
 export function orderLabel(o: PaperOrder): string {
   const role = o.role === "take_profit" ? "TP · " : o.role === "stop_loss" ? "SL · " : "";
-  return `${role}${o.side === "buy" ? "Buy" : "Sell"} ${TYPE_SHORT[o.orderType]}${o.status === "triggered" ? " ·trig" : ""} ${formatSize(o.qty)}`;
+  return `${role}${o.side === "buy" ? "Buy" : "Sell"} ${TYPE_SHORT[o.orderType]}${o.status === "triggered" ? " ·trig" : ""} ${o.filledQty > 0 ? `${formatSize(o.filledQty)}/` : ""}${formatSize(o.qty)}`;
 }
 
 /** What the chart draws for trading: this symbol's working orders and position. */

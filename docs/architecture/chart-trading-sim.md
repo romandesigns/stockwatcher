@@ -19,8 +19,7 @@ Every new simulator fill carries an optional `audit` block, in both `paper.fill`
   admission, and survive account resets.
 - Older fills and Alpaca paper have no block; missing fields mean unknown, never a default.
 
-Matching is unchanged: there is still no placement-time check against a print's time, so a late
-print can fill a newer order (the snapshot makes that visible). The snapshot lives and dies with the
+The snapshot lives and dies with the
 fill (200 retained, cleared on reset); it is not a durable order journal and keeps no modification
 history, trigger-print identity or receive times.
 Status: contract, 2026-10-17. Owner decision: chart trading in this phase is **simulator only**. Orders
@@ -95,6 +94,36 @@ A malformed or unknown command gets the existing `error` message (`code: "bad_or
 that fails validation is created with `status: "rejected"` and a `rejectReason`, so the rejection shows up
 in state.
 
+## Realism (owner, 2026-12-26)
+
+An audit bought $3.56M of a small cap on the $100,000 account, filled at once at the last print. Now:
+
+| Rule | What happens |
+|---|---|
+| **Cash only** | An order that costs more than `account.buyingPower` is `rejected` with `insufficient_buying_power` (and `paper.state.notice` says so, once). Judged at its limit, its stop, or the last print; other working entries reserve their cost. Shorts are still allowed, inside the same cash: their proceeds are not spendable. Closing a position never needs cash |
+| **The spread** | A market order or a hit stop buys at the estimated ask and sells at the estimated bid, never better than the print |
+| **Size** | A print fills at most the shares it traded; the rest keeps working (`open` with `filledQty`, or `triggered` for a hit stop). If the price outruns the cash, the rest is `cancelled` with `insufficient_buying_power` |
+
+**The estimate.** When an order is placed the server asks Alpaca for the stock's quotes in the last
+minute of this market's own clock (`Market::paper_submit`; works for replayed days) and hands the
+spread to the broker. At a fill, the range of the last 5 prints (10 s at most) is widened evenly to
+that spread. Checked against 28,822 recorded NBBO quotes (147 stock-days, 2026-12-22/23), error
+against the real ask or bid, average: 2 bp with the quote of the moment, 9-20 bp with one five
+minutes old, 64 bp too cheap from the prints alone, 90 bp too cheap at the print (as before). With no
+quote (overnight, no keys, `ALERT_SPREAD=0`) the prints alone decide, so a fill is then optimistic.
+
+**What is still not modelled:** the queue at a limit, hidden size, a stop's spread when it widened
+after the order was placed, fees, borrow for shorts, and an open loss on a short (it does not reduce
+buying power until covered).
+
+**One order, one fill record.** `paper.fill` goes out when an order finishes, for the whole order at
+its average price; `paper.state.fills` keeps one entry per order, updated while it fills. Part fills
+are broadcast at most every 250 ms.
+
+**Brackets.** The exits open on the entry's first shares and cover what it has bought. The first exit
+to act cancels the rest of the entry; a target's part fill comes off the stop's `qty`; a hit stop
+cancels the target. Cancelling a part-filled entry keeps its exits, for the shares it bought.
+
 ## Matching rules (deliberately conservative)
 
 The broker only sees **price-qualifying trades**, the same filter that updates OHLC
@@ -103,15 +132,14 @@ fill or trigger anything.
 
 | Order | Fills when a qualifying trade prints at P | Fill price |
 |---|---|---|
-| market | the first trade after it was placed | P |
+| market | the first trade after it was placed | the estimated ask (buy) or bid (sell) |
 | buy limit L | P **< L** (traded through; a touch at L does not fill) | L |
 | sell limit L | P **> L** | L |
-| buy stop S | P ≥ S triggers it, and it fills on the same trade as a market order | P |
-| sell stop S | P ≤ S | P |
+| buy stop S | P ≥ S triggers it, and it fills on the same trade as a market order | as a market order |
+| sell stop S | P ≤ S | as a market order |
 | stop-limit S/L | P crosses S: becomes a limit L (status `triggered`), checked from the **next** trade | L |
 
-- Each order fills in full on one trade. There are no partial fills and no liquidity model. This is
-  optimistic for size and is stated as such in the UI ("Simulated fills").
+- Size, price and cash: "Realism" above. Orders on one print share its shares.
 - Fills are applied in order of arrival. Within one trade, orders fill in creation order.
 - Modifying an open order keeps its id. Modifying a filled, cancelled or rejected order rejects the
   modification (`error` with `code: "not_open"`) and leaves the order alone.
@@ -120,8 +148,7 @@ fill or trigger anything.
   Orders cannot survive the tape being rewritten under them. `step`, `play`, `pause` and `speed` do not
   reset it.
 - State lives only in memory. A server restart is a reset.
-- The account starts with $100,000. Buying power is not enforced. Cash is debited on buys and credited on
-  sells, so it can go negative.
+- The account starts with $100,000 and has no margin ("Realism").
 
 ## Bracket orders (position tool, 2026-10-17)
 

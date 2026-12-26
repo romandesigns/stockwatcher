@@ -432,6 +432,7 @@ fn held_words(code: &str) -> Option<&'static str> {
         "mp5_dedup" => "another alert on the stock within 5 s",
         "repeat" => "same stock sent less than 5 min earlier",
         "grouped" => "grouped into the stock's earlier alert",
+        "wide_spread" => "spread of 5% or more, phone kept quiet",
         "fund" => "a fund repeating its stock's move (still on the panels)",
         "budget" => "daily phone limit reached",
         "off" => "phone alerts off for it",
@@ -869,7 +870,8 @@ mod tests {
                 Hold::Mp5Dedup => Hold::Repeat,
                 Hold::Repeat => Hold::Grouped,
                 Hold::Grouped => Hold::Fund,
-                Hold::Fund => return None,
+                Hold::Fund => Hold::WideSpread,
+                Hold::WideSpread => return None,
             })
         }
         fn next_phone(h: PhoneHold) -> Option<PhoneHold> {

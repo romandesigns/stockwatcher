@@ -89,7 +89,7 @@ use market_providers::{
     ClockMode, ClockState, Command, CommandError as ReplayCommandError, FeedItem, LinkState,
     MarketDataMode, ProviderConfig, ProviderError, ProviderInfo, ReplayHandle, Speed,
 };
-use paper_broker::wire::{ModifyCommand, PaperFill, PlaceCommand};
+use paper_broker::wire::{ModifyCommand, NoticeWire, PaperFill, PlaceCommand};
 use paper_broker::{Broker, CommandError, Fill};
 use provider_sim::{Sim, SimConfig};
 use serde::Serialize;
@@ -99,6 +99,19 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
+
+/// How often a big order's progress is broadcast while it fills, print by print.
+const PAPER_PROGRESS: Duration = Duration::from_millis(250);
+/// How long a refusal is worth a toast (the Alpaca route's rule).
+const PAPER_NOTICE_FRESH_MS: i64 = 15_000;
+
+/// What the server keeps beside the simulated account: things with a wall clock.
+#[derive(Default)]
+struct PaperDesk {
+    notice: Option<NoticeWire>,
+    /// Since when part fills wait to be broadcast.
+    unsent: Option<std::time::Instant>,
+}
 
 /// Recent tape rows kept per symbol and sent after a snapshot.
 /// Which market a client reads (owner, 2026-10-18: the dashboard consumes live market data). The
@@ -895,6 +908,10 @@ pub(crate) struct Inner {
     /// The one paper account (single-user app). Never locked while `core` is held, or the other
     /// way round, so the two locks cannot deadlock.
     paper: Mutex<Broker>,
+    /// Beside it: the latest refusal, and part fills not broadcast yet ([`PaperDesk`]).
+    paper_desk: Mutex<PaperDesk>,
+    /// Quotes for the simulator's spread ([`Market::paper_submit`]). None: prints alone.
+    paper_quotes: std::sync::OnceLock<crate::spread::QuoteSource>,
     /// The live market's order route when the owner picked his Alpaca paper account
     /// (crate::trading, docs/architecture/alpaca-paper.md). While set, chart orders go to Alpaca
     /// paper and this market's `paper.state` is Alpaca's; the simulator keeps matching silently
@@ -1422,6 +1439,8 @@ impl Market {
             bin: ChartEngine::default().config().profile_bin,
             band,
             paper: Mutex::new(Broker::new()),
+            paper_desk: Mutex::new(PaperDesk::default()),
+            paper_quotes: std::sync::OnceLock::new(),
             paper_route: std::sync::RwLock::new(None),
             assets: Mutex::new(assets),
             closes: Mutex::new(closes),
@@ -4031,7 +4050,7 @@ impl Market {
         }
         let qualifying = match &e {
             MarketEvent::Trade(t) if t.effect().updates_ohlc => {
-                Some((t.symbol.clone(), t.price, t.event_ts.millis()))
+                Some((t.symbol.clone(), t.price, t.size, t.event_ts.millis()))
             }
             _ => None,
         };
@@ -4052,7 +4071,7 @@ impl Market {
             for s in lanes.take_load_requests() {
                 crate::history::request_load(self, &mut core, &s);
             }
-            if let Some((symbol, price, _)) = &qualifying {
+            if let Some((symbol, price, ..)) = &qualifying {
                 if let MarketEvent::Trade(t) = &*e {
                     note_last_price(&mut core.last_price, symbol, *price, t.event_ts);
                 }
@@ -4242,12 +4261,8 @@ impl Market {
         if !rebuilding {
             self.send_all(seq, ups);
             // After the tape row went out, so a client sees the print before its fill.
-            if let Some((symbol, price, t)) = qualifying {
-                let mut paper = self.0.paper.lock().expect("paper lock");
-                let out = paper.on_trade(&symbol, price, t);
-                if out.changed {
-                    self.publish_paper(&paper, &out.fills);
-                }
+            if let Some((symbol, price, size, t)) = qualifying {
+                self.paper_print(&symbol, price, size, t);
             }
         }
         // No `refresh_detection(false)`: the context lane captures after each of its ops.
@@ -4303,7 +4318,7 @@ impl Market {
                 // neither move a stock into or out of the candidate set nor fill an order).
                 let qualifying = match &e {
                     MarketEvent::Trade(t) if t.effect().updates_ohlc => {
-                        Some((t.symbol.clone(), t.price, t.event_ts.millis()))
+                        Some((t.symbol.clone(), t.price, t.size, t.event_ts.millis()))
                     }
                     _ => None,
                 };
@@ -4323,7 +4338,7 @@ impl Market {
                             "provider_recovered",
                         );
                     }
-                    if let Some((symbol, price, _)) = &qualifying {
+                    if let Some((symbol, price, ..)) = &qualifying {
                         if let MarketEvent::Trade(t) = &e {
                             note_last_price(&mut core.last_price, symbol, *price, t.event_ts);
                         }
@@ -4578,12 +4593,8 @@ impl Market {
                 if !rebuilding {
                     self.send_all(seq, ups);
                     // After the tape row went out, so a client sees the print before its fill.
-                    if let Some((symbol, price, t)) = qualifying {
-                        let mut paper = self.0.paper.lock().expect("paper lock");
-                        let out = paper.on_trade(&symbol, price, t);
-                        if out.changed {
-                            self.publish_paper(&paper, &out.fills);
-                        }
+                    if let Some((symbol, price, size, t)) = qualifying {
+                        self.paper_print(&symbol, price, size, t);
                     }
                 }
             }
@@ -4968,15 +4979,50 @@ impl Market {
         }
     }
 
-    /// Broadcasts the current `paper.state`, then one `paper.fill` per fill. Called with the
+    /// One price-qualifying print for the simulated broker. A big order fills over many prints:
+    /// its progress goes out at most every [`PAPER_PROGRESS`], anything else at once.
+    fn paper_print(&self, symbol: &str, price: Price, size: u64, t: i64) {
+        let mut paper = self.0.paper.lock().expect("paper lock");
+        let out = paper.on_trade(symbol, price, size, t);
+        let mut desk = self.0.paper_desk.lock().expect("paper desk lock");
+        if out.changed && desk.unsent.is_none() {
+            desk.unsent = Some(std::time::Instant::now());
+        }
+        // Checked on every print of any stock, so the last part of a fill is never left unsent.
+        let due = desk.unsent.is_some_and(|s| s.elapsed() >= PAPER_PROGRESS);
+        let progress = out.finished.is_empty() && out.fills.len() == 1 && !out.settled;
+        if due || (out.changed && !progress) {
+            desk.unsent = None;
+            drop(desk);
+            self.publish_paper(&paper, &out.finished);
+        }
+    }
+
+    /// The simulator's `paper.state` with the latest refusal, judged fresh or not now.
+    fn simulator_state(&self, paper: &Broker) -> String {
+        let mut state = paper.state();
+        let now = crate::observe::wall_now().div_euclid(1_000_000);
+        state.notice = self
+            .0
+            .paper_desk
+            .lock()
+            .expect("paper desk lock")
+            .notice
+            .clone();
+        if let Some(n) = &mut state.notice {
+            n.fresh = (0..=PAPER_NOTICE_FRESH_MS).contains(&(now - n.at));
+        }
+        serde_json::to_string(&state).expect("paper state serializes")
+    }
+
+    /// Broadcasts the current `paper.state`, then one `paper.fill` per finished order. Called with the
     /// paper lock held, so frames from the ingest task and from commands go out in `seq` order.
     fn publish_paper(&self, paper: &Broker, fills: &[Fill]) {
         // Routed to Alpaca paper: the simulator's frames would replace the clients' Alpaca state.
         if self.paper_route().is_some() {
             return;
         }
-        let mut frames =
-            vec![serde_json::to_string(&paper.state()).expect("paper state serializes")];
+        let mut frames = vec![self.simulator_state(paper)];
         frames.extend(
             fills
                 .iter()
@@ -4996,7 +5042,7 @@ impl Market {
             return route.state_frame();
         }
         let paper = self.0.paper.lock().expect("paper lock");
-        serde_json::to_string(&paper.state()).expect("paper state serializes")
+        self.simulator_state(&paper)
     }
 
     /// The order route, when this (live) market sends chart orders to Alpaca paper.
@@ -5051,6 +5097,43 @@ impl Market {
         self.clock().map_or(0, |c| c.now.millis())
     }
 
+    /// Where the simulator gets a stock's spread when an order is placed (both markets: Alpaca
+    /// serves quotes for any past instant too).
+    pub fn set_paper_quotes(&self, source: crate::spread::QuoteSource) {
+        let _ = self.0.paper_quotes.set(source);
+    }
+
+    /// `order.place` as a client sends it: the stock's spread at this market's own clock is fetched
+    /// first (`crate::spread`: normally well under half a second, 1.5 s at most), so a market
+    /// order pays the ask. No source, or no quote in the last minute: the recent prints decide.
+    pub fn paper_submit(&self, cmd: PlaceCommand) {
+        let source = self.0.paper_quotes.get().cloned();
+        let (Some(source), Ok(rt)) = (source, tokio::runtime::Handle::try_current()) else {
+            self.paper_place(cmd);
+            return;
+        };
+        let market = self.clone();
+        rt.spawn(async move {
+            let symbol = cmd.symbol.trim().to_ascii_uppercase();
+            let at = market.paper_now().saturating_mul(1_000_000);
+            let quotes = source
+                .quotes_before(&symbol, at, crate::spread::MAX_AGE_NS)
+                .await;
+            let bp = quotes.and_then(|q| crate::spread::at_fire(q, at));
+            // Only a stock of this market gets a tape. Looked up before the paper lock, as in
+            // `paper_place`.
+            let known = {
+                let core = market.0.core();
+                market.known(&core, &symbol)
+            };
+            if known {
+                let mut paper = market.0.paper.lock().expect("paper lock");
+                paper.set_spread(&symbol, bp.map(|b| f64::from(b) / 10_000.0));
+            }
+            market.paper_place(cmd);
+        });
+    }
+
     /// `order.place`. Always changes the state (a failing order is created `rejected`), so this
     /// always broadcasts. Returns the new order's id.
     pub fn paper_place(&self, cmd: PlaceCommand) -> String {
@@ -5064,6 +5147,15 @@ impl Market {
         let now = self.paper_now();
         let mut paper = self.0.paper.lock().expect("paper lock");
         let id = paper.place(order, now, |_| known);
+        let refused = paper.order(&id).and_then(|o| o.reject_reason);
+        if let Some(r) = refused {
+            self.0.paper_desk.lock().expect("paper desk lock").notice = Some(NoticeWire {
+                at: crate::observe::wall_now().div_euclid(1_000_000),
+                text: format!("Order refused: {}", CommandError::Invalid(r).message()),
+                order_id: Some(id.clone()),
+                fresh: true,
+            });
+        }
         self.publish_paper(&paper, &[]);
         id
     }
@@ -8643,6 +8735,66 @@ mod tests {
                 (json!("NBIL"), json!("runners.burst")),
             ]
         );
+    }
+
+    /// A big practice order fills over many prints: its progress is broadcast a few times a second,
+    /// its end at once with one `paper.fill`, and the last part is never left unsent.
+    #[test]
+    fn a_big_practice_order_does_not_flood_the_clients() {
+        let market = Market::idle(ClockMode::Replay, "test", None);
+        let place = |v: Value| {
+            let cmd: PlaceCommand = serde_json::from_value(v).unwrap();
+            let mut paper = market.0.paper.lock().unwrap();
+            paper.place(cmd.into_new_order(), 0, |_| true)
+        };
+        place(json!({"symbol":"AAA","side":"buy","orderType":"market","qty":10_000}));
+        let mut rx = market.subscribe();
+        let frames = |rx: &mut broadcast::Receiver<Arc<Outbound>>| {
+            let mut got = Vec::new();
+            while let Ok(o) = rx.try_recv() {
+                if let OutKind::Paper(f) = &o.kind {
+                    got.push(serde_json::from_str::<Value>(f).unwrap());
+                }
+            }
+            got
+        };
+        let p = Price::from_cents(300);
+        for i in 0..50 {
+            market.paper_print("AAA", p, 100, i);
+        }
+        assert!(
+            frames(&mut rx).len() <= 1,
+            "50 part fills, at most one state"
+        );
+        std::thread::sleep(PAPER_PROGRESS);
+        market.paper_print("ZZZ", p, 100, 60);
+        let got = frames(&mut rx);
+        assert_eq!(got.len(), 1, "another stock's print sends the waiting part");
+        assert_eq!(got[0]["orders"][0]["filledQty"], 5_000);
+        market.paper_print("AAA", p, 9_000, 70);
+        let got = frames(&mut rx);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0]["orders"][0]["status"], "filled");
+        assert_eq!(
+            (&got[1]["type"], &got[1]["qty"]),
+            (&json!("paper.fill"), &json!(10_000))
+        );
+    }
+
+    /// The refusal a client toasts: there with the rejected order, and still fresh in the next
+    /// state, so a fill a moment later does not take it away.
+    #[test]
+    fn a_refused_practice_order_says_why() {
+        let market = Market::idle(ClockMode::Replay, "test", None);
+        let cmd = json!({"symbol":"NOPE","side":"buy","orderType":"market","qty":1});
+        let id = market.paper_place(serde_json::from_value(cmd).unwrap());
+        for _ in 0..2 {
+            let v: Value = serde_json::from_str(&market.paper_state_frame()).unwrap();
+            assert_eq!(v["notice"]["text"], "Order refused: unknown symbol");
+            assert_eq!(v["notice"]["orderId"], id.as_str());
+            assert_eq!(v["notice"]["fresh"], true);
+            assert_eq!(v["account"]["buyingPower"], 100_000.0);
+        }
     }
 
     /// A print that arrives late, or a history load finishing behind the live tail, does not move

@@ -293,6 +293,8 @@ export const HELD: Record<string, string> = {
   mp5_dedup: "another alert on the stock within 5 s",
   // A setup alert on an exchange-traded fund (crates/server/src/alerts/runners.rs `fund_held`).
   fund: "a fund repeating its stock's move (still on the panels)",
+  // The spread at the alert was 5% or more (crates/server/src/alerts/runners.rs `wide_held`).
+  wide_spread: "spread of 5% or more, phone kept quiet",
   // A price alert past the day's phone budget (crates/server/src/alerts/delivery.rs).
   budget: "daily phone limit reached",
 };

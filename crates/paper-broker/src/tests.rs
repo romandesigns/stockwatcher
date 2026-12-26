@@ -3,6 +3,8 @@ use crate::wire::{ModifyCommand, PlaceCommand};
 use serde_json::json;
 
 const T0: i64 = 1_760_540_400_000;
+/// A print big enough for any order here: size is its own section ("realism").
+const ANY: u64 = u64::MAX;
 
 fn c(cents: i64) -> Price {
     Price::from_cents(cents)
@@ -73,8 +75,8 @@ fn market_fills_on_the_first_trade_after_placement_at_that_price() {
     let id = place(&mut b, order(Side::Buy, OrderType::Market, 100));
     assert_eq!(status(&b, &id), Status::Open);
     // Another symbol's trade does nothing.
-    assert!(!b.on_trade("FXLO", c(50), T0 + 1).changed);
-    let out = b.on_trade("SMPL", c(338), T0 + 2);
+    assert!(!b.on_trade("FXLO", c(50), ANY, T0 + 1).changed);
+    let out = b.on_trade("SMPL", c(338), ANY, T0 + 2);
     assert_eq!(
         out.fills,
         vec![Fill {
@@ -117,20 +119,20 @@ fn a_late_print_from_before_the_orders_last_change_does_not_fill_it() {
         T0 + 100,
     )
     .unwrap();
-    assert!(!b.on_trade("SMPL", c(320), T0 + 99).changed);
+    assert!(!b.on_trade("SMPL", c(320), ANY, T0 + 99).changed);
     assert_eq!(status(&b, &id), Status::Open);
-    assert_eq!(b.on_trade("SMPL", c(320), T0 + 100).fills.len(), 1);
+    assert_eq!(b.on_trade("SMPL", c(320), ANY, T0 + 100).fills.len(), 1);
 }
 
 #[test]
 fn buy_limit_fills_only_when_traded_through_at_the_limit() {
     let mut b = Broker::new();
     let id = place(&mut b, limit(Side::Buy, 100, c(338)));
-    assert!(b.on_trade("SMPL", c(340), T0).fills.is_empty());
+    assert!(b.on_trade("SMPL", c(340), ANY, T0).fills.is_empty());
     // A touch at the limit does not fill.
-    assert!(b.on_trade("SMPL", c(338), T0).fills.is_empty());
+    assert!(b.on_trade("SMPL", c(338), ANY, T0).fills.is_empty());
     assert_eq!(status(&b, &id), Status::Open);
-    let out = b.on_trade("SMPL", c(337), T0 + 5);
+    let out = b.on_trade("SMPL", c(337), ANY, T0 + 5);
     assert_eq!(out.fills.len(), 1);
     assert_eq!(
         out.fills[0].price,
@@ -144,9 +146,12 @@ fn buy_limit_fills_only_when_traded_through_at_the_limit() {
 fn sell_limit_fills_only_above_the_limit() {
     let mut b = Broker::new();
     let id = place(&mut b, limit(Side::Sell, 10, c(400)));
-    assert!(b.on_trade("SMPL", c(400), T0).fills.is_empty(), "touch");
-    assert!(b.on_trade("SMPL", c(390), T0).fills.is_empty());
-    let out = b.on_trade("SMPL", c(401), T0);
+    assert!(
+        b.on_trade("SMPL", c(400), ANY, T0).fills.is_empty(),
+        "touch"
+    );
+    assert!(b.on_trade("SMPL", c(390), ANY, T0).fills.is_empty());
+    let out = b.on_trade("SMPL", c(401), ANY, T0);
     assert_eq!(out.fills[0].price, c(400));
     assert_eq!(status(&b, &id), Status::Filled);
 }
@@ -155,14 +160,14 @@ fn sell_limit_fills_only_above_the_limit() {
 fn buy_stop_triggers_at_or_above_and_fills_on_that_trade_at_the_print() {
     let mut b = Broker::new();
     let id = place(&mut b, stop(Side::Buy, 100, c(350)));
-    assert!(!b.on_trade("SMPL", c(349), T0).changed);
-    let out = b.on_trade("SMPL", c(350), T0 + 1);
+    assert!(!b.on_trade("SMPL", c(349), ANY, T0).changed);
+    let out = b.on_trade("SMPL", c(350), ANY, T0 + 1);
     assert_eq!(out.fills.len(), 1, "a print at the stop triggers it");
     assert_eq!(out.fills[0].price, c(350));
     assert_eq!(status(&b, &id), Status::Filled);
 
     let id = place(&mut b, stop(Side::Buy, 100, c(350)));
-    let out = b.on_trade("SMPL", c(362), T0 + 2);
+    let out = b.on_trade("SMPL", c(362), ANY, T0 + 2);
     assert_eq!(
         out.fills[0].price,
         c(362),
@@ -175,12 +180,12 @@ fn buy_stop_triggers_at_or_above_and_fills_on_that_trade_at_the_print() {
 fn sell_stop_triggers_at_or_below() {
     let mut b = Broker::new();
     let id = place(&mut b, stop(Side::Sell, 100, c(300)));
-    assert!(!b.on_trade("SMPL", c(301), T0).changed);
-    let out = b.on_trade("SMPL", c(295), T0);
+    assert!(!b.on_trade("SMPL", c(301), ANY, T0).changed);
+    let out = b.on_trade("SMPL", c(295), ANY, T0);
     assert_eq!(out.fills[0].price, c(295));
     assert_eq!(status(&b, &id), Status::Filled);
     let id = place(&mut b, stop(Side::Sell, 1, c(300)));
-    assert_eq!(b.on_trade("SMPL", c(300), T0).fills.len(), 1);
+    assert_eq!(b.on_trade("SMPL", c(300), ANY, T0).fills.len(), 1);
     assert_eq!(status(&b, &id), Status::Filled);
 }
 
@@ -188,15 +193,15 @@ fn sell_stop_triggers_at_or_below() {
 fn stop_limit_triggers_then_is_a_limit_checked_from_the_next_trade() {
     let mut b = Broker::new();
     let id = place(&mut b, stop_limit(Side::Buy, 100, c(350), c(360)));
-    assert!(!b.on_trade("SMPL", c(340), T0).changed);
+    assert!(!b.on_trade("SMPL", c(340), ANY, T0).changed);
     // Crosses the stop. 3.52 < 3.60 would fill a limit, but not on the triggering trade.
-    let out = b.on_trade("SMPL", c(352), T0 + 1);
+    let out = b.on_trade("SMPL", c(352), ANY, T0 + 1);
     assert!(out.changed && out.fills.is_empty());
     let o = b.order(&id).unwrap();
     assert_eq!((o.status, o.updated_at), (Status::Triggered, T0 + 1));
     // Now an ordinary buy limit 3.60: touch does not fill, through does, at the limit.
-    assert!(b.on_trade("SMPL", c(360), T0 + 2).fills.is_empty());
-    let out = b.on_trade("SMPL", c(355), T0 + 3);
+    assert!(b.on_trade("SMPL", c(360), ANY, T0 + 2).fills.is_empty());
+    let out = b.on_trade("SMPL", c(355), ANY, T0 + 3);
     assert_eq!(out.fills[0].price, c(360));
     assert_eq!(status(&b, &id), Status::Filled);
 }
@@ -205,11 +210,14 @@ fn stop_limit_triggers_then_is_a_limit_checked_from_the_next_trade() {
 fn sell_stop_limit_triggers_downward() {
     let mut b = Broker::new();
     let id = place(&mut b, stop_limit(Side::Sell, 100, c(300), c(295)));
-    assert!(!b.on_trade("SMPL", c(301), T0).changed);
-    assert!(b.on_trade("SMPL", c(299), T0).fills.is_empty());
+    assert!(!b.on_trade("SMPL", c(301), ANY, T0).changed);
+    assert!(b.on_trade("SMPL", c(299), ANY, T0).fills.is_empty());
     assert_eq!(status(&b, &id), Status::Triggered);
-    assert!(b.on_trade("SMPL", c(295), T0).fills.is_empty(), "touch");
-    assert_eq!(b.on_trade("SMPL", c(296), T0).fills[0].price, c(295));
+    assert!(
+        b.on_trade("SMPL", c(295), ANY, T0).fills.is_empty(),
+        "touch"
+    );
+    assert_eq!(b.on_trade("SMPL", c(296), ANY, T0).fills[0].price, c(295));
 }
 
 #[test]
@@ -218,7 +226,7 @@ fn within_one_trade_orders_fill_in_creation_order() {
     let a = place(&mut b, limit(Side::Buy, 10, c(340)));
     let m = place(&mut b, order(Side::Sell, OrderType::Market, 5));
     let s = place(&mut b, stop(Side::Sell, 7, c(340)));
-    let out = b.on_trade("SMPL", c(330), T0);
+    let out = b.on_trade("SMPL", c(330), ANY, T0);
     let ids: Vec<String> = out
         .fills
         .iter()
@@ -242,12 +250,12 @@ fn within_one_trade_orders_fill_in_creation_order() {
 }
 
 #[test]
-fn every_order_fills_in_full_on_one_trade() {
+fn a_big_enough_print_fills_the_whole_order() {
     let mut b = Broker::new();
-    let id = place(&mut b, limit(Side::Buy, 1_000_000, c(100)));
-    let out = b.on_trade("SMPL", c(99), T0);
-    assert_eq!(out.fills[0].qty, 1_000_000);
-    assert_eq!(b.order(&id).unwrap().filled_qty, 1_000_000);
+    let id = place(&mut b, limit(Side::Buy, 100_000, c(100)));
+    let out = b.on_trade("SMPL", c(99), 100_000, T0);
+    assert_eq!(out.fills[0].qty, 100_000);
+    assert_eq!(b.order(&id).unwrap().filled_qty, 100_000);
 }
 
 // --- validation ----------------------------------------------------------------------------
@@ -310,7 +318,7 @@ fn bad_qty_unknown_symbol_missing_and_bad_price_are_rejected_into_state() {
         Some(RejectReason::BadPrice)
     );
     // Rejected orders never fill and live in the finished list.
-    assert!(!b.on_trade("SMPL", c(1), T0).changed);
+    assert!(!b.on_trade("SMPL", c(1), ANY, T0).changed);
     assert!(b.orders().iter().all(|o| o.status == Status::Rejected));
 }
 
@@ -354,7 +362,7 @@ fn modify_keeps_the_id_and_the_queue_position() {
         (o.qty, o.limit_price, o.updated_at),
         (20, Some(c(345)), T0 + 9)
     );
-    let out = b.on_trade("SMPL", c(335), T0 + 10);
+    let out = b.on_trade("SMPL", c(335), ANY, T0 + 10);
     assert_eq!(
         out.fills.iter().map(|f| f.order_num).collect::<Vec<_>>(),
         vec![1, 2],
@@ -366,7 +374,7 @@ fn modify_keeps_the_id_and_the_queue_position() {
 fn modify_of_a_non_open_order_is_not_open_and_changes_nothing() {
     let mut b = Broker::new();
     let filled = place(&mut b, order(Side::Buy, OrderType::Market, 1));
-    b.on_trade("SMPL", c(300), T0);
+    b.on_trade("SMPL", c(300), ANY, T0);
     let cancelled = place(&mut b, limit(Side::Buy, 1, c(100)));
     b.cancel(&cancelled, T0).unwrap();
     let rejected = place(&mut b, order(Side::Buy, OrderType::Market, 0));
@@ -450,7 +458,7 @@ fn modify_validates_like_place_and_leaves_the_order_alone_on_error() {
 fn a_triggered_stop_limit_can_move_its_limit_but_not_its_stop() {
     let mut b = Broker::new();
     let id = place(&mut b, stop_limit(Side::Buy, 10, c(350), c(355)));
-    b.on_trade("SMPL", c(351), T0);
+    b.on_trade("SMPL", c(351), ANY, T0);
     assert_eq!(status(&b, &id), Status::Triggered);
     let stop_move = Modify {
         stop_price: Some(c(352)),
@@ -465,7 +473,7 @@ fn a_triggered_stop_limit_can_move_its_limit_but_not_its_stop() {
         ..Modify::default()
     };
     b.modify(&id, limit_move, T0).unwrap();
-    assert_eq!(b.on_trade("SMPL", c(358), T0).fills[0].price, c(360));
+    assert_eq!(b.on_trade("SMPL", c(358), ANY, T0).fills[0].price, c(360));
 }
 
 #[test]
@@ -475,14 +483,16 @@ fn cancel_finishes_a_working_order() {
     b.cancel(&id, T0 + 3).unwrap();
     let o = b.order(&id).unwrap();
     assert_eq!((o.status, o.updated_at), (Status::Cancelled, T0 + 3));
-    assert!(!b.on_trade("SMPL", c(100), T0).changed);
+    assert!(!b.on_trade("SMPL", c(100), ANY, T0).changed);
 }
 
 // --- positions and P&L ---------------------------------------------------------------------
 
 fn fill_market(b: &mut Broker, side: Side, qty: i64, cents: i64) {
+    // Far enough apart that earlier prints say nothing about this one's bid and ask.
+    let t = T0 + b.seq() as i64 * 60_000;
     place(b, order(side, OrderType::Market, qty));
-    assert_eq!(b.on_trade("SMPL", c(cents), T0).fills.len(), 1);
+    assert_eq!(b.on_trade("SMPL", c(cents), ANY, t).fills.len(), 1);
 }
 
 #[test]
@@ -598,7 +608,10 @@ fn reset_is_a_flat_account_with_no_orders_and_ids_keep_counting() {
     assert_eq!(b.realized(), 0);
     assert!(b.orders().is_empty());
     assert_eq!(b.positions().count(), 0);
-    assert!(!b.on_trade("SMPL", c(1), T0).changed, "old orders are gone");
+    assert!(
+        !b.on_trade("SMPL", c(1), ANY, T0).changed,
+        "old orders are gone"
+    );
     assert_eq!(place(&mut b, limit(Side::Buy, 1, c(100))), "o-4");
 }
 
@@ -608,12 +621,12 @@ fn seq_moves_only_on_change() {
     assert_eq!(b.seq(), 0);
     place(&mut b, limit(Side::Buy, 1, c(100)));
     assert_eq!(b.seq(), 1);
-    b.on_trade("SMPL", c(200), T0);
-    b.on_trade("FXLO", c(50), T0);
+    b.on_trade("SMPL", c(200), ANY, T0);
+    b.on_trade("FXLO", c(50), ANY, T0);
     assert_eq!(b.seq(), 1);
     let _ = b.cancel("o-9", T0);
     assert_eq!(b.seq(), 1);
-    b.on_trade("SMPL", c(99), T0);
+    b.on_trade("SMPL", c(99), ANY, T0);
     assert_eq!(b.seq(), 2);
 }
 
@@ -624,7 +637,7 @@ fn deterministic_for_the_same_inputs() {
         place(&mut b, stop_limit(Side::Buy, 10, c(310), c(320)));
         place(&mut b, limit(Side::Sell, 5, c(330)));
         for (i, p) in [300, 305, 311, 318, 331, 325].into_iter().enumerate() {
-            b.on_trade("SMPL", c(p), T0 + i as i64);
+            b.on_trade("SMPL", c(p), ANY, T0 + i as i64);
         }
         serde_json::to_string(&b.state()).unwrap()
     };
@@ -647,7 +660,9 @@ fn state_json_matches_the_contract() {
         v,
         json!({
             "type": "paper.state", "simulated": true, "broker": "simulator", "seq": 1,
-            "account": {"startingCash": 100000.0, "cash": 100000.0, "realizedPnl": 0.0},
+            "account": {"startingCash": 100000.0, "cash": 100000.0, "realizedPnl": 0.0,
+                        "buyingPower": 99662.0},
+            "notice": null,
             "orders": [{
                 "id": "o-1", "clientOrderId": "c-1697", "symbol": "SMPL", "side": "buy",
                 "orderType": "limit", "qty": 100, "filledQty": 0, "avgFillPrice": null,
@@ -659,7 +674,7 @@ fn state_json_matches_the_contract() {
             "fills": []
         })
     );
-    let out = b.on_trade("SMPL", c(337), T0 + 12_345);
+    let out = b.on_trade("SMPL", c(337), ANY, T0 + 12_345);
     let fill = serde_json::to_value(wire::PaperFill::from(&out.fills[0])).unwrap();
     assert_eq!(
         fill,
@@ -858,9 +873,9 @@ fn pending_exits_neither_fill_nor_trigger_before_the_entry_fills() {
     let (e, tp, sl) = place_bracket(&mut b, limit(Side::Buy, 100, c(338)), c(350), c(331));
     // Through the take-profit, then a touch of the entry: neither fills the buy limit 3.38, and
     // the exits do not react to either.
-    assert!(!b.on_trade("SMPL", c(360), T0).changed);
+    assert!(!b.on_trade("SMPL", c(360), ANY, T0).changed);
     assert!(
-        !b.on_trade("SMPL", c(338), T0).changed,
+        !b.on_trade("SMPL", c(338), ANY, T0).changed,
         "touch of the entry"
     );
     assert_eq!(
@@ -874,7 +889,7 @@ fn exits_open_on_the_entry_fill_but_never_fill_on_that_same_trade() {
     // Long: a print at 3.20 fills the buy limit 3.38 and is through the 3.31 stop-loss.
     let mut b = Broker::new();
     let (e, tp, sl) = place_bracket(&mut b, limit(Side::Buy, 100, c(338)), c(350), c(331));
-    let out = b.on_trade("SMPL", c(320), T0 + 1);
+    let out = b.on_trade("SMPL", c(320), ANY, T0 + 1);
     assert_eq!(out.fills.len(), 1, "only the entry");
     assert_eq!(
         statuses(&b, [&e, &tp, &sl]),
@@ -882,7 +897,7 @@ fn exits_open_on_the_entry_fill_but_never_fill_on_that_same_trade() {
     );
     assert_eq!(b.order(&tp).unwrap().updated_at, T0 + 1);
     // From the next trade the stop-loss is live: 3.25 <= 3.31 fills it at the print.
-    let out = b.on_trade("SMPL", c(325), T0 + 2);
+    let out = b.on_trade("SMPL", c(325), ANY, T0 + 60_000);
     assert_eq!(out.fills.len(), 1);
     assert_eq!(out.fills[0].order_num, 3);
     assert_eq!(out.fills[0].price, c(325));
@@ -895,10 +910,10 @@ fn exits_open_on_the_entry_fill_but_never_fill_on_that_same_trade() {
     // A buy stop entry gapping through the take-profit: the exit waits for the next print.
     let mut b = Broker::new();
     let (e, tp, sl) = place_bracket(&mut b, stop(Side::Buy, 100, c(340)), c(350), c(331));
-    let out = b.on_trade("SMPL", c(360), T0);
+    let out = b.on_trade("SMPL", c(360), ANY, T0);
     assert_eq!(out.fills.len(), 1);
     assert_eq!(statuses(&b, [&e, &tp, &sl])[1], Status::Open);
-    let out = b.on_trade("SMPL", c(355), T0 + 1);
+    let out = b.on_trade("SMPL", c(355), ANY, T0 + 1);
     assert_eq!(
         (out.fills[0].order_num, out.fills[0].price),
         (2, c(350)),
@@ -914,12 +929,12 @@ fn exits_open_on_the_entry_fill_but_never_fill_on_that_same_trade() {
         c(380),
         c(420),
     );
-    assert_eq!(b.on_trade("SMPL", c(370), T0).fills.len(), 1);
+    assert_eq!(b.on_trade("SMPL", c(370), ANY, T0).fills.len(), 1);
     assert_eq!(
         statuses(&b, [&e, &tp, &sl]),
         [Status::Filled, Status::Open, Status::Open]
     );
-    assert_eq!(b.on_trade("SMPL", c(379), T0).fills[0].price, c(380));
+    assert_eq!(b.on_trade("SMPL", c(379), ANY, T0).fills[0].price, c(380));
     assert_eq!(
         statuses(&b, [&e, &tp, &sl]),
         [Status::Filled, Status::Filled, Status::Cancelled]
@@ -936,8 +951,8 @@ fn either_exit_filling_cancels_the_other() {
         let mut b = Broker::new();
         let mkt = order(side, OrderType::Market, 5);
         let (_, tp, sl) = place_bracket(&mut b, mkt.clone(), c(tp_px), c(sl_px));
-        b.on_trade("SMPL", c(340), T0);
-        let out = b.on_trade("SMPL", c(tp_hit), T0 + 7);
+        b.on_trade("SMPL", c(340), ANY, T0);
+        let out = b.on_trade("SMPL", c(tp_hit), ANY, T0 + 7);
         assert_eq!(out.fills.len(), 1);
         let sib = b.order(&sl).unwrap();
         assert_eq!(
@@ -951,13 +966,16 @@ fn either_exit_filling_cancels_the_other() {
             "{side:?}"
         );
         assert!(b.position("SMPL").is_none());
-        assert!(!b.on_trade("SMPL", c(sl_hit), T0).changed, "nothing left");
+        assert!(
+            !b.on_trade("SMPL", c(sl_hit), ANY, T0).changed,
+            "nothing left"
+        );
 
         // Stop-loss side.
         let mut b = Broker::new();
         let (_, tp, sl) = place_bracket(&mut b, mkt, c(tp_px), c(sl_px));
-        b.on_trade("SMPL", c(340), T0);
-        assert_eq!(b.on_trade("SMPL", c(sl_hit), T0).fills.len(), 1);
+        b.on_trade("SMPL", c(340), ANY, T0);
+        assert_eq!(b.on_trade("SMPL", c(sl_hit), ANY, T0).fills.len(), 1);
         assert_eq!(
             (status(&b, &tp), status(&b, &sl)),
             (Status::Cancelled, Status::Filled),
@@ -978,7 +996,7 @@ fn cancelling_the_entry_cancels_its_pending_exits() {
     assert_eq!(statuses(&b, [&e, &tp, &sl]), [Status::Cancelled; 3]);
     assert_eq!(b.order(&sl).unwrap().updated_at, T0 + 4);
     assert_eq!(status(&b, &other), Status::Open, "unrelated orders stay");
-    let out = b.on_trade("SMPL", c(99), T0);
+    let out = b.on_trade("SMPL", c(99), ANY, T0);
     assert_eq!(out.fills.len(), 1, "only the unrelated limit");
 
     // Also once a stop-limit entry has triggered (still unfilled, exits still pending).
@@ -989,7 +1007,7 @@ fn cancelling_the_entry_cancels_its_pending_exits() {
         c(280),
         c(310),
     );
-    b.on_trade("SMPL", c(300), T0);
+    b.on_trade("SMPL", c(300), ANY, T0);
     assert_eq!(
         statuses(&b, [&e, &tp, &sl]),
         [Status::Triggered, Status::Pending, Status::Pending]
@@ -1008,26 +1026,26 @@ fn cancelling_one_exit_leaves_the_other_working_and_unlinked() {
         statuses(&b, [&e, &tp, &sl]),
         [Status::Open, Status::Cancelled, Status::Pending]
     );
-    b.on_trade("SMPL", c(337), T0);
+    b.on_trade("SMPL", c(337), ANY, T0);
     assert_eq!(status(&b, &sl), Status::Open);
     assert_eq!(b.order(&sl).unwrap().oco_group, Some(1), "group kept");
-    assert_eq!(b.on_trade("SMPL", c(330), T0).fills[0].order_num, 3);
+    assert_eq!(b.on_trade("SMPL", c(330), ANY, T0).fills[0].order_num, 3);
 
     // While open: cancelling the stop-loss leaves the take-profit open.
     let mut b = Broker::new();
     let mkt = order(Side::Buy, OrderType::Market, 1);
     let (e, tp, sl) = place_bracket(&mut b, mkt, c(350), c(331));
-    b.on_trade("SMPL", c(340), T0);
+    b.on_trade("SMPL", c(340), ANY, T0);
     b.cancel(&sl, T0).unwrap();
     assert_eq!(
         statuses(&b, [&e, &tp, &sl]),
         [Status::Filled, Status::Open, Status::Cancelled]
     );
     assert!(
-        b.on_trade("SMPL", c(300), T0).fills.is_empty(),
+        b.on_trade("SMPL", c(300), ANY, T0).fills.is_empty(),
         "no stop any more"
     );
-    assert_eq!(b.on_trade("SMPL", c(351), T0).fills[0].order_num, 2);
+    assert_eq!(b.on_trade("SMPL", c(351), ANY, T0).fills[0].order_num, 2);
 }
 
 #[test]
@@ -1177,7 +1195,7 @@ fn modify_inside_a_bracket_must_keep_it_in_order() {
     b.modify(&tp, set_limit(c(346)), T0).unwrap();
 
     // Once the entry filled it no longer bounds the exits; the sibling still does.
-    b.on_trade("SMPL", c(340), T0);
+    b.on_trade("SMPL", c(340), ANY, T0);
     assert_eq!(status(&b, &tp), Status::Open);
     b.modify(&tp, set_limit(c(335)), T0).unwrap();
     assert_eq!(b.modify(&sl, set_stop(c(335)), T0), bb);
@@ -1212,7 +1230,7 @@ fn retention_never_drops_a_bracket_still_working() {
         [Status::Open, Status::Pending, Status::Pending]
     );
     // An exit outlives its aged-out entry: parentId may then name an order no longer listed.
-    b.on_trade("SMPL", c(99), T0);
+    b.on_trade("SMPL", c(99), ANY, T0);
     for _ in 0..(FINISHED_RETAINED + 10) {
         place(&mut b, order(Side::Buy, OrderType::Market, 0));
     }
@@ -1229,7 +1247,7 @@ fn reset_clears_brackets_and_groups_keep_counting() {
     place_bracket(&mut b, limit(Side::Buy, 1, c(338)), c(350), c(331));
     b.reset();
     assert!(b.orders().is_empty());
-    assert!(!b.on_trade("SMPL", c(300), T0).changed);
+    assert!(!b.on_trade("SMPL", c(300), ANY, T0).changed);
     let (e, ..) = place_bracket(&mut b, limit(Side::Buy, 1, c(338)), c(350), c(331));
     assert_eq!(e, "o-4");
     assert_eq!(
@@ -1341,7 +1359,7 @@ fn fills_history_keeps_the_last_200_oldest_first_with_roles() {
     let mut b = Broker::new();
     for i in 0..(FILLS_RETAINED as i64 + 5) {
         place(&mut b, order(Side::Buy, OrderType::Market, 1));
-        assert_eq!(b.on_trade("SMPL", c(300 + i), T0 + i).fills.len(), 1);
+        assert_eq!(b.on_trade("SMPL", c(300 + i), ANY, T0 + i).fills.len(), 1);
     }
     let fills: Vec<_> = b.fills().collect();
     assert_eq!(fills.len(), FILLS_RETAINED);
@@ -1365,8 +1383,8 @@ fn fills_history_keeps_the_last_200_oldest_first_with_roles() {
 fn fills_history_carries_the_bracket_role() {
     let mut b = Broker::new();
     let (e, tp, _sl) = place_bracket(&mut b, limit(Side::Buy, 100, c(338)), c(350), c(331));
-    assert_eq!(b.on_trade("SMPL", c(337), T0 + 1).fills.len(), 1); // entry
-    assert_eq!(b.on_trade("SMPL", c(351), T0 + 2).fills.len(), 1); // take-profit
+    assert_eq!(b.on_trade("SMPL", c(337), ANY, T0 + 1).fills.len(), 1); // entry
+    assert_eq!(b.on_trade("SMPL", c(351), ANY, T0 + 2).fills.len(), 1); // take-profit
     let v = serde_json::to_value(b.state()).unwrap();
     assert_eq!(
         v["fills"],
@@ -1389,7 +1407,7 @@ fn fills_history_carries_the_bracket_role() {
 fn reset_clears_the_fill_history() {
     let mut b = Broker::new();
     place(&mut b, order(Side::Buy, OrderType::Market, 10));
-    b.on_trade("SMPL", c(338), T0);
+    b.on_trade("SMPL", c(338), ANY, T0);
     assert_eq!(b.fills().count(), 1);
     b.reset();
     assert_eq!(b.fills().count(), 0);
@@ -1402,7 +1420,7 @@ fn legacy_fill_and_unknown_placement_metadata_are_not_reconstructed() {
     let id = b.place(stop(Side::Buy, 100, c(350)), 0, known);
     // Represents an order whose optional creation sequence was never recorded.
     b.working[0].placed_seq = None;
-    let out = b.on_trade("SMPL", c(350), T0);
+    let out = b.on_trade("SMPL", c(350), ANY, T0);
     let audit = out.fills[0].audit.as_ref().unwrap();
     assert_eq!(
         audit.created_at, None,
@@ -1427,4 +1445,266 @@ fn legacy_fill_and_unknown_placement_metadata_are_not_reconstructed() {
     let restored: wire::FillWire = serde_json::from_value(state["fills"][0].clone()).unwrap();
     assert_eq!(restored.audit, None);
     assert_eq!(serde_json::to_value(restored).unwrap(), state["fills"][0]);
+}
+
+// --- realism (owner, 2026-12-26) -----------------------------------------------------------
+
+fn cash(b: &Broker) -> f64 {
+    dollars(b.available())
+}
+
+/// The audit's case: $3.56M of a $2-3 stock on a $100,000 account.
+#[test]
+fn an_order_bigger_than_the_cash_is_rejected() {
+    let mut b = Broker::new();
+    b.on_trade("SMPL", c(356), 100, T0);
+    let id = place(&mut b, order(Side::Buy, OrderType::Market, 1_000_000));
+    let o = b.order(&id).unwrap();
+    assert_eq!(o.status, Status::Rejected);
+    assert_eq!(o.reject_reason, Some(RejectReason::InsufficientBuyingPower));
+    // Priced orders are judged at their own price; exactly all the cash is fine.
+    let id = place(&mut b, limit(Side::Buy, 25_000, c(400)));
+    assert_eq!(status(&b, &id), Status::Open);
+    assert_eq!(cash(&b), 0.0);
+    // It reserves the cash until it is cancelled.
+    assert_eq!(
+        reject(&mut b, limit(Side::Buy, 1, c(100))),
+        Some(RejectReason::InsufficientBuyingPower)
+    );
+    b.cancel(&id, T0).unwrap();
+    assert_eq!(cash(&b), 100_000.0);
+}
+
+#[test]
+fn a_market_order_with_no_price_yet_stops_where_the_cash_runs_out() {
+    let mut b = Broker::new();
+    let id = place(&mut b, order(Side::Buy, OrderType::Market, 30_000));
+    let out = b.on_trade("SMPL", c(400), ANY, T0);
+    assert_eq!(out.fills[0].qty, 25_000);
+    let o = b.order(&id).unwrap();
+    assert_eq!(
+        (o.status, o.filled_qty, o.reject_reason),
+        (
+            Status::Cancelled,
+            25_000,
+            Some(RejectReason::InsufficientBuyingPower)
+        )
+    );
+    assert_eq!(out.finished[0].qty, 25_000);
+    assert_eq!(dollars(b.cash()), 0.0);
+}
+
+#[test]
+fn closing_never_needs_cash_and_shorts_use_it_like_longs() {
+    let mut b = Broker::new();
+    fill_market(&mut b, Side::Buy, 25_000, 400);
+    assert_eq!(cash(&b), 0.0);
+    fill_market(&mut b, Side::Sell, 25_000, 400);
+    assert_eq!(cash(&b), 100_000.0);
+    // Short sale proceeds are not spendable, and the short itself uses the cash.
+    fill_market(&mut b, Side::Sell, 10_000, 400);
+    assert_eq!(dollars(b.cash()), 140_000.0);
+    assert_eq!(cash(&b), 60_000.0);
+    assert_eq!(
+        reject(&mut b, limit(Side::Sell, 20_000, c(400))),
+        Some(RejectReason::InsufficientBuyingPower)
+    );
+    // Covering at any price goes through.
+    fill_market(&mut b, Side::Buy, 10_000, 900);
+    assert_eq!(cash(&b), 50_000.0);
+}
+
+#[test]
+fn a_modify_past_the_cash_is_refused_and_one_that_costs_less_is_not() {
+    let mut b = Broker::new();
+    let id = place(&mut b, limit(Side::Buy, 20_000, c(400)));
+    let qty = |q| Modify {
+        qty: Some(q),
+        ..Modify::default()
+    };
+    assert_eq!(
+        b.modify(&id, qty(30_000), T0),
+        Err(CommandError::Invalid(RejectReason::InsufficientBuyingPower))
+    );
+    b.modify(&id, qty(25_000), T0).unwrap();
+    b.modify(&id, qty(10_000), T0).unwrap();
+    assert_eq!(cash(&b), 60_000.0);
+}
+
+#[test]
+fn a_market_order_pays_the_quoted_spread() {
+    // $2.30 bid, $2.40 ask: the last print was in the middle.
+    let mut b = Broker::new();
+    b.set_spread("SMPL", Some(0.10 / 2.35));
+    place(&mut b, order(Side::Buy, OrderType::Market, 1000));
+    assert_eq!(b.on_trade("SMPL", c(235), ANY, T0).fills[0].price, c(240));
+    place(&mut b, order(Side::Sell, OrderType::Market, 1000));
+    assert_eq!(b.on_trade("SMPL", c(235), ANY, T0).fills[0].price, c(230));
+    assert_eq!(dollars(b.realized()), -100.0, "the price never moved");
+}
+
+#[test]
+fn without_a_quote_the_recent_prints_show_the_spread() {
+    let mut b = Broker::new();
+    b.on_trade("SMPL", c(240), 100, T0);
+    b.on_trade("SMPL", c(230), 100, T0 + 1);
+    place(&mut b, order(Side::Buy, OrderType::Market, 10));
+    let out = b.on_trade("SMPL", c(230), 100, T0 + 2);
+    assert_eq!(out.fills[0].price, c(240), "that print was at the bid");
+    // Old prints say nothing about now.
+    place(&mut b, order(Side::Buy, OrderType::Market, 10));
+    let out = b.on_trade("SMPL", c(230), 100, T0 + 60_000);
+    assert_eq!(out.fills[0].price, c(230));
+}
+
+#[test]
+fn a_fill_is_never_better_than_the_print_and_never_at_zero() {
+    let mut b = Broker::new();
+    b.set_spread("SMPL", Some(0.9));
+    let odd = Price::from_micros(100);
+    place(&mut b, order(Side::Buy, OrderType::Market, 10));
+    b.on_trade("SMPL", odd, ANY, T0);
+    place(&mut b, order(Side::Sell, OrderType::Market, 10));
+    let out = b.on_trade("SMPL", odd, ANY, T0);
+    assert!(out.fills[0].price.is_positive() && out.fills[0].price <= odd);
+    // A nonsense spread is no spread.
+    for bad in [f64::NAN, -0.1, 1.0] {
+        b.set_spread("SMPL", Some(bad));
+        assert_eq!(b.tape["SMPL"].spread, None);
+    }
+}
+
+#[test]
+fn a_big_order_fills_over_the_prints_and_is_one_record() {
+    let mut b = Broker::new();
+    let id = place(&mut b, order(Side::Buy, OrderType::Market, 1000));
+    let out = b.on_trade("SMPL", c(300), 300, T0);
+    assert_eq!((out.fills[0].qty, out.finished.len()), (300, 0));
+    let o = b.order(&id).unwrap();
+    assert_eq!((o.status, o.filled_qty), (Status::Open, 300));
+    assert_eq!(b.position("SMPL").unwrap().qty, 300);
+    // Another stock's prints are not this one's shares.
+    assert!(!b.on_trade("FXLO", c(300), ANY, T0).changed);
+    let out = b.on_trade("SMPL", c(310), 5_000, T0 + 60_000);
+    assert_eq!(out.fills[0].qty, 700);
+    let whole = &out.finished[0];
+    assert_eq!((whole.qty, whole.price), (1000, c(307)));
+    assert_eq!(b.fills().count(), 1);
+    assert_eq!(b.order(&id).unwrap().avg_fill_price, Some(c(307)));
+    assert_eq!(dollars(b.cash()), 100_000.0 - 900.0 - 2170.0);
+}
+
+#[test]
+fn two_orders_share_one_prints_shares() {
+    let mut b = Broker::new();
+    place(&mut b, order(Side::Buy, OrderType::Market, 80));
+    place(&mut b, order(Side::Buy, OrderType::Market, 80));
+    let got: Vec<i64> = b
+        .on_trade("SMPL", c(300), 100, T0)
+        .fills
+        .iter()
+        .map(|f| f.qty)
+        .collect();
+    assert_eq!(got, [80, 20]);
+}
+
+#[test]
+fn a_hit_stop_keeps_selling_even_when_the_price_comes_back() {
+    let mut b = Broker::new();
+    fill_market(&mut b, Side::Buy, 1000, 300);
+    let t = T0 + 3_600_000;
+    let id = b.place(stop(Side::Sell, 1000, c(290)), t, known);
+    b.on_trade("SMPL", c(290), 100, t);
+    assert_eq!(status(&b, &id), Status::Triggered);
+    let out = b.on_trade("SMPL", c(299), ANY, t + 60_000);
+    assert_eq!((out.fills[0].qty, out.fills[0].price), (900, c(299)));
+    assert!(b.position("SMPL").is_none());
+}
+
+/// However a bracket's fills are split, the exits close what the entry bought: never flat with an
+/// exit working, never a position the other way.
+#[test]
+fn a_part_filled_bracket_is_protected_and_ends_flat() {
+    let new = || {
+        let mut b = Broker::new();
+        let ids = place_bracket(
+            &mut b,
+            order(Side::Buy, OrderType::Market, 1000),
+            c(350),
+            c(290),
+        );
+        b.on_trade("SMPL", c(300), 400, T0);
+        (b, ids)
+    };
+    // The stop is live for the 400 already bought, and hitting it ends the entry.
+    let (mut b, (e, tp, sl)) = new();
+    assert_eq!(
+        statuses(&b, [&e, &tp, &sl]),
+        [Status::Open, Status::Open, Status::Open]
+    );
+    // This print also reaches the still-buying entry first: 50 more, then 50 of the stop.
+    b.on_trade("SMPL", c(289), 100, T0 + 60_000);
+    b.on_trade("SMPL", c(288), ANY, T0 + 120_000);
+    assert!(b.position("SMPL").is_none(), "{:?}", b.positions);
+    assert!(b.orders().iter().all(|o| !o.status.is_working()));
+
+    // Cancelling the rest of the entry keeps the exits, for the 400.
+    let (mut b, (e, tp, sl)) = new();
+    b.cancel(&e, T0).unwrap();
+    assert_eq!(
+        statuses(&b, [&e, &tp, &sl]),
+        [Status::Cancelled, Status::Open, Status::Open]
+    );
+    assert_eq!(b.order(&sl).unwrap().qty, 400);
+    // The target sells 150, then the stop protects the other 250.
+    b.on_trade("SMPL", c(351), 150, T0 + 1);
+    assert_eq!(b.order(&sl).unwrap().qty, 250);
+    assert_eq!(status(&b, &tp), Status::Open);
+    let out = b.on_trade("SMPL", c(280), ANY, T0 + 60_000);
+    assert_eq!(out.fills[0].qty, 250);
+    assert!(b.position("SMPL").is_none());
+    assert_eq!(
+        statuses(&b, [&e, &tp, &sl]),
+        [Status::Cancelled, Status::Cancelled, Status::Filled]
+    );
+}
+
+/// Random prints and sizes against random brackets: the invariants above, and the money adds up.
+#[test]
+fn random_brackets_never_flip_overspend_or_lose_money_to_rounding() {
+    let mut x: u64 = 0x9e37_79b9;
+    let mut rnd = move |n: u64| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x % n
+    };
+    for round in 0..400 {
+        let mut b = Broker::new();
+        let long = rnd(2) == 0;
+        let side = if long { Side::Buy } else { Side::Sell };
+        b.set_spread("SMPL", (rnd(2) == 0).then(|| rnd(500) as f64 / 10_000.0));
+        let qty = 1 + rnd(40_000) as i64;
+        let (tp, sl) = if long { (320, 280) } else { (280, 320) };
+        let (e, _, _) = place_bracket(&mut b, order(side, OrderType::Market, qty), c(tp), c(sl));
+        let mut t = T0;
+        for step in 0..300 {
+            t += rnd(4_000) as i64;
+            let out = b.on_trade("SMPL", c(270 + rnd(60) as i64), 1 + rnd(3_000), t);
+            if step == 5 && rnd(3) == 0 {
+                let _ = b.cancel(&e, t);
+            }
+            let held = b.position("SMPL").map_or(0, |p| p.qty);
+            assert!(if long { held >= 0 } else { held <= 0 }, "round {round}");
+            assert!(
+                b.cash() >= 0,
+                "round {round}: spent more than the account has"
+            );
+            assert!(out.fills.iter().all(|f| f.qty > 0));
+        }
+        let working = b.orders().iter().any(|o| o.status.is_working());
+        let held = b.position("SMPL").is_some();
+        assert!(!held && !working, "round {round}: {held} {working}");
+        assert_eq!(b.cash() - STARTING_CASH_MICROS, b.realized());
+    }
 }

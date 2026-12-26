@@ -107,6 +107,12 @@ pub struct Device {
     pub ross_trigger: bool,
     #[serde(default)]
     pub signals_trigger: bool,
+    /// The two switches above were set by an app that knows "At trigger" left the phone (owner,
+    /// 2026-12-26: 2,981 of 9,810 pushes, 12.7 % of them worked). Without it a stored or sent "on"
+    /// predates that decision and does not count; the updated app shows them off, and turning one
+    /// on there works as always.
+    #[serde(default)]
+    pub trigger_choice: bool,
     /// A Halt watcher gauge appearing: off.
     #[serde(default)]
     pub halt_watch: bool,
@@ -190,8 +196,8 @@ impl Device {
             follow_up: self.runners_follow_up,
             ross_crossing: self.ross_crossing,
             signals_crossing: self.signals_crossing,
-            ross_trigger: self.ross_trigger,
-            signals_trigger: self.signals_trigger,
+            ross_trigger: self.ross_trigger && self.trigger_choice,
+            signals_trigger: self.signals_trigger && self.trigger_choice,
             halt: self.halt_watch,
             pullback: self.runners_pullback,
             halted: self.halted,
@@ -278,6 +284,8 @@ pub struct RunnersOptIn {
     pub signals_crossing: Option<bool>,
     pub ross_trigger: Option<bool>,
     pub signals_trigger: Option<bool>,
+    /// Device::trigger_choice; absent (an older app) = false.
+    pub trigger_choice: Option<bool>,
     pub halt: Option<bool>,
     pub pullback: Option<bool>,
     /// The phone has the drawing tone channels (Device::drawing_tones); None = unchanged.
@@ -329,6 +337,9 @@ pub struct MoreOptIn {
     pub ross_trigger: Option<bool>,
     #[serde(default)]
     pub signals_trigger: Option<bool>,
+    /// A phone's `triggerChoice` (Device::trigger_choice); ignored for a desk.
+    #[serde(default)]
+    pub trigger_choice: Option<bool>,
     #[serde(default, alias = "haltWatch")]
     pub halt: Option<bool>,
     /// "Pullback setting up" (the phone spells it `runnersPullback`, the desk `pullback`).
@@ -402,6 +413,7 @@ impl MoreOptIn {
             signals_crossing: self.signals_crossing,
             ross_trigger: self.ross_trigger,
             signals_trigger: self.signals_trigger,
+            trigger_choice: self.trigger_choice,
             halt: self.halt,
             pullback: self.pullback,
             drawing_tones: self.drawing_tones,
@@ -614,6 +626,7 @@ impl Devices {
             signals_crossing,
             ross_trigger,
             signals_trigger,
+            trigger_choice: runners.trigger_choice.unwrap_or(false),
             halt_watch,
             runners_pullback,
             drawing_tones,
@@ -1255,6 +1268,47 @@ mod tests {
     /// trigger" and the Halt watcher off, for a new phone AND a record saved before they existed;
     /// an older app's register keeps what the phone chose; a Ross crossing on both panels
     /// reaches a phone through either switch.
+    #[test]
+    fn at_trigger_left_the_phone_until_it_is_chosen_again() {
+        use crate::rocket::{Notice, NoticeKind as K};
+        // The owner's phone as it is stored today, and as his app registers until it updates: on.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(FILE),
+            r#"[{"token":"ExponentPushToken[old]","registeredAt":1,"signalsTrigger":true,"rossTrigger":true}]"#,
+        )
+        .unwrap();
+        let mut d = Devices::open(dir.path());
+        let wanted = |d: &Devices| {
+            [K::RossTrigger, K::SignalsTrigger]
+                .map(|k| d.runner_tokens(&Notice::test(k, "A")).len())
+        };
+        assert_eq!(wanted(&d), [0, 0]);
+        let mut register = |json: &str| {
+            let more: MoreOptIn = serde_json::from_str(json).unwrap();
+            let o = more.with(RunnersOptIn::default());
+            assert!(d.register("ExponentPushToken[old]", "android", "Fold", 2, o));
+            wanted(&d)
+        };
+        assert_eq!(
+            register(r#"{"signalsTrigger":true,"rossTrigger":true}"#),
+            [0, 0]
+        );
+        // The updated app: its switches mean what they show.
+        assert_eq!(
+            register(r#"{"signalsTrigger":true,"rossTrigger":false,"triggerChoice":true}"#),
+            [0, 1]
+        );
+        let again = Devices::open(dir.path());
+        assert_eq!(wanted(&again), [0, 1], "kept across a restart");
+        // The desktop and web switches never went through this.
+        let desk = super::super::DeskKinds::from_opt_in(RunnersOptIn {
+            signals_trigger: Some(true),
+            ..Default::default()
+        });
+        assert!(desk.wants(&Notice::test(K::SignalsTrigger, "A")));
+    }
+
     #[test]
     fn panel_opt_ins_defaults_and_old_records() {
         use crate::rocket::{CueNotice, Notice, NoticeDetail, NoticeKind as K};

@@ -961,6 +961,8 @@ export interface PushRegisterMessage {
   rossTrigger?: boolean;
   /** The same for the Signals panel (server default off). */
   signalsTrigger?: boolean;
+  /** The "At trigger" switches were chosen after they left the phone (2026-12-26); without it they count as off. */
+  triggerChoice?: boolean;
   /** Pushes when the Halt watcher's gauge appears for a stock (server default off). */
   haltWatch?: boolean;
   /** Pushes when a Runners or Ross stock's pullback sets up, then crosses its trigger (server default on). */

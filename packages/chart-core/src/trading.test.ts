@@ -1,3 +1,4 @@
+import { orderLabel } from "./trading.ts";
 import { describe, expect, test } from "bun:test";
 import { computeChartModel, type ChartState } from "./layout.ts";
 import { defaultViewport, priceY } from "./scale.ts";
@@ -98,6 +99,11 @@ describe("bracket orders", () => {
     expect(list.some((p) => p.kind === "line" && p.stroke.startsWith("rgba("))).toBe(true);
   });
 
+  test("an order filling over many prints shows how much it has", () => {
+    expect(orderLabel(entry)).not.toContain("/");
+    expect(orderLabel({ ...entry, qty: 1000, filledQty: 300 })).toContain("300/");
+  });
+
   test("two working exits of one group get an OCO link; one alone does not", () => {
     const both = layoutTrading(model, { orders: [{ ...tp, status: "open" }, { ...sl, status: "open" }], position: null, last: null }, DEFAULT_CHART_THEME);
     expect(both.some((p) => p.kind === "text" && p.text === "OCO")).toBe(true);
@@ -118,8 +124,9 @@ describe("account (simulator vs Alpaca paper)", () => {
     expect(brokerLabel("simulator")).toBe("Simulator");
   });
 
-  test("buying power only for Alpaca paper", () => {
-    expect(buyingPower({ ...base, simulated: true, account: { ...base.account, buyingPower: 5 } })).toBeNull();
+  test("buying power whenever the server sends it", () => {
+    expect(buyingPower({ ...base, simulated: true })).toBeNull();
+    expect(buyingPower({ ...base, simulated: true, account: { ...base.account, buyingPower: 5 } })).toBe(5);
     expect(buyingPower({ ...base, simulated: false, broker: "alpaca_paper", account: { ...base.account, buyingPower: 5 } })).toBe(5);
   });
 

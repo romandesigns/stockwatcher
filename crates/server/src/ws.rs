@@ -349,7 +349,7 @@
 //! - server `alert.fired {event, phoneToday}` and `alert.held {event}` as they happen, to EVERY
 //!   connection; `alert.updated {event}` when a recorded event changes (a phone push that failed
 //!   after it was recorded); `alerts.status {phoneToday, phoneBudget, devices, dropped}`.
-//! - client `push.register {token, platform?, name?, runnersNew?, runnersBreakout?, runnersBurst?, runnersRunning?, runnersRun?, runnersFast?, runnersShelf?, runnersFollowUp?, rossCrossing?, signalsCrossing?, rossTrigger?, signalsTrigger?, haltWatch?, halted?, resumed?, haltedSound?, resumedSound?, haltSounds?, n1Shadow?, f1u?, haltBull?, resumedUp?, xFloat?, xGap?, xCtx?, modelPick?, vwapReclaim?, levelBreak?}`: this
+//! - client `push.register {token, platform?, name?, runnersNew?, runnersBreakout?, runnersBurst?, runnersRunning?, runnersRun?, runnersFast?, runnersShelf?, runnersFollowUp?, rossCrossing?, signalsCrossing?, rossTrigger?, signalsTrigger?, triggerChoice?, haltWatch?, halted?, resumed?, haltedSound?, resumedSound?, haltSounds?, n1Shadow?, f1u?, haltBull?, resumedUp?, xFloat?, xGap?, xCtx?, modelPick?, vwapReclaim?, levelBreak?}`: this
 //!   phone's Expo push token, kept by the server for phone notifications and never sent to other
 //!   clients, with its Runners push opt-ins (crate::alerts::runners; an absent one keeps what the
 //!   phone had; for a new phone breakouts off, the rest on); a malformed token gets
@@ -2597,7 +2597,7 @@ async fn session(mut socket: WebSocket, state: AppState) {
                                 tokio::spawn(async move { route.place(cmd).await });
                             }
                             None => {
-                                market.paper_place(cmd);
+                                market.paper_submit(cmd);
                             }
                         }
                         None

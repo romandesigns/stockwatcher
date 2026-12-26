@@ -91,6 +91,13 @@
 //!   stock-days that went on to gain 20 % is lost without them. Its bursts, runs, halts and model
 //!   picks still ring, and every one stays on the panels and in the ledger.
 //!
+//!   On the phone only, after those: a spread of 5 % or more at the alert ([`wide_held`]) ->
+//!   `wide_spread` (owner, 2026-12-26). Bought at the ask and sold at the bid those lost about 8 %
+//!   (5-10 %) and 19 % (wider) each over the same 9,810 pushes. It has a price: of 486 stock-days
+//!   that ran 20 % within half an hour of an alert, 20 no longer reach the phone at all and 124
+//!   reach it later (median 13 minutes). The desktop, web, panels and ledger keep every one, and a
+//!   held one does not count as sent, so the stock's next alert at a normal spread rings.
+//!
 //!   None of these looks at the anti-spike guard (`super::spike`): "Warn on sudden spikes"
 //!   (`alerts.prefs` `warnSpikes`, default on) only marks a notice, it holds nothing (owner,
 //!   2026-11-28; a phone hold `spike` was built first and never shipped).
@@ -187,6 +194,14 @@ pub enum Hold {
     Grouped,
     /// A setup alert on an exchange-traded fund ([`fund_held`]).
     Fund,
+    /// Phone only: the spread at the alert is as wide as the move it hopes for ([`wide_held`]).
+    WideSpread,
+}
+
+/// Whether the phone stays quiet for a fire-time spread this wide (owner, 2026-12-26; module docs,
+/// "Limits"). An unknown spread is not a wide one.
+pub fn wide_held(spread_bp: Option<i32>) -> bool {
+    spread_bp.is_some_and(|bp| bp >= WIDE_SPREAD_BP)
 }
 
 /// Whether a notice of `kind` is held for an exchange-traded fund (module docs, "Limits").
@@ -217,6 +232,7 @@ impl Hold {
             Hold::Repeat => "repeat",
             Hold::Grouped => "grouped",
             Hold::Fund => "fund",
+            Hold::WideSpread => "wide_spread",
         }
     }
 }

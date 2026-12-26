@@ -277,6 +277,17 @@ async fn serve(config: Config) -> std::io::Result<()> {
     notice_feed.spawn_rollover();
     // Price alerts watch the live market (never replay), with their rules in the same store and
     // Activity + the registered phones under DATA_DIR/alerts.
+    // Alpaca's quotes for the live stream's feed, with the same keys (crate::spread): the fire-time
+    // spread on every Runners notice, and what the order simulator pays, live and in replay. None
+    // without keys or with ALERT_SPREAD=0.
+    let quotes =
+        stockwatcher_server::spread::QuoteSource::from_config(&config.market.provider.live, |k| {
+            std::env::var(k).ok()
+        });
+    if let Some(q) = &quotes {
+        markets.live.set_paper_quotes(q.clone());
+        markets.replay.set_paper_quotes(q.clone());
+    }
     let alerts = stockwatcher_server::alerts::Alerts::start(
         settings.clone(),
         markets.live.clone(),
@@ -285,11 +296,7 @@ async fn serve(config: Config) -> std::io::Result<()> {
         // Every decided notice, beside rocket-watch on the archive (alerts::ledger).
         stockwatcher_server::alerts::ledger::Ledger::start(&config.market.provider.archive.root)
             .with_feed(notice_feed.clone()),
-        // The fire-time bid-ask spread on every Runners notice (crate::spread): Alpaca's quotes for
-        // the live stream's feed, with the same keys; none without keys or with ALERT_SPREAD=0.
-        stockwatcher_server::spread::QuoteSource::from_config(&config.market.provider.live, |k| {
-            std::env::var(k).ok()
-        }),
+        quotes,
     );
     // The Favorites panel's list is a synced setting the server also reads (crate::favorites).
     stockwatcher_server::favorites::follow(

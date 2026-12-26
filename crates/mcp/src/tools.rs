@@ -345,6 +345,13 @@ fn redact(args: &Value) -> Value {
     a
 }
 
+/// Whether a `paper.state` lists the order placed as `client_id`.
+fn has_order(state: &Value, client_id: &str) -> bool {
+    state["orders"]
+        .as_array()
+        .is_some_and(|o| o.iter().any(|o| o["clientOrderId"] == client_id))
+}
+
 /// Why the order a write was about was refused by the broker, if it was. It is found by the
 /// write's client order id or, for a modify, its id; an order placed without one is the newest.
 fn reject_reason(state: &Value, args: &Value) -> Option<String> {
@@ -462,9 +469,14 @@ impl Tools {
     ) -> Result<String, String> {
         let result = async {
             let frame = frame?;
+            // The simulator fetches the stock's quote before it takes an order, so another state
+            // can come first: an order's answer is the state that has it.
+            let own = args["client_order_id"].as_str().map(str::to_owned);
             let got = self
-                .write(mode, frame, Duration::from_secs(5), |f| {
-                    matches!(wire::frame_type(f), "error" | "paper.state")
+                .write(mode, frame, Duration::from_secs(5), |f| match wire::frame_type(f) {
+                    "error" => true,
+                    "paper.state" => own.as_ref().is_none_or(|id| has_order(f, id)),
+                    _ => false,
                 })
                 .await?;
             let errs = errors_in(&got);
@@ -472,7 +484,9 @@ impl Tools {
                 return Err(out(&json!({ "refused": errs }), None));
             }
             let fills: Vec<Value> = got.iter().filter(|f| wire::frame_type(f) == "paper.fill").cloned().collect();
-            let state = got.iter().rev().find(|f| wire::frame_type(f) == "paper.state");
+            let state = got.iter().rev().find(|f| {
+                wire::frame_type(f) == "paper.state" && own.as_ref().is_none_or(|id| has_order(f, id))
+            });
             // A rejected order still comes back in a paper.state, so the frame alone is no yes.
             let rejected = state.and_then(|s| reject_reason(s, &args));
             Ok(out(
@@ -1017,13 +1031,17 @@ impl Tools {
     }
 
     #[tool(
-        description = "WRITES a paper order (order.place). mode live = the live paper account (simulator, or the owner's Alpaca PAPER account when tradingAccount says so; shows in the owner's app); mode replay = the practice simulator. Never real money. Logged."
+        description = "WRITES a paper order (order.place). mode live = the live paper account (simulator, or the owner's Alpaca PAPER account when tradingAccount says so; shows in the owner's app); mode replay = the practice simulator. The simulator is cash only (account.buyingPower), charges the spread and fills at most the shares each print traded, so a big order fills over time. Never real money. Logged."
     )]
     async fn sw_order_place(
         &self,
-        Parameters(a): Parameters<OrderPlaceArgs>,
+        Parameters(mut a): Parameters<OrderPlaceArgs>,
     ) -> Result<String, String> {
         let mode = src(a.mode);
+        // Named when the caller did not, so the answer can be told from any other state.
+        a.order
+            .client_order_id
+            .get_or_insert_with(|| format!("mcp-{}", chrono::Utc::now().timestamp_micros()));
         let args = serde_json::to_value(json!({
             "symbol": a.order.symbol, "side": a.order.side, "order_type": a.order.order_type, "qty": a.order.qty,
             "limit_price": a.order.limit_price, "stop_price": a.order.stop_price,

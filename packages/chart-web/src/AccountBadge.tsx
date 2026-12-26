@@ -38,7 +38,7 @@ export function AccountBadge({ state, className }: { state: PaperState | null | 
 
 const usd = (v: number) => `$${v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-/** Buying power, shown only for Alpaca paper (the simulator does not enforce one). */
+/** Buying power: what a new order may spend. The simulator is cash only. */
 export function BuyingPower({ state, className }: { state: PaperState | null | undefined; className?: string }) {
   const bp = buyingPower(state);
   if (bp === null) return null;
@@ -51,8 +51,8 @@ export function BuyingPower({ state, className }: { state: PaperState | null | u
 }
 
 /**
- * The latest refusal from Alpaca paper (a rejected order, a refused modify or cancel), shown
- * once for a few seconds over the chart. The simulator never sends one.
+ * The latest refusal (a rejected order; from Alpaca paper also a refused modify or cancel), shown
+ * once for a few seconds over the chart.
  */
 export function BrokerNotice({ state, className }: { state: PaperState | null | undefined; className?: string }) {
   // Anything already in the first state this chart sees is old news.

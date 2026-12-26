@@ -15,11 +15,25 @@
 //! shares (a negative position is a short); times are epoch milliseconds. Dollars as `f64` exist
 //! only in [`wire`], the JSON edge.
 
+//!
+//! # Realism (owner, 2026-12-26)
+//!
+//! The account used to buy any size at the last print: a $100,000 account bought $3.56M of a small
+//! cap at once. Three limits now apply, each on the pessimistic side of what the tape proves:
+//!
+//! - **Cash only** ([`Broker::available`]): a buy, or a short, may not cost more than the cash not
+//!   already spent, shorted against or reserved by other working orders. No margin.
+//! - **The spread** ([`Broker::set_spread`], [`Tape`]): a market order or a hit stop buys at the
+//!   estimated ask and sells at the estimated bid, never better than the print.
+//! - **Size**: one print fills at most the shares it traded, so a big order fills over many prints.
+//!
+//! A limit order still fills at its limit, only when traded through.
+
 pub mod wire;
 
 use market_events::Price;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 
 /// The account's starting cash: $100,000.
@@ -28,6 +42,12 @@ pub const STARTING_CASH_MICROS: i128 = 100_000 * 1_000_000;
 pub const MAX_QTY: i64 = 1_000_000;
 /// How many finished (filled, cancelled, rejected) orders stay in the state, newest kept.
 pub const FINISHED_RETAINED: usize = 50;
+/// How many of a symbol's latest prints estimate its bid and ask, and how old they may be. Chosen
+/// against 28,822 recorded NBBO quotes (147 stock-days, 2026-12-22/23): with a quote's spread from
+/// the same moment the estimate is off by 2 bp on average, where filling at the print was 90 bp too
+/// cheap (`docs/architecture/chart-trading-sim.md`, "Realism").
+const TAPE_PRINTS: usize = 5;
+const TAPE_AGE_MS: i64 = 10_000;
 /// How many fills `paper.state` carries (docs/architecture/halts-luld-fills.md section 3), newest
 /// kept. Independent of [`FINISHED_RETAINED`]: a fill outlives its order's place in the list.
 pub const FILLS_RETAINED: usize = 200;
@@ -125,6 +145,9 @@ pub enum RejectReason {
     /// Bracket prices out of order: for a long, not `takeProfit > entry > stopLoss` (the entry
     /// only when it has a price); for a short, the mirror.
     BadBracket,
+    /// Costs more than the account's available cash. Also the reason on an order whose remainder
+    /// was cancelled because the price ran past what the cash covers.
+    InsufficientBuyingPower,
 }
 
 impl RejectReason {
@@ -136,6 +159,7 @@ impl RejectReason {
             RejectReason::BadPrice => "bad_price",
             RejectReason::SubPenny => "sub_penny",
             RejectReason::BadBracket => "bad_bracket",
+            RejectReason::InsufficientBuyingPower => "insufficient_buying_power",
         }
     }
 }
@@ -174,6 +198,9 @@ impl CommandError {
             CommandError::Invalid(RejectReason::SubPenny) => "price is off the tick grid",
             CommandError::Invalid(RejectReason::BadBracket) => {
                 "take-profit, entry and stop-loss are out of order"
+            }
+            CommandError::Invalid(RejectReason::InsufficientBuyingPower) => {
+                "not enough cash in the practice account"
             }
         }
     }
@@ -293,6 +320,11 @@ pub struct Order {
     /// Numeric part of the wire `b-<n>`, shared by a bracket's entry and exits. Like ids it is
     /// never reused, not even across a reset.
     pub oco_group: Option<u64>,
+    /// On a bracket exit whose entry is still working: the entry's filled shares, all the exit may
+    /// close. `None` once the entry is done (the exit's own `qty` is the limit then).
+    pub(crate) cover: Option<i64>,
+    /// What the filled shares cost (always positive): `avg_fill_price` is this over `filled_qty`.
+    pub(crate) fill_cost: i128,
 }
 
 impl Order {
@@ -303,6 +335,66 @@ impl Order {
 
     fn is_exit(&self) -> bool {
         self.role.is_some_and(Role::is_exit)
+    }
+
+    /// Shares not filled yet.
+    fn left(&self) -> i64 {
+        self.qty - self.filled_qty
+    }
+
+    /// Shares a print may fill now: what is left, inside what the entry has bought so far.
+    fn fillable(&self) -> i64 {
+        self.cover.map_or(self.left(), |c| self.left().min(c))
+    }
+}
+
+/// What the tape says about one symbol's bid and ask: its latest prints, and the spread of its
+/// last known quote. Prints alone show only about half the spread (in a fast tape they all land on
+/// one side), so with a quote the prints' range is widened to it, evenly on both sides.
+#[derive(Clone, Debug, Default)]
+struct Tape {
+    prints: VecDeque<(Price, i64)>,
+    /// Spread over mid, as a fraction.
+    spread: Option<f64>,
+}
+
+impl Tape {
+    fn push(&mut self, price: Price, t: i64) {
+        if self.prints.len() == TAPE_PRINTS {
+            self.prints.pop_front();
+        }
+        self.prints.push_back((price, t));
+    }
+
+    /// The price a market order on `side` pays when `price` prints at `t`.
+    fn cost(&self, side: Side, price: Price, t: i64) -> Price {
+        let near = self
+            .prints
+            .iter()
+            .filter(|(_, at)| (t - at).abs() <= TAPE_AGE_MS)
+            .map(|(p, _)| p.micros());
+        let (lo, hi) = near.fold((price.micros(), price.micros()), |(lo, hi), p| {
+            (lo.min(p), hi.max(p))
+        });
+        let spread = self
+            .spread
+            .map_or(0, |f| (price.micros() as f64 * f).round() as i64);
+        let pad = ((spread - (hi - lo)) / 2).max(0);
+        let at = match side {
+            Side::Buy => hi + pad,
+            Side::Sell => lo - pad,
+        };
+        if at == price.micros() {
+            return price;
+        }
+        // Quotes are on the tick grid; never better than the print itself.
+        let tick = if at >= 1_000_000 { 10_000 } else { 100 };
+        let snapped = Price::from_micros((at + tick / 2).div_euclid(tick) * tick);
+        match side {
+            Side::Buy => snapped.max(price),
+            Side::Sell if snapped.is_positive() => snapped.min(price),
+            Side::Sell => price,
+        }
     }
 }
 
@@ -363,7 +455,9 @@ pub struct FillAudit {
     pub fill_seq: u64,
 }
 
-/// One whole-order execution and its immutable snapshot, retained independently of order history.
+/// An execution and its snapshot, retained independently of order history. One print fills part of an
+/// order at most ([`TradeOutcome::fills`]); the retained record is the whole order's: its shares so
+/// far, their average price and the last print's time, so a large order is one mark, not hundreds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fill {
     pub order_num: u64,
@@ -430,7 +524,12 @@ impl Position {
 /// trigger), i.e. when a fresh `paper.state` must go out.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TradeOutcome {
+    /// What this print executed, one per order it filled (part of).
     pub fills: Vec<Fill>,
+    /// The whole-order records of the orders this print finished.
+    pub finished: Vec<Fill>,
+    /// An order changed status, not just its filled shares: worth showing at once.
+    pub settled: bool,
     pub changed: bool,
 }
 
@@ -456,6 +555,7 @@ pub struct Broker {
     /// The latest fills with their order's bracket role, oldest first, at most
     /// [`FILLS_RETAINED`].
     fills: VecDeque<(Fill, Option<Role>)>,
+    tape: HashMap<String, Tape>,
 }
 
 impl Default for Broker {
@@ -476,6 +576,7 @@ impl Broker {
             finished: VecDeque::new(),
             positions: BTreeMap::new(),
             fills: VecDeque::new(),
+            tape: HashMap::new(),
         }
     }
 
@@ -483,9 +584,57 @@ impl Broker {
         self.seq
     }
 
-    /// Cash in micro-dollars. Buying power is not enforced, so this can go negative.
+    /// Cash in micro-dollars. Includes what shorts were sold for, which is not spendable
+    /// ([`Broker::available`]).
     pub fn cash(&self) -> i128 {
         self.cash
+    }
+
+    /// Buying power in micro-dollars, without margin: cash, less each short's proceeds and the same
+    /// again to buy it back (at cost: an open loss is not marked), less what the other working
+    /// orders may spend. Never negative.
+    pub fn available(&self) -> i128 {
+        self.available_except(None).max(0)
+    }
+
+    fn available_except(&self, num: Option<u64>) -> i128 {
+        let shorts: i128 = self.positions.values().map(|p| p.basis.min(0)).sum();
+        let reserved: i128 = self
+            .working
+            .iter()
+            .filter(|o| Some(o.num) != num && !o.is_exit())
+            .map(|o| self.need(o))
+            .sum();
+        self.cash + 2 * shorts - reserved
+    }
+
+    /// Of `qty` shares on `side`, how many would open or add to a position instead of closing one.
+    fn opening(&self, symbol: &str, side: Side, qty: i64) -> i64 {
+        let held = self.positions.get(symbol).map_or(0, |p| p.qty);
+        if held.signum() == -side.sign() {
+            (qty - held.abs()).max(0)
+        } else {
+            qty
+        }
+    }
+
+    /// What `o`'s unfilled shares may cost: at its limit, its stop, or the last print for a market
+    /// order. Zero for shares that only close a position, or with no price known yet (then the
+    /// fill itself is held to the cash).
+    fn need(&self, o: &Order) -> i128 {
+        let price = entry_price(o.order_type, o.limit_price, o.stop_price).or_else(|| {
+            let last = self.tape.get(&o.symbol)?.prints.back()?;
+            Some(last.0)
+        });
+        let opening = self.opening(&o.symbol, o.side, o.left());
+        price.map_or(0, |p| opening as i128 * p.micros() as i128)
+    }
+
+    /// The spread of `symbol`'s current quote, as a fraction of its mid (`None` = no market quote).
+    /// The caller has the quotes; this crate only sees trades.
+    pub fn set_spread(&mut self, symbol: &str, spread: Option<f64>) {
+        let ok = spread.filter(|s| s.is_finite() && (0.0..1.0).contains(s));
+        self.tape.entry(symbol.to_owned()).or_default().spread = ok;
     }
 
     /// Account-wide realized P&L in micro-dollars, including positions that went flat.
@@ -547,7 +696,7 @@ impl Broker {
             self.next_group += 1;
             self.next_group - 1
         });
-        let reject = Self::validate(&req, limit_price, stop_price, &known)
+        let mut reject = Self::validate(&req, limit_price, stop_price, &known)
             .and_then(|()| match req.bracket {
                 Some(b) => Self::validate_bracket(
                     req.side,
@@ -557,7 +706,7 @@ impl Broker {
                 None => Ok(()),
             })
             .err();
-        let order = Order {
+        let mut order = Order {
             num,
             client_order_id: req.client_order_id,
             symbol: req.symbol,
@@ -580,7 +729,15 @@ impl Broker {
             parent_num: None,
             role: group.map(|_| Role::Entry),
             oco_group: group,
+            cover: None,
+            fill_cost: 0,
         };
+        let need = self.need(&order);
+        if reject.is_none() && need > 0 && need > self.available_except(None) {
+            reject = Some(RejectReason::InsufficientBuyingPower);
+            order.status = Status::Rejected;
+            order.reject_reason = reject;
+        }
         let id = order.id();
         match (reject, req.bracket) {
             (Some(_), _) => self.finish(order),
@@ -609,6 +766,8 @@ impl Broker {
                     parent_num: Some(num),
                     role: Some(role),
                     oco_group: group,
+                    cover: Some(0),
+                    fill_cost: 0,
                 };
                 let tp = exit(
                     num + 1,
@@ -703,6 +862,21 @@ impl Broker {
         {
             return Err(CommandError::Invalid(RejectReason::BadBracket));
         }
+        let old = &self.working[idx];
+        // Shares already filled cannot be taken back; to stop there, cancel the rest.
+        if m.qty.is_some_and(|q| q <= old.filled_qty) {
+            return Err(CommandError::Invalid(RejectReason::BadQty));
+        }
+        if !old.is_exit() {
+            let mut new = old.clone();
+            new.qty = m.qty.unwrap_or(new.qty);
+            new.limit_price = m.limit_price.or(new.limit_price);
+            new.stop_price = m.stop_price.or(new.stop_price);
+            let need = self.need(&new);
+            if need > self.need(old) && need > self.available_except(Some(num)) {
+                return Err(CommandError::Invalid(RejectReason::InsufficientBuyingPower));
+            }
+        }
         let order = &mut self.working[idx];
         if let Some(q) = m.qty {
             order.qty = q;
@@ -753,7 +927,8 @@ impl Broker {
 
     /// Cancels a working order. Cancelling a bracket's entry cancels its exits too (they are
     /// still pending, since the entry has not filled): exits without a position to close would
-    /// open one. Cancelling one exit leaves the other working, and no longer linked.
+    /// open one. An entry that filled in part keeps its exits, cut to the shares it bought.
+    /// Cancelling one exit leaves the other working, and no longer linked.
     pub fn cancel(&mut self, id: &str, now: i64) -> Result<(), CommandError> {
         let num = parse_id(id).ok_or(CommandError::NotOpen)?;
         let idx = self
@@ -765,20 +940,31 @@ impl Broker {
         order.status = Status::Cancelled;
         order.updated_at = now;
         let entry = order.role == Some(Role::Entry);
+        let filled = order.filled_qty;
         self.finish(order);
         if entry {
-            for o in self
-                .working
-                .iter_mut()
-                .filter(|o| o.parent_num == Some(num))
-            {
-                o.status = Status::Cancelled;
-                o.updated_at = now;
-            }
+            self.end_entry(num, filled, now);
             self.retire_finished();
         }
         self.seq += 1;
         Ok(())
+    }
+
+    /// Bracket entry `num` is done with only `filled` shares: its exits cover exactly those, or
+    /// are cancelled when there are none.
+    fn end_entry(&mut self, num: u64, filled: i64, now: i64) {
+        for o in self
+            .working
+            .iter_mut()
+            .filter(|o| o.parent_num == Some(num) && o.status.is_working())
+        {
+            o.cover = None;
+            o.qty = o.qty.min(filled);
+            if o.qty == 0 {
+                o.status = Status::Cancelled;
+                o.updated_at = now;
+            }
+        }
     }
 
     /// Moves every order that is no longer working to the finished list, in creation order.
@@ -801,12 +987,13 @@ impl Broker {
         self.finished.clear();
         self.positions.clear();
         self.fills.clear();
+        self.tape.clear();
         self.seq += 1;
     }
 
-    /// Feeds one price-qualifying trade (the caller applies the OHLC filter). Matching follows the
-    /// contract's table; every order fills in full on one trade, and within one trade working
-    /// orders are visited in creation order.
+    /// Feeds one price-qualifying trade of `size` shares (the caller applies the OHLC filter).
+    /// Matching follows the contract's table; within one trade working orders are visited in
+    /// creation order and share its `size`, so an order bigger than the print keeps working.
     ///
     /// Causality: a trade executed before an order's last change (placed, modified, opened by its
     /// entry, or triggered) cannot touch it. Prints arrive late and out of order, and one that
@@ -814,115 +1001,109 @@ impl Broker {
     /// `updated_at` is on the same clock as `t` (epoch ms, live or virtual); an order placed with
     /// no clock has 0 and matches as before.
     ///
-    /// Brackets: an entry's fill opens its pending exits, but only after this trade's matching
-    /// is done, so they are checked from the next trade (as a triggered stop-limit is). An exit's
-    /// fill cancels its sibling (OCO) on the same trade, before the sibling can be visited.
-    pub fn on_trade(&mut self, symbol: &str, price: Price, t: i64) -> TradeOutcome {
+    /// Brackets: an entry's first fill opens its pending exits, but only after this trade's
+    /// matching is done, so they are checked from the next trade (as a triggered stop-limit is).
+    /// While the entry still works they cover the shares it has bought. The first exit to act ends
+    /// the entry (the plan is closing, not opening), and takes its own fills off its sibling; a
+    /// hit stop, or an exit that fills completely, cancels the sibling (OCO) on the same trade.
+    pub fn on_trade(&mut self, symbol: &str, price: Price, size: u64, t: i64) -> TradeOutcome {
         let mut out = TradeOutcome::default();
+        // Every print, not only while an order works: the first fill needs the prints before it.
+        if let Some(tape) = self.tape.get_mut(symbol) {
+            tape.push(price, t);
+        } else {
+            self.tape
+                .entry(symbol.to_owned())
+                .or_default()
+                .push(price, t);
+        }
         if !self.working.iter().any(|o| o.symbol == symbol) {
             return out;
         }
-        // Brackets whose exit filled on this trade, and entries that filled on it.
-        let mut closed_groups = Vec::new();
-        let mut filled_entries = Vec::new();
-        let mut roles = Vec::new();
-        for o in self.working.iter_mut() {
-            if o.symbol != symbol {
-                continue;
-            }
-            if o.is_exit() && o.oco_group.is_some_and(|g| closed_groups.contains(&g)) {
-                // The sibling already closed the position on this print. Prices keep the two
-                // exits apart (a take-profit is beyond its stop-loss), so this is a guard, not
-                // a path a valid bracket takes.
-                o.status = Status::Cancelled;
-                o.updated_at = t;
-                continue;
-            }
-            if t < o.updated_at {
+        let before: Vec<Status> = self.working.iter().map(|o| o.status).collect();
+        let mut size = i64::try_from(size).unwrap_or(i64::MAX);
+        // Entries this trade filled (num, shares), exits that acted (num, group, shares).
+        let mut entries: Vec<(u64, i64)> = Vec::new();
+        let mut exits: Vec<(u64, u64, i64)> = Vec::new();
+        for i in 0..self.working.len() {
+            let o = &self.working[i];
+            // An exit whose sibling acted on this print waits: prices keep the two apart (a
+            // take-profit is beyond its stop-loss), so this is a guard, not a usual path.
+            let sibling_acted =
+                o.is_exit() && exits.iter().any(|(_, g, _)| o.oco_group == Some(*g));
+            if o.symbol != symbol || sibling_acted || t < o.updated_at {
                 continue;
             }
             // The status is read before this trade touches the order, so a stop-limit triggered
             // by this very trade is not also limit-checked against it ("from the next trade").
             // A pending exit matches nothing.
-            let fill_at = match (o.order_type, o.status) {
-                (OrderType::Market, Status::Open) => Some(price),
+            let (side, was) = (o.side, o.status);
+            let at_market = || self.tape[symbol].cost(side, price, t);
+            let fill_at = match (o.order_type, was) {
+                (OrderType::Market, Status::Open) | (OrderType::Stop, Status::Triggered) => {
+                    Some(at_market())
+                }
                 (OrderType::Limit, Status::Open) | (OrderType::StopLimit, Status::Triggered) => {
                     let l = o.limit_price.expect("validated limit");
                     // Traded through, not touched: a print at the limit does not prove our
                     // order (behind an unknown queue) would have been reached.
-                    let through = match o.side {
+                    let through = match side {
                         Side::Buy => price < l,
                         Side::Sell => price > l,
                     };
                     through.then_some(l)
                 }
-                (OrderType::Stop, Status::Open) => {
-                    let s = o.stop_price.expect("validated stop");
-                    // A stop becomes a market order when hit and fills on the same print.
-                    stop_hit(o.side, price, s).then_some(price)
-                }
-                (OrderType::StopLimit, Status::Open) => {
-                    if stop_hit(o.side, price, o.stop_price.expect("validated stop")) {
-                        o.status = Status::Triggered;
-                        o.updated_at = t;
-                        out.changed = true;
+                (OrderType::Stop | OrderType::StopLimit, Status::Open) => {
+                    if !stop_hit(side, price, o.stop_price.expect("validated stop")) {
+                        continue;
                     }
-                    None
+                    // A stop becomes a market order when hit and starts filling on this print.
+                    let at = (o.order_type == OrderType::Stop).then(at_market);
+                    let o = &mut self.working[i];
+                    o.status = Status::Triggered;
+                    o.updated_at = t;
+                    out.changed = true;
+                    at
                 }
                 _ => None,
             };
-            if let Some(p) = fill_at {
-                o.status = Status::Filled;
-                o.filled_qty = o.qty;
-                o.avg_fill_price = Some(p);
-                o.updated_at = t;
-                match (o.role, o.oco_group) {
-                    (Some(Role::Entry), _) => filled_entries.push(o.num),
-                    (Some(_), Some(g)) => closed_groups.push(g),
-                    _ => {}
-                }
-                roles.push(o.role);
-                out.fills.push(Fill {
-                    order_num: o.num,
-                    symbol: o.symbol.clone(),
-                    side: o.side,
-                    qty: o.qty,
-                    price: p,
-                    t,
-                    audit: Some(FillAudit {
-                        order_type: o.order_type,
-                        stop_price: o.stop_price,
-                        limit_price: o.limit_price,
-                        // paper_now uses zero as its no-clock sentinel. Do not turn it into
-                        // an observed placement timestamp in the audit snapshot.
-                        created_at: (o.created_at != 0).then_some(o.created_at),
-                        placed_seq: o.placed_seq,
-                        fill_seq: self.seq + 1,
-                    }),
-                });
+            let Some(at) = fill_at else { continue };
+            let o = &self.working[i];
+            let (num, role, group, want) = (o.num, o.role, o.oco_group, o.fillable().min(size));
+            // Closing shares always may; opening ones only as far as the cash goes.
+            let opening = self.opening(symbol, side, want);
+            let cash = self.available_except(Some(num)).max(0);
+            let afford = i64::try_from(cash / at.micros() as i128).unwrap_or(i64::MAX);
+            let qty = want - (opening - afford).max(0);
+            if qty > 0 {
+                size -= qty;
+                out.fills.push(self.execute(i, qty, at, t));
             }
-        }
-        for o in self.working.iter_mut() {
-            let parent_filled = o.parent_num.is_some_and(|n| filled_entries.contains(&n));
-            if o.status == Status::Pending && parent_filled {
-                o.status = Status::Open;
-                o.updated_at = t;
-            } else if o.status.is_working()
-                && o.is_exit()
-                && o.oco_group.is_some_and(|g| closed_groups.contains(&g))
-            {
-                // OCO: the sibling filled. Visited earlier in this trade (a take-profit comes
-                // before its stop-loss), so it is still working here. rejectReason stays null.
+            let o = &mut self.working[i];
+            if qty < want {
                 o.status = Status::Cancelled;
+                o.reject_reason = Some(RejectReason::InsufficientBuyingPower);
                 o.updated_at = t;
+                out.changed = true;
+            }
+            match (role, group) {
+                (Some(Role::Entry), _) => entries.push((num, qty)),
+                (Some(_), Some(g)) if qty > 0 || o.status == Status::Triggered => {
+                    exits.push((num, g, qty));
+                }
+                _ => {}
             }
         }
-        for (f, role) in out.fills.iter().zip(roles) {
-            self.apply_fill(f);
-            if self.fills.len() == FILLS_RETAINED {
-                self.fills.pop_front();
+        self.settle_brackets(&entries, &exits, t);
+        let after = self.working.iter().map(|o| o.status);
+        out.settled = before.iter().copied().ne(after);
+        for f in &out.fills {
+            let done = |o: &&Order| o.num == f.order_num && !o.status.is_working();
+            if self.working.iter().any(|o| done(&o))
+                && let Some((whole, _)) = self.record(f.order_num)
+            {
+                out.finished.push(whole.clone());
             }
-            self.fills.push_back((f.clone(), role));
         }
         self.retire_finished();
         if !out.fills.is_empty() {
@@ -934,9 +1115,121 @@ impl Broker {
         out
     }
 
+    /// The bracket consequences of one trade ([`Broker::on_trade`], "Brackets").
+    fn settle_brackets(&mut self, entries: &[(u64, i64)], exits: &[(u64, u64, i64)], t: i64) {
+        for &(num, qty) in entries {
+            let Some(e) = self.working.iter().find(|o| o.num == num) else {
+                continue;
+            };
+            let (status, filled) = (e.status, e.filled_qty);
+            for o in self
+                .working
+                .iter_mut()
+                .filter(|o| o.parent_num == Some(num) && o.status.is_working())
+            {
+                if qty > 0 && o.status == Status::Pending {
+                    o.status = Status::Open;
+                    o.updated_at = t;
+                }
+                o.cover = o.cover.map(|c| c + qty).filter(|_| status.is_working());
+            }
+            if status == Status::Cancelled {
+                self.end_entry(num, filled, t);
+            }
+        }
+        for &(num, group, qty) in exits {
+            let entry = self.working.iter_mut().find(|o| {
+                o.oco_group == Some(group) && o.role == Some(Role::Entry) && o.status.is_working()
+            });
+            if let Some(e) = entry {
+                e.status = Status::Cancelled;
+                e.updated_at = t;
+                let (entry_num, filled) = (e.num, e.filled_qty);
+                self.end_entry(entry_num, filled, t);
+            }
+            let Some(x) = self.working.iter_mut().find(|o| o.num == num) else {
+                continue;
+            };
+            if x.left() <= 0 {
+                x.status = Status::Filled;
+            }
+            // Done, or a stop on its way out at any price: the sibling has nothing left to do.
+            let over = x.status != Status::Open;
+            for o in self
+                .working
+                .iter_mut()
+                .filter(|o| o.is_exit() && o.oco_group == Some(group) && o.num != num)
+                .filter(|o| o.status.is_working())
+            {
+                o.qty -= qty;
+                if over || o.left() <= 0 {
+                    // rejectReason stays null, and qty is what it was before this trade.
+                    o.qty += qty;
+                    o.status = Status::Cancelled;
+                    o.updated_at = t;
+                }
+            }
+        }
+    }
+
+    /// Executes `qty` shares of `working[i]`: the order, the account and the retained record.
+    fn execute(&mut self, i: usize, qty: i64, price: Price, t: i64) -> Fill {
+        let o = &mut self.working[i];
+        o.filled_qty += qty;
+        o.fill_cost += qty as i128 * price.micros() as i128;
+        let avg = Price::from_micros((o.fill_cost / o.filled_qty as i128) as i64);
+        o.avg_fill_price = Some(avg);
+        o.updated_at = t;
+        if o.left() == 0 {
+            o.status = Status::Filled;
+        }
+        let fill = Fill {
+            order_num: o.num,
+            symbol: o.symbol.clone(),
+            side: o.side,
+            qty,
+            price,
+            t,
+            audit: Some(FillAudit {
+                order_type: o.order_type,
+                stop_price: o.stop_price,
+                limit_price: o.limit_price,
+                // paper_now uses zero as its no-clock sentinel. Do not turn it into
+                // an observed placement timestamp in the audit snapshot.
+                created_at: (o.created_at != 0).then_some(o.created_at),
+                placed_seq: o.placed_seq,
+                fill_seq: self.seq + 1,
+            }),
+        };
+        let whole = Fill {
+            qty: o.filled_qty,
+            price: avg,
+            ..fill.clone()
+        };
+        let role = o.role;
+        self.apply_fill(&fill);
+        if let Some(r) = self
+            .fills
+            .iter_mut()
+            .rfind(|(f, _)| f.order_num == whole.order_num)
+        {
+            r.0 = whole;
+        } else {
+            if self.fills.len() == FILLS_RETAINED {
+                self.fills.pop_front();
+            }
+            self.fills.push_back((whole, role));
+        }
+        fill
+    }
+
+    /// The retained whole-order record of order `num`.
+    fn record(&self, num: u64) -> Option<&(Fill, Option<Role>)> {
+        self.fills.iter().rfind(|(f, _)| f.order_num == num)
+    }
+
     fn apply_fill(&mut self, f: &Fill) {
         let delta = f.side.sign() * f.qty;
-        // Buys debit, sells credit; buying power is deliberately not enforced.
         self.cash -= delta as i128 * f.price.micros() as i128;
         let pos = self.positions.entry(f.symbol.clone()).or_default();
         self.realized += pos.apply(delta, f.price);
