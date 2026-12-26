@@ -128,7 +128,8 @@ pub struct EvidenceLog {
     news: Vec<(u64, NewsItem)>,
     coverage: Vec<(u64, NewsCoverage)>,
     /// The latest per record id: every announcement check re-issues every symbol's records, and
-    /// only the latest can win a join (the engine prunes the older ones too).
+    /// only the latest can win a join (the engine prunes the older ones too). A replay also keeps
+    /// the day's first, under `<id>#first`: its board starts over at a seek back.
     closes: HashMap<String, (u64, PrevClose)>,
     baselines: HashMap<String, (u64, DailyBaseline)>,
 }
@@ -683,13 +684,22 @@ impl EvidenceLoader {
                 let s = log.next();
                 log.coverage.push((s, r));
             }
+            // The latest per id is all a live board can still join. A replay's board is built
+            // anew from the log at every seek back, so it keeps the day's first record as well.
+            let live = self.live;
+            let key = |id: &str, first_held: bool| match live || first_held {
+                true => id.to_string(),
+                false => format!("{id}#first"),
+            };
             for r in closes {
                 let s = log.next();
-                log.closes.insert(r.id.clone(), (s, r));
+                let held = log.closes.contains_key(&key(&r.id, false));
+                log.closes.insert(key(&r.id, held), (s, r));
             }
             for r in baselines {
                 let s = log.next();
-                log.baselines.insert(r.id.clone(), (s, r));
+                let held = log.baselines.contains_key(&key(&r.id, false));
+                log.baselines.insert(key(&r.id, held), (s, r));
             }
         }
         rep
@@ -881,6 +891,7 @@ impl EvidenceLoader {
             })
         };
         let cached = self.replay_bars.take().filter(|b| b.day == day);
+        let first_build = cached.is_none();
         let bars = if self.live {
             read(as_of).map(|(raw, split, e)| (ReplayBars { day, raw, split }, e))
         } else if let Some(b) = cached {
@@ -921,7 +932,17 @@ impl EvidenceLoader {
         rep.universe = universe.len();
         let policy = CoveragePolicy::v1();
         let (mut closes, mut baselines) = (Vec::new(), Vec::new());
-        for sym in universe {
+        // Live issued every record again at each check through the day, so from 04:00 on it always
+        // had one. A replay loaded at 09:30 builds from the 09:00 check alone, and its whole
+        // pre-market was then UNKNOWN: it gets the records of the pre-session check first.
+        let first = market_events::session::et(day, 4, 0, 0, 0)
+            .map(|t| t.to_utc())
+            .filter(|t| !self.live && first_build && *t < as_of);
+        for (as_of, sym) in first
+            .into_iter()
+            .chain([as_of])
+            .flat_map(|t| universe.iter().map(move |s| (t, *s)))
+        {
             let inputs = Inputs {
                 raw,
                 split: Archive::latest_snapshot_for(split, sym),
@@ -1944,7 +1965,8 @@ mod tests {
                 rep.closes,
                 rep.baselines
             ),
-            (2, 1, 1, 2, 2),
+            // Two symbols, each at the pre-session check and at the one before 09:30.
+            (2, 1, 1, 4, 4),
             "{rep:?}"
         );
         trade(&mut cx, t(9, 30, 0), t(9, 32, 0));
@@ -2399,8 +2421,9 @@ mod tests {
             .lock()
             .unwrap()
             .closes
-            .values()
-            .filter_map(|(_, c)| c.actions_checked_through)
+            .iter()
+            .filter(|(k, _)| !k.ends_with("#first"))
+            .filter_map(|(_, (_, c))| c.actions_checked_through)
             .max();
         assert!(
             through.is_none_or(|x| x < dd()),
@@ -2500,6 +2523,31 @@ mod tests {
             assert!(c.actions_checked_through.is_some());
             assert!(c.observed_at <= t(9, 30, 0));
         }
+
+        // From the pre-session check on, as live, not only from the last one before 09:30.
+        let seen = |v: Vec<i64>| (v.iter().min().copied(), v.iter().max().copied());
+        let both = (Some(t(3, 30, 0)), Some(t(9, 0, 0)));
+        let of = |s: &str| s.contains(SYM);
+        assert_eq!(
+            seen(
+                log.closes
+                    .iter()
+                    .filter(|(id, _)| of(id))
+                    .map(|(_, (_, c))| c.observed_at)
+                    .collect()
+            ),
+            both
+        );
+        assert_eq!(
+            seen(
+                log.baselines
+                    .iter()
+                    .filter(|(id, _)| of(id))
+                    .map(|(_, (_, b))| b.observed_at)
+                    .collect()
+            ),
+            both
+        );
 
         let log = Mutex::new(EvidenceLog::default());
         let mut live = EvidenceLoader::new(a, Price::from_cents(2500), true);
