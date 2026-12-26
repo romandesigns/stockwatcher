@@ -47,6 +47,11 @@
 //!   kind is held: the board's Run row stays (later paths on the stock are still follow-ups) and
 //!   a follow-up whose first or new path is Run is a [`NoticeKind::FollowUp`], not held. Nothing
 //!   is pruned in `RocketBoard::notice` either (a prune there leaves no ledger line).
+//! - **`f1u`** ([`F1U`]): Engine A's "F1 · first pullback" ([`NoticeKind::F1u`]), **off by
+//!   default since 2026-12-26**: the worst kind of the live scorecard, 6.0 % follow-through over
+//!   400 alerts (22 days) against about 19 % for the rest. Of the 494 stock-days with a push that
+//!   went on to gain 20 % (2026-11-25..12-24) it was needed for none: without it no mover is lost
+//!   and none is alerted later. It keeps computing and is ledgered, like `run`.
 //! - **`x-halt-1`** ([`X_HALT_1`]): research v2's "resumed up after a halt"
 //!   ([`NoticeKind::ResumedUp`], `crate::xhalt_live`), on by default.
 //! - **`x-float-1`**, **`x-gap-1`**, **`x-ctx-1`** ([`X_FLOAT_1`], [`X_GAP_1`], [`X_CTX_1`]):
@@ -87,6 +92,14 @@ pub const RUN: Detector = Detector {
     id: "run",
     version: "sc2-1@4618772d (CUT; live kind unchanged)",
     kinds: &[NoticeKind::Run],
+    default_on: false,
+};
+
+/// Engine A T2-c4's F1u "first pullback after ignition", cut on the live scorecard (module docs).
+pub const F1U: Detector = Detector {
+    id: "f1u",
+    version: crate::c4_live::logic::CONFIG,
+    kinds: &[NoticeKind::F1u],
     default_on: false,
 };
 
@@ -181,8 +194,9 @@ pub const L_STACK_1: Detector = Detector {
     default_on: true,
 };
 
-pub const ALL: [Detector; 11] = [
+pub const ALL: [Detector; 12] = [
     RUN,
+    F1U,
     X_HALT_1,
     X_FLOAT_1,
     X_GAP_1,
@@ -248,11 +262,13 @@ mod tests {
     fn defaults_run_cut_and_every_shipped_item_on() {
         let s = Switches::parse(None);
         assert!(s.holds(NoticeKind::Run), "the run cut is the default");
+        assert!(s.holds(NoticeKind::F1u), "and the F1u cut");
         for d in ALL {
-            assert_eq!(s.on(&d), d.id != "run", "{}", d.id);
+            assert_eq!(s.on(&d), !["run", "f1u"].contains(&d.id), "{}", d.id);
         }
         let switchable = [
             NoticeKind::Run,
+            NoticeKind::F1u,
             NoticeKind::ResumedUp,
             NoticeKind::XFloat,
             NoticeKind::XGap,

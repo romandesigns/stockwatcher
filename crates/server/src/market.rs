@@ -3936,6 +3936,14 @@ impl Market {
     }
 
     fn apply(&self, item: FeedItem) {
+        // An exchange's test issue is no stock: it never reaches a board, chart or alert (the
+        // archiver, a process of its own, still records it).
+        if let FeedItem::Event(e) = &item
+            && e.symbol()
+                .is_some_and(market_events::universe::is_test_issue)
+        {
+            return;
+        }
         // The watchdog's stamps (`crate::watchdog`): an item that starts and never ends is a
         // stall, reported however it got stuck.
         self.0
@@ -8290,6 +8298,19 @@ mod tests {
         assert_eq!(core.rocket.readiness()["unavailable"], 1);
         assert_eq!(core.rocket.readiness()["withheld"], 1);
         assert!(core.rocket.alerts().is_empty() && core.rocket.take_notices().is_empty());
+    }
+
+    #[test]
+    fn an_exchange_test_issue_never_enters_the_market() {
+        let market = Market::idle(ClockMode::Live, "test", None);
+        let day = NaiveDate::from_ymd_opt(2026, 10, 15).unwrap();
+        let ts = market_events::session::et(day, 10, 0, 0, 0).unwrap();
+        for s in ["ZVZZT", "MSAI"] {
+            market.apply(FeedItem::Event(MarketEvent::Trade(
+                market_events::Trade::new(s, ts, Price::from_cents(200), 1000, 1),
+            )));
+        }
+        assert_eq!(market.symbols(), ["MSAI"]);
     }
 
     /// Real Market ingest must apply pressure's official status before syncing Runners.

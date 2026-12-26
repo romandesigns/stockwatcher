@@ -401,9 +401,12 @@ fn alert_ref(
     episodes: &HashMap<String, (Option<i64>, Option<i64>)>,
 ) -> Option<AlertRef> {
     let exec = row_num(m, "exec_ns");
-    let start = exec
-        .or_else(|| row_num(m, "at_ns"))
-        .or_else(|| row_num(m, "at").map(|a| a * NS_PER_MS))?;
+    let decided = row_num(m, "at_ns").or_else(|| row_num(m, "at").map(|a| a * NS_PER_MS));
+    // From the moment the alert existed, not from its print: a 15 s bar alert names a print up to
+    // 15 s (a VWAP reclaim up to 30 s) older than itself, and a +5 % reached in between counted as
+    // the alert's though nobody had it yet (MSAI 2026-12-14 08:03: +5 % eleven seconds before the
+    // breakout alert fired).
+    let start = exec.max(decided)?;
     let price = m
         .get("price")
         .and_then(Value::as_f64)
@@ -799,4 +802,27 @@ fn closest_approach(regular: &[&Print], luld: &[chart_engine::wire::LuldWire]) -
         })
     };
     json!({"up": side(up), "down": side(down), "regular_prints": regular.len()})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_alert_is_measured_from_when_it_fired_not_from_its_print() {
+        const S: i64 = 1_000_000_000;
+        let row = json!({"event_id": "runners-breakout-x", "price": 2.0,
+                         "exec_ns": 100 * S, "at_ns": 112 * S});
+        // +5 % came two seconds after the print, ten before the alert; later it only sagged.
+        let prints = [
+            (100 * S, 2_000_000),
+            (102 * S, 2_110_000),
+            (120 * S, 1_990_000),
+        ];
+        let a = alert_ref(row.as_object().unwrap(), &prints, &HashMap::new()).unwrap();
+        let o = measure(&prints, a.start, a.ref_price, a.stop, a.trigger);
+        assert_eq!(o.ref_at, 112 * S);
+        assert_eq!(o.plus5_at, None);
+        assert_eq!(o.best, Some((120 * S, 1_990_000)));
+    }
 }

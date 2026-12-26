@@ -43,9 +43,31 @@ impl Default for PriceBand {
     }
 }
 
+/// Whether `symbol` is one of the exchanges' own test issues, whose prints on the live tapes are
+/// system checks, never a market: Nasdaq's `Z?ZZT` (ZVZZT, ZWZZT, …) and the listing exchanges'
+/// `?TEST` (NTEST, ATEST, with or without a suffix). ZVZZT "ran" at most opens and reached the
+/// phone as an alert 54 times in two months before this (2026-12-26).
+pub fn is_test_issue(symbol: &str) -> bool {
+    match symbol.as_bytes() {
+        [b'Z', _, b'Z', b'Z', b'T'] => true,
+        [_, b'T', b'E', b'S', b'T', rest @ ..] => rest.is_empty() || rest[0] == b'.',
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exchange_test_issues_are_not_stocks() {
+        for s in ["ZVZZT", "ZWZZT", "ZXZZT", "NTEST", "ATEST.A", "ZTEST"] {
+            assert!(is_test_issue(s), "{s}");
+        }
+        for s in ["ZZZ", "TEST", "ATESTS", "MSAI", "FAKEPACA", "SMPL", ""] {
+            assert!(!is_test_issue(s), "{s}");
+        }
+    }
 
     #[test]
     fn default_band_is_ten_cents_to_twenty_five_dollars_inclusive() {

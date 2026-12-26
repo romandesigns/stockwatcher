@@ -69,7 +69,14 @@ pub async fn chart_snapshot(
         Ok(b) => b,
         Err(e) => return bad(e),
     };
-    match market.snapshot(&symbol.to_ascii_uppercase(), tf, bin) {
+    let symbol = symbol.to_ascii_uppercase();
+    if tf.daily() {
+        // The 1d / 1w charts' history, as `/ws` warms it: without this the day's own bar was all
+        // this route ever sent.
+        let (m, s) = (market.clone(), symbol.clone());
+        let _ = tokio::task::spawn_blocking(move || m.daily_warm(&s)).await;
+    }
+    match market.snapshot(&symbol, tf, bin) {
         Ok(s) => (
             [(axum::http::header::CONTENT_TYPE, "application/json")],
             s.json,

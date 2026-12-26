@@ -515,7 +515,7 @@ export const ALERT_SWITCH_SECTIONS: readonly { id: "runners" | "ross" | "signals
         key: "f1u",
         icon: ALERT_SWITCH_ICON.f1u,
         name: "F1 · first pullback",
-        description: "A stock's first dip after a +10% ignition crosses back over the dip's last high, 9:30–11:30, within 20% of the day's low. About 1 in 15 reached +10% before −5% in Engine A's tests. On by default.",
+        description: "A stock's first dip after a +10% ignition crosses back over the dip's last high, 9:30–11:30, within 20% of the day's low. About 1 in 17 reached +10% before −5% live, so it is switched off for every device under Detectors; this switch counts only when it is on there.",
       },
       {
         key: "xGap",

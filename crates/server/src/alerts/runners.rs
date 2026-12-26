@@ -505,6 +505,9 @@ pub fn price_line(price: f64) -> String {
     )
 }
 
+/// A spread this wide is as big as the reference move itself ([`LIMIT_REF_PCT`], in bp).
+const WIDE_SPREAD_BP: i32 = (LIMIT_REF_PCT * 100.0) as i32;
+
 /// The evidence, then the reference line on a line of its own (separate in the expanded
 /// notification on Android, Windows and the browser). Evidence too long for [`MAX_BODY_CHARS`]
 /// loses its last " · " clauses first (a burst's research odds), down to its first.
@@ -513,6 +516,11 @@ pub fn price_line(price: f64) -> String {
 /// known: "Alert $2.41 · +5% = $2.53 · spread 1.6%". It belongs beside the price because it is
 /// what buying at that price costs (about 2.85 pp a round trip on these names, against +0.2 % of
 /// edge); it outranks the evidence's last clauses for the room. Unknown, it is simply absent.
+///
+/// From [`WIDE_SPREAD_BP`] the "+5% =" price is gone and the line says why: "Alert $10.50 · spread
+/// 47.9% eats a +5% move". Bought at the ask and sold at the bid, the stock would have to rise by
+/// the whole spread to break even, so a price 5 % up was a target that still lost money. One push
+/// in eight is this wide (1,275 of 9,810, 2026-11-25..12-24).
 fn with_price_line(evidence: String, price: f64, spread_bp: Option<i32>) -> String {
     // No price known (never expected from the board): no line rather than "$0.0000".
     if !(price.is_finite() && price > 0.0) {
@@ -520,8 +528,16 @@ fn with_price_line(evidence: String, price: f64, spread_bp: Option<i32>) -> Stri
     }
     let mut line = price_line(price);
     if let Some(bp) = spread_bp {
-        line.push_str(" · spread ");
-        line.push_str(&spread_pct(bp));
+        let spread = spread_pct(bp);
+        if bp >= WIDE_SPREAD_BP {
+            line = format!(
+                "Alert {} · spread {spread} eats a +{LIMIT_REF_PCT:.0}% move",
+                dollars(on_tick(price))
+            );
+        } else {
+            line.push_str(" · spread ");
+            line.push_str(&spread);
+        }
     }
     let room = MAX_BODY_CHARS.saturating_sub(line.chars().count() + 1);
     let mut ev = evidence;
@@ -2089,6 +2105,14 @@ Alert $2.41 · +5% = $2.53"
                 body.lines()
                     .last()
                     .is_some_and(|l| l.starts_with("Alert ") && l.ends_with(" · spread 1.6%")),
+                "{kind:?}: {body}"
+            );
+            // As wide as the +5% it would be measured against: no target price, the reason instead.
+            n.spread_bp = Some(500);
+            let (_, body, _) = message(&n);
+            let line = body.lines().last().unwrap();
+            assert!(
+                line.starts_with("Alert $") && line.ends_with(" · spread 5.0% eats a +5% move"),
                 "{kind:?}: {body}"
             );
             // Unknown: no spread at all, the line as before.

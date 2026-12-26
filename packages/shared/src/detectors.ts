@@ -25,8 +25,8 @@ const KEEPS = "Off stops it for every device at once; it keeps running and the l
 
 /**
  * The detectors shipped behind a runtime switch, in the order Settings lists them: exactly the
- * server's registry (`detectors::ALL`), ids and defaults included. `run` is the cut Run +20% kind,
- * off by default (research v2 scorecard): on puts it back for everybody.
+ * server's registry (`detectors::ALL`), ids and defaults included. `run` and `f1u` are cut kinds,
+ * off by default (their scorecards): on puts one back for everybody.
  */
 export const DETECTOR_SWITCHES: readonly DetectorSwitch[] = [
   { id: "x-gap-1", name: "Pre-market high", description: `Research v2's x-gap-1. ${KEEPS}`, defaultOn: true },
@@ -43,6 +43,7 @@ export const DETECTOR_SWITCHES: readonly DetectorSwitch[] = [
   // (policies ross-panel-v1 = on, ross-panel-v2 = off). On is the original rule, all five pillars.
   { id: ROSS_REQUIRE_NEWS, name: "Ross Panel: require a news catalyst", description: "On by default: a stock joins the Ross Panel only with fresh news (a Benzinga story, an SEC 8-K/6-K, a press release or a T1 news-pending halt). Off admits stocks on the other four pillars and marks them “No news confirmed”, so check the catalyst yourself. Applies on every device at the next 15 s decision.", defaultOn: true },
   { id: "hod-1", name: "HOD Momentum scanner", description: "The HOD panel's rows (not an alert). Off stops new rows for every device at once; the rows already shown stay.", defaultOn: true },
+  { id: "f1u", name: "F1 · first pullback (cut)", description: "Off by default since 26 December and only recorded: about 1 in 17 of its live alerts followed through, against 1 in 5 for the rest, and no mover was lost without it. On sends it again for every device.", defaultOn: false },
   { id: "run", name: "Run +20% (cut)", description: "Cut by research v2 (no extra movers, lower precision), so off by default and only recorded. On sends it again for every device.", defaultOn: false },
 ];
 
