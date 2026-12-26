@@ -2176,9 +2176,13 @@ mod tests {
         }
         // Every echo carried a quote of AAA beside the control message: all recorded, none of
         // them taken for a quote-only frame, none sent to the consumer (its drain panics).
-        until("echo quotes recorded", || g(&c.quotes.recorded) >= 6).await;
+        // A frame is counted before it is recorded, so the last echo can still be in between.
+        until("every echo quote recorded", || {
+            let recorded = g(&c.quotes.recorded);
+            recorded >= 6 && recorded == g(&c.quotes.frames)
+        })
+        .await;
         assert_eq!(g(&c.quotes.quote_only_frames), 0);
-        assert_eq!(g(&c.quotes.recorded), g(&c.quotes.frames));
         assert!(!c.quotes.disabled.load(Ordering::Relaxed));
     }
 
