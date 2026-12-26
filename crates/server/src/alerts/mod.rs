@@ -1240,6 +1240,12 @@ impl Task {
                 .holds(n.kind)
                 .then_some(runners::Hold::SwitchedOff)
         });
+        // An exchange-traded fund's setup alert (runners, "Limits"): held, still ledgered.
+        let pre = pre.or_else(|| {
+            let assets = self.market.assets();
+            runners::fund_held(n.kind, assets.get(&n.symbol).map(|a| a.name.as_str()))
+                .then_some(runners::Hold::Fund)
+        });
         // The anti-spike guard (spike.rs), a WARNING, never a hold (owner, 2026-11-28): judged once
         // for both paths, from the engine's prints up to the notice's own time. Its verdict goes
         // on both ledger lines (setting on or off). With "Warn on sudden spikes" on (default) a
@@ -1996,6 +2002,57 @@ mod tests {
             next_notice(&mut frames).await.expect("on again")["data"]["symbol"],
             "DDDD"
         );
+    }
+
+    /// A fund's setup alert through the real task: held `fund` on both paths and in the log, while
+    /// the same fund's burst and a company's same alert go out.
+    #[tokio::test]
+    async fn a_funds_setup_alert_is_held_and_ledgered() {
+        use crate::rocket::NoticeKind as K;
+        let live = Market::idle(market_providers::ClockMode::Live, "idle", None);
+        live.set_assets_for_test(&[
+            ("NBIL", "GraniteShares 2x Long NBIS Daily ETF"),
+            ("MSAI", "MultiSensor AI Holdings, Inc. Common Stock"),
+        ]);
+        let (job_tx, _jobs) = mpsc::channel(16);
+        let (_res_tx, res_rx) = mpsc::channel(4);
+        let today = et(now_ms()).date_naive();
+        let feed = crate::notices::NoticeFeed::open(None, today);
+        let alerts = Alerts::start_with(
+            Settings::in_memory(),
+            live.clone(),
+            None,
+            job_tx,
+            res_rx,
+            ledger::Ledger::default().with_feed(feed.clone()),
+        );
+        let mut frames = alerts.subscribe();
+        let _desk = alerts.desk(DeskKinds::default());
+        let sink = live.alert_sink().expect("attached").clone();
+        for (kind, sym) in [(K::Fast, "NBIL"), (K::Fast, "MSAI"), (K::Burst, "NBIL")] {
+            sink.offer_runner(crate::rocket::Notice {
+                at_ns: now_ms() * 1_000_000,
+                ..crate::rocket::Notice::test(kind, sym)
+            });
+        }
+        let mut sent = Vec::new();
+        while let Ok(Ok(f)) = tokio::time::timeout(Duration::from_millis(400), frames.recv()).await
+        {
+            if f.contains("\"runners.notice\"") {
+                let v: Value = serde_json::from_str(&f).unwrap();
+                sent.push(format!("{} {}", v["data"]["symbol"], v["kind"]));
+            }
+        }
+        assert_eq!(
+            sent,
+            ["\"MSAI\" \"runners.fast\"", "\"NBIL\" \"runners.burst\""]
+        );
+        let (items, _, _) = feed.items(today);
+        let held = items
+            .iter()
+            .find(|i| i["symbol"] == "NBIL" && i["notice"] == "runners.fast")
+            .expect("the held alert is in the log");
+        assert!(held.to_string().contains("\"fund\""), "{held}");
     }
 
     /// Exchange halts through the real task (plan "halt sounds", 2026-11-16): a covered stock's

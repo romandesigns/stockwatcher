@@ -55,6 +55,26 @@ pub fn is_test_issue(symbol: &str) -> bool {
     }
 }
 
+/// Whether an asset name is an exchange-traded fund's or note's (mostly the 2x single-stock
+/// ones: "GraniteShares 2x Long NBIS Daily ETF"). By name, the only field the asset list has.
+pub fn is_fund_name(name: &str) -> bool {
+    const WORDS: [&str; 8] = [
+        "etf",
+        "etfs",
+        "etn",
+        "etns",
+        "proshares",
+        "direxion",
+        "ishares",
+        "graniteshares",
+    ];
+    let lower = name.to_lowercase();
+    lower.contains("daily target")
+        || lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| WORDS.contains(&w))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,6 +86,27 @@ mod tests {
         }
         for s in ["ZZZ", "TEST", "ATESTS", "MSAI", "FAKEPACA", "SMPL", ""] {
             assert!(!is_test_issue(s), "{s}");
+        }
+    }
+
+    #[test]
+    fn funds_are_told_from_companies_by_name() {
+        for n in [
+            "GraniteShares ETF Trust GraniteShares 2x Long NBIS Daily ETF",
+            "ProShares Ultra Silver",
+            "MicroSectors FANG+ 3X Leveraged ETNs",
+            "T-REX 2X Inverse MSTR Daily Target",
+        ] {
+            assert!(is_fund_name(n), "{n}");
+        }
+        for n in [
+            "MultiSensor AI Holdings, Inc. Common Stock",
+            "Netflix, Inc.",
+            "Getfugu Holdings",
+            "X3 Acquisition Corp. Ltd. Warrant",
+            "",
+        ] {
+            assert!(!is_fund_name(n), "{n}");
         }
     }
 

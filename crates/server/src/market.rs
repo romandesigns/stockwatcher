@@ -6173,7 +6173,13 @@ impl Market {
             return;
         }
         let day = self.clock().and_then(|c| c.day);
+        let assets = self.assets();
         for n in notices {
+            // What live would hold for a fund is not news in practice either.
+            let name = assets.get(&n.symbol).map(|a| a.name.as_str());
+            if crate::alerts::runners::fund_held(n.kind, name) {
+                continue;
+            }
             let _ = self.0.tx.send(Arc::new(Outbound {
                 seq,
                 kind: OutKind::Practice(crate::practice::frame(n, day)),
@@ -6447,6 +6453,16 @@ impl Market {
     /// `assets.json` as loaded (a cheap `Arc` clone): names and exchanges for search frames.
     pub fn assets(&self) -> Arc<HashMap<String, AssetMeta>> {
         self.0.assets.lock().expect("assets lock").clone()
+    }
+
+    #[cfg(test)]
+    pub fn set_assets_for_test(&self, names: &[(&str, &str)]) {
+        let meta = |name: &str| AssetMeta {
+            name: name.into(),
+            exchange: "NASDAQ".into(),
+        };
+        let map = names.iter().map(|(s, n)| (s.to_string(), meta(n)));
+        *self.0.assets.lock().expect("assets lock") = Arc::new(map.collect());
     }
 
     /// The `quotes.directory` frame: every candidate with its name and exchange.
@@ -8594,6 +8610,39 @@ mod tests {
                 assert!(offered.try_recv().is_err());
             }
         }
+    }
+
+    /// Practice holds a fund's setup alerts exactly as the live path does (`fund_held`): the
+    /// company's same alert and the fund's burst still come through.
+    #[test]
+    fn practice_drops_a_funds_setup_alerts_like_live() {
+        use crate::rocket::{Notice, NoticeKind};
+        let market = Market::idle(ClockMode::Replay, "test", None);
+        market.bench_set_clock(UnixNanos(1_792_670_400_000_000_000));
+        market.set_assets_for_test(&[
+            ("NBIL", "GraniteShares 2x Long NBIS Daily ETF"),
+            ("MSAI", "MultiSensor AI Holdings, Inc. Common Stock"),
+        ]);
+        let mut rx = market.subscribe();
+        market.offer_notices(vec![
+            Notice::test(NoticeKind::SignalsTrigger, "NBIL"),
+            Notice::test(NoticeKind::SignalsTrigger, "MSAI"),
+            Notice::test(NoticeKind::Burst, "NBIL"),
+        ]);
+        let mut got = Vec::new();
+        while let Ok(o) = rx.try_recv() {
+            if let OutKind::Practice(f) = &o.kind {
+                let v: Value = serde_json::from_str(f).unwrap();
+                got.push((v["symbol"].clone(), v["kind"].clone()));
+            }
+        }
+        assert_eq!(
+            got,
+            [
+                (json!("MSAI"), json!("signals.trigger")),
+                (json!("NBIL"), json!("runners.burst")),
+            ]
+        );
     }
 
     /// A print that arrives late, or a history load finishing behind the live tail, does not move

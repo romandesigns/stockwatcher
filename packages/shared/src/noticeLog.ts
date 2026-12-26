@@ -291,6 +291,8 @@ export const HELD: Record<string, string> = {
   // rw-mp5-1's gate and its 5 s window (crates/server/src/mp5_gate).
   mp5_gate: "not in play and no prior run (rw-mp5-1 gate)",
   mp5_dedup: "another alert on the stock within 5 s",
+  // A setup alert on an exchange-traded fund (crates/server/src/alerts/runners.rs `fund_held`).
+  fund: "a fund repeating its stock's move (still on the panels)",
   // A price alert past the day's phone budget (crates/server/src/alerts/delivery.rs).
   budget: "daily phone limit reached",
 };

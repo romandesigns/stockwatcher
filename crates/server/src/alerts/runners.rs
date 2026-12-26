@@ -84,6 +84,13 @@
 //!      $6.60 in 13 minutes and the phone got only the $2.91 breakout. 15 % was picked up front,
 //!      not tuned (research rules: nothing from 2026-10-21 on may tune it).
 //!
+//!   Before all of them, on both paths and in the practice market alike: an exchange-traded fund's
+//!   setup alert ([`fund_held`]) -> `fund`. A 2x single-stock ETF repeats its stock's move, often
+//!   as two or three alerts in the same second. Of the 9,810 pushes of 2026-11-25..12-24, 617
+//!   were these: 4.9 % reached +10 % before -5 % against 19.7 % for companies, and none of the 494
+//!   stock-days that went on to gain 20 % is lost without them. Its bursts, runs, halts and model
+//!   picks still ring, and every one stays on the panels and in the ledger.
+//!
 //!   None of these looks at the anti-spike guard (`super::spike`): "Warn on sudden spikes"
 //!   (`alerts.prefs` `warnSpikes`, default on) only marks a notice, it holds nothing (owner,
 //!   2026-11-28; a phone hold `spike` was built first and never shipped).
@@ -178,6 +185,23 @@ pub enum Hold {
     /// "Group repeat alerts" (default on): the same stock's same [`group_family`] was already
     /// sent in this [`session_part`] (module docs, "Limits" 4a). Folded into its card.
     Grouped,
+    /// A setup alert on an exchange-traded fund ([`fund_held`]).
+    Fund,
+}
+
+/// Whether a notice of `kind` is held for an exchange-traded fund (module docs, "Limits").
+/// `name` is the asset's; without one it is treated as a company.
+pub fn fund_held(kind: NoticeKind, name: Option<&str>) -> bool {
+    matches!(
+        kind,
+        NoticeKind::SignalsTrigger
+            | NoticeKind::SignalsCrossing
+            | NoticeKind::Fast
+            | NoticeKind::Breakout
+            | NoticeKind::Pullback
+            | NoticeKind::PullbackCrossing
+            | NoticeKind::FollowUp
+    ) && name.is_some_and(market_events::universe::is_fund_name)
 }
 
 impl Hold {
@@ -192,6 +216,7 @@ impl Hold {
             Hold::Mp5Dedup => "mp5_dedup",
             Hold::Repeat => "repeat",
             Hold::Grouped => "grouped",
+            Hold::Fund => "fund",
         }
     }
 }

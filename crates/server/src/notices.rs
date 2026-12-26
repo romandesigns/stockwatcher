@@ -432,6 +432,7 @@ fn held_words(code: &str) -> Option<&'static str> {
         "mp5_dedup" => "another alert on the stock within 5 s",
         "repeat" => "same stock sent less than 5 min earlier",
         "grouped" => "grouped into the stock's earlier alert",
+        "fund" => "a fund repeating its stock's move (still on the panels)",
         "budget" => "daily phone limit reached",
         "off" => "phone alerts off for it",
         "merged" => "merged into an earlier alert",
@@ -867,7 +868,8 @@ mod tests {
                 Hold::Mp5Gate => Hold::Mp5Dedup,
                 Hold::Mp5Dedup => Hold::Repeat,
                 Hold::Repeat => Hold::Grouped,
-                Hold::Grouped => return None,
+                Hold::Grouped => Hold::Fund,
+                Hold::Fund => return None,
             })
         }
         fn next_phone(h: PhoneHold) -> Option<PhoneHold> {

@@ -117,6 +117,7 @@ export const HOLD_LABELS: Readonly<Record<string, string>> = {
   merged: "held: merged into an earlier alert",
   repeat: "held: repeat (hide repeat alerts)",
   switched_off: "held: detector switched off",
+  fund: "held: a fund, not a stock",
   no_device: "no device wanted it",
   unknown: "not in the ledger",
 };
