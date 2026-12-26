@@ -24,6 +24,7 @@ pub mod backtest;
 /// Offline daily-volume compatibility check (plan §9); reads only the local archive.
 pub mod compat;
 mod config;
+pub mod dip;
 pub mod import;
 mod live;
 pub mod news_stream;
