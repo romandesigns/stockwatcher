@@ -345,6 +345,31 @@ fn redact(args: &Value) -> Value {
     a
 }
 
+/// Why the order a write was about was refused by the broker, if it was. It is found by the
+/// write's client order id or, for a modify, its id; an order placed without one is the newest.
+fn reject_reason(state: &Value, args: &Value) -> Option<String> {
+    let find = |field: &str, want: &Value| {
+        want.as_str().and_then(|want| {
+            let orders = state["orders"].as_array()?;
+            orders.iter().rev().find(|o| o[field] == want).cloned()
+        })
+    };
+    let newest = || {
+        let last = state["orders"].as_array()?.last()?;
+        (args["client_order_id"].is_null() && last["symbol"] == args["symbol"])
+            .then(|| last.clone())
+    };
+    let order = find("clientOrderId", &args["client_order_id"])
+        .or_else(|| find("id", &args["id"]))
+        .or_else(newest)?;
+    (order["status"] == "rejected").then(|| {
+        order["rejectReason"]
+            .as_str()
+            .unwrap_or("rejected")
+            .to_string()
+    })
+}
+
 /// The ticker a paper write was about: named by the order, or looked up by its id in the
 /// resulting `paperState`. A reset is about none.
 fn order_symbol(args: &Value, result: &str) -> Option<String> {
@@ -448,10 +473,13 @@ impl Tools {
             }
             let fills: Vec<Value> = got.iter().filter(|f| wire::frame_type(f) == "paper.fill").cloned().collect();
             let state = got.iter().rev().find(|f| wire::frame_type(f) == "paper.state");
+            // A rejected order still comes back in a paper.state, so the frame alone is no yes.
+            let rejected = state.and_then(|s| reject_reason(s, &args));
             Ok(out(
                 &json!({
                     "mode": mode.as_str(),
-                    "accepted": state.is_some(),
+                    "accepted": state.is_some() && rejected.is_none(),
+                    "rejected": rejected,
                     "fills": shrink::shrink(&Value::Array(fills), Limits::default()),
                     "paperState": state.map(|s| shrink::shrink(s, Limits { items: 20, ..Limits::default() })),
                     "note": if state.is_none() { "no paper.state within 5 s; check sw_paper_state" } else { "" },
@@ -1000,6 +1028,7 @@ impl Tools {
             "symbol": a.order.symbol, "side": a.order.side, "order_type": a.order.order_type, "qty": a.order.qty,
             "limit_price": a.order.limit_price, "stop_price": a.order.stop_price,
             "take_profit": a.order.take_profit, "stop_loss": a.order.stop_loss,
+            "client_order_id": a.order.client_order_id,
         }))
         .unwrap_or_default();
         self.paper_write("sw_order_place", args, mode, wire::order_place(&a.order))
@@ -1183,6 +1212,27 @@ mod tests {
             log_path: std::env::temp_dir().join("sw-mcp-test-actions.log"),
         };
         Tools::new(Client::new(cfg).unwrap())
+    }
+
+    #[test]
+    fn a_rejected_order_is_not_reported_as_accepted() {
+        let state = json!({ "orders": [
+            { "id": "o-1", "clientOrderId": "a", "symbol": "MSAI", "status": "open" },
+            { "id": "o-2", "clientOrderId": "b", "symbol": "MSAI", "status": "rejected", "rejectReason": "bad_bracket" },
+        ]});
+        let why = |args: Value| reject_reason(&state, &args);
+        assert_eq!(
+            why(json!({ "client_order_id": "a", "symbol": "MSAI" })),
+            None
+        );
+        let bad = Some("bad_bracket".to_string());
+        assert_eq!(
+            why(json!({ "client_order_id": "b", "symbol": "MSAI" })),
+            bad
+        );
+        assert_eq!(why(json!({ "symbol": "MSAI" })), bad);
+        assert_eq!(why(json!({ "id": "o-1" })), None);
+        assert_eq!(why(json!({})), None);
     }
 
     #[test]
