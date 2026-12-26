@@ -668,6 +668,17 @@ pub(crate) struct LastPrice {
     pub at: UnixNanos,
 }
 
+/// The practice account's message about an order its cash could not cover.
+fn paper_notice(what: &str, id: &str) -> NoticeWire {
+    let why = CommandError::Invalid(paper_broker::RejectReason::InsufficientBuyingPower).message();
+    NoticeWire {
+        at: crate::observe::wall_now().div_euclid(1_000_000),
+        text: format!("{what}: {why}"),
+        order_id: Some(id.to_owned()),
+        fresh: true,
+    }
+}
+
 /// Records a price-qualifying print, unless the symbol already has a later one. Prints arrive out
 /// of execution order (late reports, a history load finishing behind the live tail); letting an
 /// older print win moved a stock across the $0.10-$25 band on a price it had already left. The
@@ -4985,6 +4996,9 @@ impl Market {
         let mut paper = self.0.paper.lock().expect("paper lock");
         let out = paper.on_trade(symbol, price, size, t);
         let mut desk = self.0.paper_desk.lock().expect("paper desk lock");
+        if let Some(id) = &out.short {
+            desk.notice = Some(paper_notice("Order stopped", id));
+        }
         if out.changed && desk.unsent.is_none() {
             desk.unsent = Some(std::time::Instant::now());
         }
@@ -5140,12 +5154,16 @@ impl Market {
         let order = cmd.into_new_order();
         // Looked up before taking the paper lock: `known` needs the core lock, and the two are
         // never nested. "Known" is the full symbol list, candidates or not.
-        let known = {
+        let (known, last) = {
             let core = self.0.core();
-            self.known(&core, &order.symbol)
+            let last = core.last_price.get(&order.symbol).map(|p| p.price);
+            (self.known(&core, &order.symbol), last)
         };
         let now = self.paper_now();
         let mut paper = self.0.paper.lock().expect("paper lock");
+        if let Some(last) = last {
+            paper.set_last(&order.symbol, last);
+        }
         let id = paper.place(order, now, |_| known);
         let refused = paper.order(&id).and_then(|o| o.reject_reason);
         if let Some(r) = refused {
@@ -8783,6 +8801,25 @@ mod tests {
 
     /// The refusal a client toasts: there with the rejected order, and still fresh in the next
     /// state, so a fill a moment later does not take it away.
+    #[test]
+    fn an_order_beyond_the_cash_is_refused_or_stopped_with_a_reason() {
+        let market = Market::idle(ClockMode::Replay, "test", None);
+        let place = |b: &mut Broker, qty: i64| {
+            let cmd = json!({"symbol":"AAA","side":"buy","orderType":"market","qty":qty});
+            let cmd: PlaceCommand = serde_json::from_value(cmd).unwrap();
+            b.place(cmd.into_new_order(), 0, |_| true)
+        };
+        let id = place(&mut market.0.paper.lock().unwrap(), 50_000);
+        market.paper_print("AAA", Price::from_cents(1_230), 60_000, 1);
+        let v: Value = serde_json::from_str(&market.paper_state_frame()).unwrap();
+        assert_eq!(v["orders"][0]["status"], "cancelled");
+        assert_eq!(
+            v["notice"]["text"],
+            "Order stopped: not enough cash in the practice account"
+        );
+        assert_eq!(v["notice"]["orderId"], id.as_str());
+    }
+
     #[test]
     fn a_refused_practice_order_says_why() {
         let market = Market::idle(ClockMode::Replay, "test", None);

@@ -100,7 +100,7 @@ An audit bought $3.56M of a small cap on the $100,000 account, filled at once at
 
 | Rule | What happens |
 |---|---|
-| **Cash only** | An order that costs more than `account.buyingPower` is `rejected` with `insufficient_buying_power` (and `paper.state.notice` says so, once). Judged at its limit, its stop, or the last print; other working entries reserve their cost. Shorts are still allowed, inside the same cash: their proceeds are not spendable. Closing a position never needs cash |
+| **Cash only** | An order that costs more than `account.buyingPower` is `rejected` with `insufficient_buying_power` (and `paper.state.notice` says so, once). Judged at its limit, its stop, or the last print (the market's last price before the simulator has seen one); other working entries reserve their cost. Shorts are still allowed, inside the same cash: their proceeds are not spendable. Closing a position never needs cash |
 | **The spread** | A market order or a hit stop buys at the estimated ask and sells at the estimated bid, never better than the print |
 | **Size** | A print fills at most the shares it traded; the rest keeps working (`open` with `filledQty`, or `triggered` for a hit stop). If the price outruns the cash, the rest is `cancelled` with `insufficient_buying_power` |
 

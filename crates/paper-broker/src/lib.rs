@@ -354,6 +354,9 @@ impl Order {
 #[derive(Clone, Debug, Default)]
 struct Tape {
     prints: VecDeque<(Price, i64)>,
+    /// The market's last price when an order was placed, for its cost before this broker has seen
+    /// a print of the symbol (after a restart, a reset or a replay seek). Never a fill price.
+    last: Option<Price>,
     /// Spread over mid, as a fraction.
     spread: Option<f64>,
 }
@@ -530,6 +533,8 @@ pub struct TradeOutcome {
     pub finished: Vec<Fill>,
     /// An order changed status, not just its filled shares: worth showing at once.
     pub settled: bool,
+    /// An order whose remainder was cancelled because the cash ran out (the last of them).
+    pub short: Option<String>,
     pub changed: bool,
 }
 
@@ -623,8 +628,8 @@ impl Broker {
     /// fill itself is held to the cash).
     fn need(&self, o: &Order) -> i128 {
         let price = entry_price(o.order_type, o.limit_price, o.stop_price).or_else(|| {
-            let last = self.tape.get(&o.symbol)?.prints.back()?;
-            Some(last.0)
+            let tape = self.tape.get(&o.symbol)?;
+            tape.prints.back().map(|p| p.0).or(tape.last)
         });
         let opening = self.opening(&o.symbol, o.side, o.left());
         price.map_or(0, |p| opening as i128 * p.micros() as i128)
@@ -635,6 +640,12 @@ impl Broker {
     pub fn set_spread(&mut self, symbol: &str, spread: Option<f64>) {
         let ok = spread.filter(|s| s.is_finite() && (0.0..1.0).contains(s));
         self.tape.entry(symbol.to_owned()).or_default().spread = ok;
+    }
+
+    /// The market's last price of `symbol`: what a market order is costed at until this broker has
+    /// seen a print of its own.
+    pub fn set_last(&mut self, symbol: &str, price: Price) {
+        self.tape.entry(symbol.to_owned()).or_default().last = Some(price);
     }
 
     /// Account-wide realized P&L in micro-dollars, including positions that went flat.
@@ -1084,6 +1095,7 @@ impl Broker {
                 o.status = Status::Cancelled;
                 o.reject_reason = Some(RejectReason::InsufficientBuyingPower);
                 o.updated_at = t;
+                out.short = Some(o.id());
                 out.changed = true;
             }
             match (role, group) {

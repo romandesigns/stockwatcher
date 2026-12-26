@@ -1708,3 +1708,28 @@ fn random_brackets_never_flip_overspend_or_lose_money_to_rounding() {
         assert_eq!(b.cash() - STARTING_CASH_MICROS, b.realized());
     }
 }
+
+/// After a restart or a replay seek the broker has seen no print yet: the market's last price
+/// costs the order, and never fills it.
+#[test]
+fn an_order_is_costed_before_the_first_print() {
+    let mut b = Broker::new();
+    b.set_last("SMPL", Price::from_cents(1_230));
+    let market = |qty| NewOrder {
+        symbol: "SMPL".into(),
+        side: Side::Buy,
+        order_type: OrderType::Market,
+        qty,
+        limit_price: None,
+        stop_price: None,
+        client_order_id: None,
+        bracket: None,
+    };
+    assert_eq!(
+        reject(&mut b, market(50_000)),
+        Some(RejectReason::InsufficientBuyingPower)
+    );
+    let id = place(&mut b, market(1_000));
+    assert_eq!(status(&b, &id), Status::Open);
+    assert_eq!(b.fills().count(), 0);
+}
