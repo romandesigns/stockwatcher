@@ -38,16 +38,20 @@ import {
   parseDashboard,
   parseFavorites,
   parseHiddenPanels,
+  parsePanelOrders,
   parseSearchRecents,
   toggledFavorites,
   parseSymbol,
   parseTradeQty,
   parseView,
+  withPanelOrderReset,
   withPanelShown,
+  withPanelsSwapped,
   type AssistantActivity,
   type DashboardSlot,
   type DashboardState,
   type HiddenPanels,
+  type PanelOrders,
   type PanelState,
   type ViewState,
 } from "./namespaces.ts";
@@ -169,6 +173,8 @@ export interface AppState {
   themePref: ThemePref;
   /** The panels switched off on each page (APP_NS.panels, Settings → Panels). */
   hiddenPanels: HiddenPanels;
+  /** Where each page's panels sit (APP_NS.panels; a panel dropped on another swaps the two). */
+  panelOrders: PanelOrders;
   /** Which account the live market's orders go to (Settings → Trading), and the server's word on Alpaca paper. */
   tradingAccount: TradingAccount;
   brokerStatus: BrokerStatus;
@@ -247,6 +253,10 @@ export interface AppState {
   setThemePref(pref: ThemePref): void;
   /** Shows or hides one dashboard panel on one page. */
   setPanelShown(page: PanelPage, panel: string, shown: boolean): void;
+  /** Puts two panels of one page in each other's place. */
+  swapPanels(page: PanelPage, a: string, b: string): void;
+  /** One page's panels back where they are by default. */
+  resetPanelOrder(page: PanelPage): void;
   /** Writes the shown symbol's drawings back as a per-drawing patch (never overwrites another device's edit of a different drawing). */
   setDrawings(next: Drawing[]): void;
   /** How many charts the dashboard shows (clamped to 1–4); the selection moves inside the new count. */
@@ -371,6 +381,7 @@ function syncedFrom(sync: SettingsSync, shownSymbol: string) {
     hodFilter: sync.get(HOD_FILTER_NS) ?? null,
     themePref: parseThemePref(sync.get(APP_NS.theme)),
     hiddenPanels: parseHiddenPanels(sync.get(APP_NS.panels)),
+    panelOrders: parsePanelOrders(sync.get(APP_NS.panels)),
     tradingAccount: parseTradingAccount(sync.get(TRADING_NS.account)),
     brokerStatus: parseBrokerStatus(sync.get(TRADING_NS.status)),
     simulatorCash: parseStartingCash(sync.get(TRADING_NS.simulator)),
@@ -595,6 +606,8 @@ export function createAppStore({ sync, device, legacy }: AppStoreOptions): AppSt
     setTradeQty: (qty) => sync.set(APP_NS.tradeQty, parseTradeQty(qty)),
     setThemePref: (pref) => sync.set(APP_NS.theme, parseThemePref(pref)),
     setPanelShown: (page, panel, shown) => sync.set(APP_NS.panels, withPanelShown(sync.get(APP_NS.panels), page, panel, shown)),
+    swapPanels: (page, a, b) => sync.set(APP_NS.panels, withPanelsSwapped(sync.get(APP_NS.panels), page, a, b)),
+    resetPanelOrder: (page) => sync.set(APP_NS.panels, withPanelOrderReset(sync.get(APP_NS.panels), page)),
     setDrawings: (next) => {
       const ns = get().shownSymbol ? drawingsNs(get().shownSymbol) : null;
       if (!ns) return;
@@ -742,7 +755,7 @@ export function createAppStore({ sync, device, legacy }: AppStoreOptions): AppSt
       case APP_NS.theme:
         return store.setState({ themePref: parseThemePref(sync.get(ns)) });
       case APP_NS.panels:
-        return store.setState({ hiddenPanels: parseHiddenPanels(sync.get(ns)) });
+        return store.setState({ hiddenPanels: parseHiddenPanels(sync.get(ns)), panelOrders: parsePanelOrders(sync.get(ns)) });
       case APP_NS.assistant:
         return store.setState({ assistant: parseAssistant(sync.get(ns)) });
       case APP_NS.searchRecents:

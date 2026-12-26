@@ -20,6 +20,7 @@ import {
 import { memo, type ReactNode } from "react";
 import { StarButton } from "../favorites/StarButton.tsx";
 import { useTickerPress } from "../lib/useTickerPress.ts";
+import { PanelGrip } from "./PanelGrip.tsx";
 
 /** How many rows the panel has to show: 1 while the server has a live panel (picks or the empty note), else 0 (hidden). */
 export function aiItemCount(s: AiState): number {
@@ -258,7 +259,8 @@ function Header({ id, panel }: { id: string; panel: AiPanelMessage }) {
   const m = panel.model;
   return (
     <div className="flex flex-col gap-1.5 px-1">
-      <div className="flex min-w-0 items-center gap-2">
+      <div data-panel-header className="relative flex min-w-0 items-center gap-2">
+        <PanelGrip className="-left-3" />
         <Glyph layers={SPARKLE} className="size-4 text-[color-mix(in_srgb,var(--primary)_62%,var(--foreground))]" />
         <h2 id={id} className="panel-title shrink-0">
           AI picks

@@ -25,7 +25,8 @@ export function AppSettingsDialog() {
   const brokerStatus = useApp((s) => s.brokerStatus);
   const themePref = useApp((s) => s.themePref);
   const hiddenPanels = useApp((s) => s.hiddenPanels);
-  return <SettingsDialog open={open} onOpenChange={app.setSettingsOpen} persistKey="sw-settings" sections={[tradingAccountSection(liveAccount, brokerStatus, app.setLiveAccount, simulatorCash, app.setSimulatorCash), runnersNotifySection(), panelsSection(hiddenPanels, app.setPanelShown), chartSettingsSection(chartSettings, app.setChartSettings, indicators), drawingSettingsSection(drawingSettings, app.setDrawingSettings), appearanceSection(themePref, app.setThemePref), helpSection(() => app.setSettingsOpen(false))]} />;
+  const panelOrders = useApp((s) => s.panelOrders);
+  return <SettingsDialog open={open} onOpenChange={app.setSettingsOpen} persistKey="sw-settings" sections={[tradingAccountSection(liveAccount, brokerStatus, app.setLiveAccount, simulatorCash, app.setSimulatorCash), runnersNotifySection(), panelsSection(hiddenPanels, app.setPanelShown, panelOrders, app.resetPanelOrder), chartSettingsSection(chartSettings, app.setChartSettings, indicators), drawingSettingsSection(drawingSettings, app.setDrawingSettings), appearanceSection(themePref, app.setThemePref), helpSection(() => app.setSettingsOpen(false))]} />;
 }
 
 /**

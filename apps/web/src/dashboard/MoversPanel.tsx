@@ -54,6 +54,7 @@ import { Glyph } from "../glyphs/Glyph.tsx";
 import { useRowValues } from "../glyphs/ValuesCard.tsx";
 import { Reveal } from "./Reveal.tsx";
 import { Flame, MarksLine, RowLine } from "./RowMarks.tsx";
+import { PanelGrip } from "./PanelGrip.tsx";
 
 const hhmm = (ms: number) => formatEtTime(ms);
 
@@ -376,8 +377,9 @@ export function MoversPanelView({
       data-panel={kind}
       className="@container/movers flex h-full min-h-0 min-w-0 flex-col gap-2 rounded-xl bg-card p-2.5"
     >
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-1">
-        <div className="flex min-w-0 flex-auto items-baseline gap-2">
+      <div data-panel-header className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-1">
+        <div className="relative flex min-w-0 flex-auto items-baseline gap-2">
+          <PanelGrip className="-left-3" />
           <h2 id={id} className="panel-title shrink-0">
             {TITLE[kind]}
           </h2>

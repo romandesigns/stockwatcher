@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_TOOLBOX_PHONE, drawingsNs, drawingsToDoc, INDICATOR_PRESETS, replaceIndicator, resetIndicator, SYNC_NS, toggleIndicator, type Drawing, type IndicatorSpec } from "@stockwatcher/chart-core";
-import { applyPatch, createSettingsSync, type SettingsClientMessage } from "@stockwatcher/shared";
+import { applyPatch, createSettingsSync, DEFAULT_PANEL_ORDER, type SettingsClientMessage } from "@stockwatcher/shared";
 import { APP_NS, DEFAULT_VIEW, parseAssistant, parseDashboard, parseFavorites, parseSearchRecents, parseSymbol, parseTradeQty, parseView, visibleSlots } from "./namespaces.ts";
 import { createAppStore, shownTicker, type DevicePrefs } from "./store.ts";
 
@@ -148,6 +148,33 @@ describe("app store: synced state", () => {
     r.s().setPanelShown("practice", "hot", true);
     expect(r.s().hiddenPanels).toEqual({ dashboard: ["halt"], practice: ["fromNewerBuild"] });
     expect(r.sync.get(APP_NS.panels)).toEqual({ dashboard: { hidden: ["halt"] }, practice: { hidden: ["fromNewerBuild"], order: ["a"] }, extra: 1 });
+  });
+
+  test("panels swap places per page, beside what is hidden; the default arrangement is not stored", () => {
+    const r = rig();
+    expect(r.s().panelOrders).toEqual({ dashboard: DEFAULT_PANEL_ORDER, practice: DEFAULT_PANEL_ORDER });
+    r.s().setPanelShown("practice", "halt", false);
+    r.s().swapPanels("practice", "signals", "hot");
+    expect(r.s().panelOrders.dashboard).toEqual(DEFAULT_PANEL_ORDER);
+    expect(r.s().panelOrders.practice.side).toEqual(["ai", "favorites", "hot", "gainers"]);
+    expect(r.s().hiddenPanels.practice).toEqual(["halt"]);
+    // Hiding a panel afterwards keeps the arrangement.
+    r.s().setPanelShown("practice", "ross", false);
+    expect(r.s().panelOrders.practice.side).toEqual(["ai", "favorites", "hot", "gainers"]);
+    r.s().resetPanelOrder("practice");
+    expect(r.sync.get(APP_NS.panels)).toEqual({ practice: { hidden: ["halt", "ross"] } });
+    // Swapping back by hand is the default too.
+    r.s().swapPanels("practice", "ai", "hot");
+    r.s().swapPanels("practice", "ai", "hot");
+    expect(r.sync.get(APP_NS.panels)).toEqual({ practice: { hidden: ["halt", "ross"] } });
+  });
+
+  test("another device's arrangement arrives; an older client's document has none", () => {
+    const r = rig();
+    r.remote(APP_NS.panels, { dashboard: { hidden: [], order: { side: ["gainers", "junk"], bottom: 4 } } });
+    expect(r.s().panelOrders.dashboard.side).toEqual(["ai", "favorites", "signals", "gainers", "junk"]);
+    r.remote(APP_NS.panels, { dashboard: { hidden: ["hot"] } });
+    expect(r.s().panelOrders.dashboard).toEqual(DEFAULT_PANEL_ORDER);
   });
 
   test("this device's unconfirmed edit stays on top of a remote change (the engine's rule, seen through the store)", () => {

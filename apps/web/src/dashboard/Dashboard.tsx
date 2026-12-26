@@ -39,6 +39,8 @@ export function Dashboard({ choice, feed }: Connection) {
   // or more after Shift+click (owner, 2026-11-15); the grid itself is the shared ChartGrid.
   const { panel: dashboard, selected, selection } = usePanel("dashboard");
   const hiddenPanels = useApp((s) => s.hiddenPanels.dashboard);
+  const panelOrder = useApp((s) => s.panelOrders.dashboard);
+  const swapPanels = useCallback((a: string, b: string) => app.swapPanels("dashboard", a, b), [app]);
   const searchOpen = useApp((s) => s.searchOpen);
   const recents = useApp((s) => s.searchRecents);
   const [detectionSelection, setDetectionSelection] = useState<{ index: number; symbol: string; episodeId: string; runEpoch: string } | null>(null);
@@ -141,7 +143,7 @@ export function Dashboard({ choice, feed }: Connection) {
           stocks), each panel shown only while it has items; stacked under the charts on a narrow
           panel (DashboardPanels). The panel scrolls when the charts' minimum height does not fit. */}
       <ScrollArea className="flex-1" viewportClassName="@container/panel flex flex-col">
-        <DashboardPanels ross={feed.ross} rocket={feed.rocket} detection={feed.detection} favorites={feed.favorites} pressure={feed.pressure} movers={feed.movers} hod={feed.hod} ai={choice.market === "live" ? feed.ai : undefined} pending={feed.pending} prewatch={feed.prewatch} hidden={hiddenPanels} onPick={openTickerChart} onEpisodePick={pickDetection} onEpisodeClear={clearDetection}>
+        <DashboardPanels ross={feed.ross} rocket={feed.rocket} detection={feed.detection} favorites={feed.favorites} pressure={feed.pressure} movers={feed.movers} hod={feed.hod} ai={choice.market === "live" ? feed.ai : undefined} pending={feed.pending} prewatch={feed.prewatch} hidden={hiddenPanels} order={panelOrder} onSwap={swapPanels} onPick={openTickerChart} onEpisodePick={pickDetection} onEpisodeClear={clearDetection}>
           {liveEmpty ? (
             // The live market lists nothing before a session's first trade, and all weekend.
             <div className="flex flex-1 flex-col items-center justify-center gap-1 text-center">

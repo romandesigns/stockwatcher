@@ -64,8 +64,9 @@ export function detectionView(pickedRecent: boolean, c: { active: number; recent
 /**
  * The dashboard's panels (owner, 2026-10-30 wireframe, web and desktop): a right column beside the
  * charts with **Favorites, Signals, Top Gainers** stacked (no tabs), and a full-width bottom row
- * under both with **Ross Panel, Runners, Halt watcher, Hot stocks** side by side. Each group keeps
- * this fixed order; a panel shows only while it has items, and a group with none closes.
+ * under both with **Ross Panel, Runners, Halt watcher, Hot stocks** side by side. This is the default
+ * arrangement (the owner can swap panels, {@link PanelOrder}); a panel shows only while it has items,
+ * and a group with none closes.
  */
 export type SidePanel = "ai" | "favorites" | "signals" | "gainers";
 export type BottomPanel = "pending" | "watch" | "ross" | "hod" | "rocket" | "halt" | "hot" | "trades";
@@ -97,9 +98,74 @@ export function panelOnPage(panel: DashboardPanel, page: PanelPage): boolean {
   return (ONE_PAGE[panel] ?? page) === page;
 }
 
-/** The panels of one group that have items and that the owner did not hide, in the group's fixed order. */
+/** The panels of `order` that have items and that the owner did not hide, in that order. */
 export function visiblePanels<P extends DashboardPanel>(order: readonly P[], counts: Readonly<Partial<Record<DashboardPanel, number>>>, hidden: readonly string[] = []): P[] {
   return order.filter((p) => (counts[p] ?? 0) > 0 && !hidden.includes(p));
+}
+
+// ---- The arrangement: dragging a panel onto another swaps the two (owner, 2026-12-26) -----------
+
+export type PanelGroupId = "side" | "bottom";
+export const PANEL_GROUPS: readonly PanelGroupId[] = ["side", "bottom"];
+export const PANEL_GROUP_LABEL: Readonly<Record<PanelGroupId, string>> = { side: "Right column", bottom: "Bottom row" };
+
+/**
+ * One page's arrangement: every panel exactly once, in the group and at the place it sits, hidden
+ * and empty ones included, so a panel that comes back comes back where it was. Ids are strings: one
+ * this build does not know is a newer build's, and keeps its place here so that a swap made on an
+ * older client does not lose it. Draw with {@link knownPanels}.
+ */
+export type PanelOrder = Readonly<Record<PanelGroupId, readonly string[]>>;
+const DEFAULT_GROUPS: Readonly<Record<PanelGroupId, readonly DashboardPanel[]>> = { side: SIDE_PANELS, bottom: BOTTOM_PANELS };
+export const DEFAULT_PANEL_ORDER: PanelOrder = DEFAULT_GROUPS;
+const KNOWN: ReadonlySet<string> = new Set([...SIDE_PANELS, ...BOTTOM_PANELS]);
+const MAX_ORDER = 40;
+
+export function knownPanels(ids: readonly string[]): DashboardPanel[] {
+  return ids.filter((id): id is DashboardPanel => KNOWN.has(id));
+}
+
+/**
+ * A stored arrangement read safely: junk falls back to the default, a panel listed twice keeps its
+ * first place, and a panel the document does not name (added after it was saved) goes into its
+ * default group, after the nearest panel it follows there by default.
+ */
+export function parsePanelOrder(raw: unknown): PanelOrder {
+  const doc = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const seen = new Set<string>();
+  const read = (g: PanelGroupId): string[] => {
+    const ids = Array.isArray(doc[g]) ? (doc[g] as unknown[]) : [];
+    const out: string[] = [];
+    for (const id of ids.slice(0, MAX_ORDER)) {
+      if (typeof id !== "string" || id.length === 0 || id.length > 40 || seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
+    return out;
+  };
+  const order = { side: read("side"), bottom: read("bottom") };
+  for (const g of PANEL_GROUPS) {
+    DEFAULT_GROUPS[g].forEach((id, i) => {
+      if (seen.has(id)) return;
+      const before = DEFAULT_GROUPS[g].slice(0, i).findLast((p) => order[g].includes(p));
+      order[g].splice(before === undefined ? 0 : order[g].indexOf(before) + 1, 0, id);
+      seen.add(id);
+    });
+  }
+  return order;
+}
+
+/** The arrangement with two panels in each other's place; everything else stays. Unchanged when either is not in it. */
+export function swapPanels(order: PanelOrder, a: string, b: string): PanelOrder {
+  const has = (id: string) => PANEL_GROUPS.some((g) => order[g].includes(id));
+  if (a === b || !has(a) || !has(b)) return order;
+  const swap = (ids: readonly string[]) => ids.map((id) => (id === a ? b : id === b ? a : id));
+  return { side: swap(order.side), bottom: swap(order.bottom) };
+}
+
+/** Whether two arrangements draw the same: panels this build does not know are left out. */
+export function samePanelOrder(a: PanelOrder, b: PanelOrder): boolean {
+  return PANEL_GROUPS.every((g) => knownPanels(a[g]).join() === knownPanels(b[g]).join());
 }
 
 /**

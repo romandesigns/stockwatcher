@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { detectionSnapshotView, EMPTY_DETECTION, type DetectionCoreEpisode, type DetectionMessage, type DetectionState } from "./detection.ts";
-import { detectionItemCount, detectionView, detectionViewCounts, BOTTOM_PANELS, panelOnPage, panelsSettled, rocketItemCount, rocketSectionCounts, rossItemCount, SIDE_PANELS, spansPair, visiblePanels } from "./panels.ts";
+import { detectionItemCount, detectionView, detectionViewCounts, BOTTOM_PANELS, DEFAULT_PANEL_ORDER, knownPanels, panelOnPage, parsePanelOrder, samePanelOrder, swapPanels, panelsSettled, rocketItemCount, rocketSectionCounts, rossItemCount, SIDE_PANELS, spansPair, visiblePanels } from "./panels.ts";
 import { EMPTY_ROCKET, type RocketPanelWire, type RocketState } from "./rocket.ts";
 import { EMPTY_ROSS, type RossState } from "./ross.ts";
 import type { RossPanelWire } from "./protocol.ts";
@@ -99,5 +99,61 @@ describe("dashboard panels (web)", () => {
     expect(panelsSettled([true, false, undefined])).toBe(true);
     expect(panelsSettled([true, null])).toBe(false);
     expect(panelsSettled([])).toBe(true);
+  });
+});
+
+describe("the arrangement: two panels swap places (owner, 2026-12-26)", () => {
+  const all = [...SIDE_PANELS, ...BOTTOM_PANELS].sort();
+  const flat = (o: { side: readonly string[]; bottom: readonly string[] }) => [...o.side, ...o.bottom];
+
+  test("within a group and across the two: only those two move, and swapping again undoes it", () => {
+    const within = swapPanels(DEFAULT_PANEL_ORDER, "favorites", "gainers");
+    expect(within).toEqual({ side: ["ai", "gainers", "signals", "favorites"], bottom: BOTTOM_PANELS });
+    const across = swapPanels(DEFAULT_PANEL_ORDER, "signals", "hot");
+    expect(across.side).toEqual(["ai", "favorites", "hot", "gainers"]);
+    expect(across.bottom).toEqual(["pending", "watch", "ross", "hod", "rocket", "halt", "signals", "trades"]);
+    expect(samePanelOrder(swapPanels(across, "signals", "hot"), DEFAULT_PANEL_ORDER)).toBe(true);
+  });
+
+  test("onto itself, or with a panel that is not there: nothing changes", () => {
+    expect(swapPanels(DEFAULT_PANEL_ORDER, "hot", "hot")).toBe(DEFAULT_PANEL_ORDER);
+    expect(swapPanels(DEFAULT_PANEL_ORDER, "hot", "nope")).toBe(DEFAULT_PANEL_ORDER);
+  });
+
+  test("a hidden or empty panel keeps its place while others swap around it", () => {
+    const o = swapPanels(DEFAULT_PANEL_ORDER, "ross", "rocket");
+    expect(visiblePanels(knownPanels(o.bottom), { ross: 1, rocket: 1, hot: 1 })).toEqual(["rocket", "ross", "hot"]);
+    expect(visiblePanels(knownPanels(o.bottom), { ross: 1, rocket: 1, hot: 1, hod: 1 })).toEqual(["rocket", "hod", "ross", "hot"]);
+  });
+
+  test("absent or junk documents read as the default", () => {
+    for (const raw of [undefined, null, 7, "x", ["a"], {}, { side: "ai", bottom: 3 }, { side: [null, 4, "", {}] }]) expect(parsePanelOrder(raw)).toEqual(DEFAULT_PANEL_ORDER);
+  });
+
+  test("whatever is stored, every known panel comes out exactly once", () => {
+    for (const raw of [{ side: ["hot", "hot", "ai"], bottom: ["ai", "hot"] }, { side: all }, { bottom: all }, { side: ["x".repeat(41), "hot"] }]) {
+      const o = parsePanelOrder(raw);
+      expect(knownPanels(flat(o)).sort()).toEqual(all as never);
+    }
+    expect(parsePanelOrder({ side: ["hot", "ai"], bottom: ["ai", "hot"] }).side.slice(0, 2)).toEqual(["hot", "ai"]);
+  });
+
+  test("a panel added after the document was saved appears after its default neighbour", () => {
+    const saved = swapPanels(DEFAULT_PANEL_ORDER, "ross", "hot");
+    const old = { side: saved.side.filter((p) => p !== "ai"), bottom: saved.bottom.filter((p) => p !== "hod" && p !== "trades") };
+    const o = parsePanelOrder(old);
+    expect(o.side).toEqual(SIDE_PANELS);
+    // `hod` follows Ross by default, and Ross is now where Hot stocks was; Trades goes after Hot stocks.
+    expect(o.bottom).toEqual(["pending", "watch", "hot", "trades", "rocket", "halt", "ross", "hod"]);
+    // A default arrangement saved before the panel existed is still the default.
+    expect(samePanelOrder(parsePanelOrder({ side: SIDE_PANELS, bottom: BOTTOM_PANELS.filter((p) => p !== "hod") }), DEFAULT_PANEL_ORDER)).toBe(true);
+  });
+
+  test("a newer build's panel keeps its place through a swap here, and is not drawn or counted as a change", () => {
+    const o = parsePanelOrder({ side: SIDE_PANELS, bottom: ["fromNewerBuild", ...BOTTOM_PANELS] });
+    expect(samePanelOrder(o, DEFAULT_PANEL_ORDER)).toBe(true);
+    const s = swapPanels(o, "ai", "hot");
+    expect(s.bottom[0]).toBe("fromNewerBuild");
+    expect(knownPanels(s.bottom)).not.toContain("fromNewerBuild" as never);
   });
 });

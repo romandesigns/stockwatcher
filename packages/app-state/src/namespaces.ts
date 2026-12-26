@@ -1,5 +1,5 @@
 import { parseIndicators, parseLayers, TIMEFRAMES, TRADE_SIZES, type ChartLayers, type IndicatorSpec, type Timeframe } from "@stockwatcher/chart-core";
-import { MAX_FAVORITES, MAX_TICKER_RECENTS, type PanelPage } from "@stockwatcher/shared";
+import { knownPanels, MAX_FAVORITES, MAX_TICKER_RECENTS, parsePanelOrder, samePanelOrder, swapPanels, DEFAULT_PANEL_ORDER, type PanelOrder, type PanelPage } from "@stockwatcher/shared";
 
 // The app-level state that syncs across devices on top of chart-core's SYNC_NS (owner,
 // 2026-10-18: "sync everything possible"; docs/architecture/app-state.md). Same rules as the
@@ -17,7 +17,7 @@ import { MAX_FAVORITES, MAX_TICKER_RECENTS, type PanelPage } from "@stockwatcher
 //                   dashboard's document shape, in its own namespace: the practice page reads the
 //                   replay market, the dashboard the live one, and a ticker or count changed on one
 //                   never moves the other (stockwatcher-live-vs-replay). Selection per device.
-// - `panels`        the panels switched off in Settings → Panels, per page.
+// - `panels`        per page: the panels switched off in Settings → Panels, and their arrangement.
 
 export const APP_NS = {
   view: "view",
@@ -60,9 +60,9 @@ export function parseSymbol(raw: unknown): string | null {
 }
 
 /**
- * The panels switched off on each page. The document is `{ dashboard: { hidden: [id] }, practice:
- * { hidden: [id] } }`: one object per page, so an arrangement (an order, a group) can sit beside
- * `hidden` later without a migration. Ids are kept as they come: a panel this build does not know
+ * The panels switched off on each page. The document is `{ dashboard: { hidden: [id], order: {side,
+ * bottom} }, practice: {…} }`: one object per page, the arrangement ({@link PanelOrders}) beside
+ * `hidden`, and each writer keeps what it does not own. Ids are kept as they come: a panel this build does not know
  * is another build's, and dropping it here would switch it back on there.
  */
 export type HiddenPanels = Readonly<Record<PanelPage, readonly string[]>>;
@@ -82,6 +82,41 @@ export function withPanelShown(raw: unknown, page: PanelPage, id: string, shown:
   const doc = isObj(raw) ? raw : {};
   const rest = parseHiddenPanels(raw)[page].filter((p) => p !== id);
   return { ...doc, [page]: { ...(isObj(doc[page]) ? doc[page] : {}), hidden: shown ? rest : [...rest, id] } };
+}
+
+/**
+ * Where each page's panels sit (packages/shared panels.ts `PanelOrder`). A page with no `order` has
+ * the default arrangement, and going back to it removes the key rather than storing a copy, so that
+ * page follows the default if a later build changes it.
+ */
+export type PanelOrders = Readonly<Record<PanelPage, PanelOrder>>;
+
+export function parsePanelOrders(raw: unknown): PanelOrders {
+  const page = (p: PanelPage): PanelOrder => {
+    const doc = isObj(raw) ? raw[p] : null;
+    return parsePanelOrder(isObj(doc) ? doc.order : null);
+  };
+  return { dashboard: page("dashboard"), practice: page("practice") };
+}
+
+function withPanelOrder(raw: unknown, page: PanelPage, order: PanelOrder | null): Record<string, unknown> {
+  const doc = isObj(raw) ? raw : {};
+  const { order: _, ...rest } = isObj(doc[page]) ? doc[page] : {};
+  return { ...doc, [page]: order ? { ...rest, order } : rest };
+}
+
+/** The document with two panels of one page in each other's place. */
+export function withPanelsSwapped(raw: unknown, page: PanelPage, a: string, b: string): Record<string, unknown> {
+  const next = swapPanels(parsePanelOrders(raw)[page], a, b);
+  // A newer build's panel in it may sit anywhere: then the arrangement is kept, whatever it looks like here.
+  const all = [...next.side, ...next.bottom];
+  const isDefault = samePanelOrder(next, DEFAULT_PANEL_ORDER) && knownPanels(all).length === all.length;
+  return withPanelOrder(raw, page, isDefault ? null : next);
+}
+
+/** The document with one page back in the default arrangement; what is switched off stays off. */
+export function withPanelOrderReset(raw: unknown, page: PanelPage): Record<string, unknown> {
+  return withPanelOrder(raw, page, null);
 }
 
 /** Claude's last practice trade: the ticker, and when (epoch ms, the MCP's clock). */

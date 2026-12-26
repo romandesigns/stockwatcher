@@ -4,6 +4,7 @@ import { WATCH_BASE_RATE, WATCH_NO_FLOAT, watchCardView, type PrewatchState, typ
 import { memo } from "react";
 import { useTickerPress } from "../lib/useTickerPress.ts";
 import { Reveal } from "./Reveal.tsx";
+import { PanelGrip } from "./PanelGrip.tsx";
 
 /**
  * The pre-open Watch card (owner, 2026-11-25, after AKAN 11-24): 04:00–09:30 ET (cleared 09:45),
@@ -19,7 +20,8 @@ export function WatchPanelView({ state, onPick }: { state: PrewatchState; onPick
   const live = state.cards.filter((c) => c.fails.length === 0).length;
   return (
     <aside aria-labelledby="watch-title" data-panel="watch" className="@container/watch flex h-full min-h-0 min-w-0 flex-col gap-2 rounded-xl bg-card p-2.5">
-      <div className="flex min-w-0 items-center gap-2 px-1">
+      <div data-panel-header className="relative flex min-w-0 items-center gap-2 px-1">
+        <PanelGrip />
         <Icon name="gauge" className="size-4 shrink-0 text-muted-foreground" />
         <h2 id="watch-title" className="panel-title shrink-0">
           Pre-open watch
