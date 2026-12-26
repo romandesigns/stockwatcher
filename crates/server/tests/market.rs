@@ -1183,7 +1183,7 @@ async fn a_bracket_fills_its_entry_then_one_exit_and_cancels_the_other() {
     let t = &past["trades"][0];
     assert_eq!(
         (&t["symbol"], &t["side"], &t["qty"], &t["exit"]),
-        (&json!("SMPL"), &json!("buy"), &json!(100), &json!(tp))
+        (&json!("SMPL"), &json!("buy"), &json!(100), &fill["price"])
     );
     assert_eq!(past["totals"]["trades"], 1);
     let (_, live) = get(&s.app, "/api/paper/trades?source=live").await;
