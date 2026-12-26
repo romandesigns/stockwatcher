@@ -34,6 +34,7 @@ import {
   APP_NS,
   MAX_DASHBOARD_CHARTS,
   movedFavorite,
+  parseAssistant,
   parseDashboard,
   parseFavorites,
   parseSearchRecents,
@@ -41,6 +42,7 @@ import {
   parseSymbol,
   parseTradeQty,
   parseView,
+  type AssistantActivity,
   type DashboardSlot,
   type DashboardState,
   type PanelState,
@@ -150,6 +152,8 @@ export interface AppState {
    * (`view`), so the upgrade keeps what was on screen.
    */
   practice: PanelState;
+  /** What Claude last traded on the practice market (APP_NS.assistant); null when it never did. */
+  assistant: AssistantActivity | null;
   /** Price alerts (alerts.ts), oldest first; their server-written states by id; the phone preferences. */
   alerts: AlertRule[];
   alertStates: Record<string, AlertStateWire>;
@@ -349,6 +353,7 @@ function syncedFrom(sync: SettingsSync, shownSymbol: string) {
     drawings: shownSymbol ? drawingsFromDoc(sync.get(drawingsNs(shownSymbol))) : [],
     dashboard: coloredDashboard(parseDashboard(sync.get(APP_NS.dashboard)), colors),
     practice: coloredDashboard(readPanel(sync, "practice"), colors),
+    assistant: parseAssistant(sync.get(APP_NS.assistant)),
     alerts: parseAlertRules(sync.get(ALERTS_NS.rules)),
     alertStates: parseAlertStates(sync.get(ALERTS_NS.state)),
     alertPrefs: parseAlertPrefs(sync.get(ALERTS_NS.prefs)),
@@ -720,6 +725,8 @@ export function createAppStore({ sync, device, legacy }: AppStoreOptions): AppSt
         return store.setState({ tradeQty: parseTradeQty(sync.get(ns)) });
       case APP_NS.theme:
         return store.setState({ themePref: parseThemePref(sync.get(ns)) });
+      case APP_NS.assistant:
+        return store.setState({ assistant: parseAssistant(sync.get(ns)) });
       case APP_NS.searchRecents:
         return store.setState({ searchRecents: parseSearchRecents(sync.get(ns)) });
       case APP_NS.favorites:

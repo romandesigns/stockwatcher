@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_TOOLBOX_PHONE, drawingsNs, drawingsToDoc, INDICATOR_PRESETS, replaceIndicator, resetIndicator, SYNC_NS, toggleIndicator, type Drawing, type IndicatorSpec } from "@stockwatcher/chart-core";
 import { applyPatch, createSettingsSync, type SettingsClientMessage } from "@stockwatcher/shared";
-import { APP_NS, DEFAULT_VIEW, parseDashboard, parseFavorites, parseSearchRecents, parseSymbol, parseTradeQty, parseView, visibleSlots } from "./namespaces.ts";
+import { APP_NS, DEFAULT_VIEW, parseAssistant, parseDashboard, parseFavorites, parseSearchRecents, parseSymbol, parseTradeQty, parseView, visibleSlots } from "./namespaces.ts";
 import { createAppStore, shownTicker, type DevicePrefs } from "./store.ts";
 
 /** A store on a real (offline) sync engine, plus a way to play another device's write. */
@@ -855,4 +855,13 @@ describe("app store: linking charts and multi-selection (owner, 2026-11-15)", ()
     r.s().loadIntoSelected("aal");
     expect(r.s().noticeSelection).toBeNull();
   });
+});
+
+test("Claude's practice activity arrives from the server; junk reads as none", () => {
+  expect(parseAssistant({ symbol: "msai", at: 5 })).toEqual({ symbol: "MSAI", at: 5 });
+  for (const bad of [null, "MSAI", { symbol: "MSAI" }, { symbol: "", at: 5 }, { symbol: "MSAI", at: "5" }]) expect(parseAssistant(bad)).toBeNull();
+  const r = rig();
+  expect(r.s().assistant).toBeNull();
+  r.remote(APP_NS.assistant, { symbol: "MSAI", at: 5 });
+  expect(r.s().assistant).toEqual({ symbol: "MSAI", at: 5 });
 });

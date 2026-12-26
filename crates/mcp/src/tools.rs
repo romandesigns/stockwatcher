@@ -247,7 +247,8 @@ pub struct WatchArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ReplayControlArgs {
-    /// play | pause | step (one event) | stepInterval (value "15s"/"30s"/"1m"/"5m") | seek
+    /// play | pause | step (one event) | stepInterval (value "15s"/"30s"/"1m"/"5m": to
+    /// the NEXT multiple of it on the clock, so "30s" from 09:30:45 lands on 09:31:00) | seek
     /// (value epoch ms or RFC 3339) | speed (value multiplier, 0 = max, or "10x"/"max") | day
     /// (value "YYYY-MM-DD", one of sw_replay_state's days: loads that day, a rebuild that can
     /// take minutes) | scope (value "chart" = only the charted stocks, "market" = all).
@@ -342,6 +343,19 @@ fn redact(args: &Value) -> Value {
         a["token"] = Value::String(format!("{head}…(redacted)"));
     }
     a
+}
+
+/// The ticker a paper write was about: named by the order, or looked up by its id in the
+/// resulting `paperState`. A reset is about none.
+fn order_symbol(args: &Value, result: &str) -> Option<String> {
+    let named = args["symbol"].as_str().map(str::to_ascii_uppercase);
+    named.or_else(|| {
+        let id = args["id"].as_str()?;
+        let v: Value = serde_json::from_str(result).ok()?;
+        let orders = v["paperState"]["orders"].as_array()?;
+        let o = orders.iter().find(|o| o["id"] == id)?;
+        o["symbol"].as_str().map(String::from)
+    })
 }
 
 impl Tools {
@@ -451,7 +465,28 @@ impl Tools {
             &json!({ "mode": mode.as_str(), "args": args }),
             &result,
         );
+        if mode == Mode::Replay
+            && let Ok(text) = &result
+            && let Some(symbol) = order_symbol(&args, text)
+        {
+            self.announce(&symbol).await;
+        }
         result
+    }
+
+    /// Tells the practice page which ticker is being traded (synced namespace `assistant`; its
+    /// "Claude · MSAI" chip, which can follow). Best effort: the order already went through.
+    async fn announce(&self, symbol: &str) {
+        let value = json!({ "symbol": symbol, "at": chrono::Utc::now().timestamp_millis() });
+        let op = new_op_id();
+        let frame = wire::settings_set("assistant", value, &op, false);
+        let done = |f: &Value| f["opId"] == op.as_str() || wire::frame_type(f) == "error";
+        if let Err(e) = self
+            .write(Mode::Live, frame, Duration::from_secs(3), done)
+            .await
+        {
+            eprintln!("stockwatcher-mcp: practice activity not announced: {e}");
+        }
     }
 
     async fn settings_write(
@@ -690,7 +725,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "The alerts recorded for a replayed day (GET /api/replay/alerts), optionally one symbol."
+        description = "The FIRST Runners entry of each stock on a replayed day (GET /api/replay/alerts), optionally one symbol: the replay bar's dots, not every alert. Follow-ups (new highs, pullbacks, Ross triggers) are in sw_notices for that day."
     )]
     async fn sw_replay_alerts(
         &self,
@@ -909,7 +944,7 @@ impl Tools {
                 &json!({
                     "sent": a.action, "lastClock": clock, "state": st,
                     "note": if matches!(a.action.as_str(), "seek" | "day") {
-                        "seek/day is a rebuild queued on the server and can take minutes; poll sw_replay_state until status is running at the new time"
+                        "seek/day is a rebuild queued on the server and can take minutes; while it runs sw_replay_state has `loading` {day, to} and the clock stays at the old time; it is done when `loading` is null"
                     } else { "" },
                 }),
                 None,
@@ -1188,6 +1223,16 @@ mod tests {
                 .tool_names()
                 .contains(&"sw_order_place".to_string())
         );
+    }
+
+    #[test]
+    fn an_order_names_its_ticker_or_is_looked_up() {
+        let state = r#"{"paperState":{"orders":[{"id":"o-3","symbol":"MSAI"}]}}"#;
+        let of = |args: Value| order_symbol(&args, state);
+        assert_eq!(of(json!({"symbol": "msai"})).as_deref(), Some("MSAI"));
+        assert_eq!(of(json!({"id": "o-3"})).as_deref(), Some("MSAI"));
+        assert_eq!(of(json!({"id": "o-9"})), None);
+        assert_eq!(of(json!({})), None);
     }
 
     #[test]

@@ -35,6 +35,7 @@ import { useReplayDays } from "./feed/useReplayDays.ts";
 import { useReplayAlerts } from "./feed/useReplayAlerts.ts";
 import { useReplayPlay } from "./feed/useReplayPlay.ts";
 import { useMediaQuery } from "./lib/useMediaQuery.ts";
+import { AssistantChip } from "./practice/AssistantChip.tsx";
 import { offPanels } from "./practice/offPanels.ts";
 import { PRACTICE_SIDE } from "./practice/layout.ts";
 import { NotInPractice, PaperSummary, PracticeBadge } from "./practice/PracticeMarker.tsx";
@@ -300,6 +301,7 @@ function PracticeApp({ choice, feed }: { choice: SourceChoice; feed: ChartFeed }
             <SettingsButton />
           </div>
           {selectionText && <span className="truncate text-xs text-text-faint">{selectionText}</span>}
+          <AssistantChip onPick={pick} className="self-start" />
           <NotInPractice panels={off} />
           {search}
         </header>
@@ -312,6 +314,7 @@ function PracticeApp({ choice, feed }: { choice: SourceChoice; feed: ChartFeed }
             {/* The rail's collapse toggle at the far left. */}
             <NavToggle />
             <PracticeBadge day={dayLabel} dayShort={dayShort} off={off} />
+            <AssistantChip onPick={pick} />
             {selectionText && <span className="truncate text-xs text-text-faint">{selectionText}</span>}
             <NotInPractice panels={off} className="hidden min-[1800px]:inline" />
           </div>

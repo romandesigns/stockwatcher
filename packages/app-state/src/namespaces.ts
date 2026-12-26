@@ -30,6 +30,9 @@ export const APP_NS = {
   // The colour theme (owner, 2026-12-06): "system" (default), "dark" or "light", the same on
   // every device (shared palette.ts parseThemePref reads it).
   theme: "theme",
+  // What Claude last traded on the practice market through the MCP (crates/mcp writes it,
+  // 2026-12-26): the practice page says so and can follow it.
+  assistant: "assistant",
 } as const;
 
 /** The session volume profile's bin widths, the same on every client. */
@@ -51,6 +54,18 @@ export function parseSymbol(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const s = raw.trim().toUpperCase();
   return /^[A-Z][A-Z0-9.-]{0,11}$/.test(s) ? s : null;
+}
+
+/** Claude's last practice trade: the ticker, and when (epoch ms, the MCP's clock). */
+export interface AssistantActivity {
+  symbol: string;
+  at: number;
+}
+
+export function parseAssistant(raw: unknown): AssistantActivity | null {
+  if (!isObj(raw)) return null;
+  const symbol = parseSymbol(raw.symbol);
+  return symbol && typeof raw.at === "number" && Number.isFinite(raw.at) ? { symbol, at: raw.at } : null;
 }
 
 export function parseView(raw: unknown): ViewState {
