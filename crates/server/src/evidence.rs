@@ -128,8 +128,9 @@ pub struct EvidenceLog {
     news: Vec<(u64, NewsItem)>,
     coverage: Vec<(u64, NewsCoverage)>,
     /// The latest per record id: every announcement check re-issues every symbol's records, and
-    /// only the latest can win a join (the engine prunes the older ones too). A replay also keeps
-    /// the day's first, under `<id>#first`: its board starts over at a seek back.
+    /// only the latest can win a join (the engine prunes the older ones too). A replay keeps
+    /// the latest of each hour, under `<id>@<hour>`: its board starts over at a seek back, and a
+    /// record is only good for 90 minutes after its check.
     closes: HashMap<String, (u64, PrevClose)>,
     baselines: HashMap<String, (u64, DailyBaseline)>,
 }
@@ -685,21 +686,19 @@ impl EvidenceLoader {
                 log.coverage.push((s, r));
             }
             // The latest per id is all a live board can still join. A replay's board is built
-            // anew from the log at every seek back, so it keeps the day's first record as well.
+            // anew from the log at every seek back, so it keeps one per hour.
             let live = self.live;
-            let key = |id: &str, first_held: bool| match live || first_held {
+            let key = |id: &str, observed_at: i64| match live {
                 true => id.to_string(),
-                false => format!("{id}#first"),
+                false => format!("{id}@{}", observed_at.div_euclid(3600 * 1_000_000_000)),
             };
             for r in closes {
                 let s = log.next();
-                let held = log.closes.contains_key(&key(&r.id, false));
-                log.closes.insert(key(&r.id, held), (s, r));
+                log.closes.insert(key(&r.id, r.observed_at), (s, r));
             }
             for r in baselines {
                 let s = log.next();
-                let held = log.baselines.contains_key(&key(&r.id, false));
-                log.baselines.insert(key(&r.id, held), (s, r));
+                log.baselines.insert(key(&r.id, r.observed_at), (s, r));
             }
         }
         rep
@@ -932,13 +931,16 @@ impl EvidenceLoader {
         rep.universe = universe.len();
         let policy = CoveragePolicy::v1();
         let (mut closes, mut baselines) = (Vec::new(), Vec::new());
-        // Live issued every record again at each check through the day, so from 04:00 on it always
-        // had one. A replay loaded at 09:30 builds from the 09:00 check alone, and its whole
-        // pre-market was then UNKNOWN: it gets the records of the pre-session check first.
-        let first = market_events::session::et(day, 4, 0, 0, 0)
+        // Live issued every record again at each half-hourly check, and one is only good for 90
+        // minutes after its check. A replay loaded at 09:30 built from the 09:00 check alone, so
+        // its whole pre-market was UNKNOWN: its first build issues the records an hour apart from
+        // 04:00 on, each from the checks readable by then.
+        let earlier = (4..20)
+            .filter_map(|h| market_events::session::et(day, h, 0, 0, 0))
             .map(|t| t.to_utc())
-            .filter(|t| !self.live && first_build && *t < as_of);
-        for (as_of, sym) in first
+            .filter(|t| !self.live && first_build && *t < as_of)
+            .collect::<Vec<_>>();
+        for (as_of, sym) in earlier
             .into_iter()
             .chain([as_of])
             .flat_map(|t| universe.iter().map(move |s| (t, *s)))
@@ -1965,8 +1967,9 @@ mod tests {
                 rep.closes,
                 rep.baselines
             ),
-            // Two symbols, each at the pre-session check and at the one before 09:30.
-            (2, 1, 1, 4, 4),
+            // Two symbols at the 03:30 and the 09:00 check, and the close alone once the first
+            // has run out of its 90 minutes.
+            (2, 1, 1, 6, 4),
             "{rep:?}"
         );
         trade(&mut cx, t(9, 30, 0), t(9, 32, 0));
@@ -2421,10 +2424,9 @@ mod tests {
             .lock()
             .unwrap()
             .closes
-            .iter()
-            .filter(|(k, _)| !k.ends_with("#first"))
-            .filter_map(|(_, (_, c))| c.actions_checked_through)
-            .max();
+            .values()
+            .max_by_key(|(seq, _)| *seq)
+            .and_then(|(_, c)| c.actions_checked_through);
         assert!(
             through.is_none_or(|x| x < dd()),
             "a stale check cannot reach the evaluated date, got {through:?}"
@@ -2478,6 +2480,46 @@ mod tests {
         );
     }
 
+    /// A day loaded at 09:30 has a usable close and baseline at every minute since 04:00, as live
+    /// had: a record stands for 90 minutes after its check, so one from 04:00 is not enough
+    /// (MSAI 2026-12-14 qualified at 09:00:02 in replay, an hour after it had everything else).
+    #[test]
+    fn a_replay_loaded_at_the_open_covers_the_whole_pre_market() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = archive(dir.path());
+        write_daily_world(&a);
+        for m in (4 * 60..9 * 60).step_by(30) {
+            write_action_check(&a, t(m / 60, m % 60, 0));
+        }
+        let log = Mutex::new(EvidenceLog::default());
+        let mut l = EvidenceLoader::new(a.clone(), Price::from_cents(2500), false);
+        l.refresh(dd(), utc(t(9, 30, 0)), &log);
+        let log = log.lock().unwrap();
+        let good = 90 * 60 * 1_000_000_000;
+        for m in 4 * 60..=9 * 60 + 30 {
+            let now = t(m / 60, m % 60, 0);
+            let usable = |seen: i64, checked: Option<i64>| {
+                seen <= now && checked.is_some_and(|c| c <= now && now - c <= good)
+            };
+            assert!(
+                log.closes.values().any(|(_, c)| c.id.contains(SYM)
+                    && c.actions_checked_through == Some(dd())
+                    && usable(c.observed_at, c.actions.coverage_at)),
+                "no usable close at {}:{:02}",
+                m / 60,
+                m % 60
+            );
+            assert!(
+                log.baselines
+                    .values()
+                    .any(|(_, b)| b.id.contains(SYM) && usable(b.observed_at, b.basis.coverage_at)),
+                "no usable baseline at {}:{:02}",
+                m / 60,
+                m % 60
+            );
+        }
+    }
+
     /// Every stored bar re-fetched a week later (what the maintainer does): a replay of D still
     /// has D's history, visible from P's evening, and the later snapshot's bars for D itself and
     /// after never reach it. Live keeps the real retrieval times.
@@ -2523,31 +2565,6 @@ mod tests {
             assert!(c.actions_checked_through.is_some());
             assert!(c.observed_at <= t(9, 30, 0));
         }
-
-        // From the pre-session check on, as live, not only from the last one before 09:30.
-        let seen = |v: Vec<i64>| (v.iter().min().copied(), v.iter().max().copied());
-        let both = (Some(t(3, 30, 0)), Some(t(9, 0, 0)));
-        let of = |s: &str| s.contains(SYM);
-        assert_eq!(
-            seen(
-                log.closes
-                    .iter()
-                    .filter(|(id, _)| of(id))
-                    .map(|(_, (_, c))| c.observed_at)
-                    .collect()
-            ),
-            both
-        );
-        assert_eq!(
-            seen(
-                log.baselines
-                    .iter()
-                    .filter(|(id, _)| of(id))
-                    .map(|(_, (_, b))| b.observed_at)
-                    .collect()
-            ),
-            both
-        );
 
         let log = Mutex::new(EvidenceLog::default());
         let mut live = EvidenceLoader::new(a, Price::from_cents(2500), true);
