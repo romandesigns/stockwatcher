@@ -153,6 +153,8 @@ function PracticeApp({ choice, feed }: { choice: SourceChoice; feed: ChartFeed }
   const trading = usePaperTrading(feed);
   const pastTrades = usePaperTrades(feed, "replay");
   const hiddenPanels = useApp((s) => s.hiddenPanels.practice);
+  const panelOrder = useApp((s) => s.panelOrders.practice);
+  const swapPanels = useCallback((a: string, b: string) => app.swapPanels("practice", a, b), [app]);
   const replayDays = useReplayDays(clockDay);
   const dayOptions = useMemo(() => replayDayOptions(replayDays.state?.days ?? []), [replayDays.state]);
   // What the selected chart shows, for the replay bar and the tape (practice/selectedChart.ts).
@@ -334,7 +336,7 @@ function PracticeApp({ choice, feed }: { choice: SourceChoice; feed: ChartFeed }
       {/* The live dashboard's panels around the charts (DashboardPanels: the right column and the
           bottom row, each panel shown while it has items), every one on the replay market. */}
       <ScrollArea className="flex-1" viewportClassName="@container/panel flex flex-col">
-        <DashboardPanels ross={feed.ross} rocket={feed.rocket} detection={feed.detection} favorites={feed.favorites} pressure={feed.pressure} movers={feed.movers} hod={feed.hod} pending={feed.pending} trades={pastTrades} hidden={hiddenPanels} onPick={pick} onEpisodePick={pickEpisode} onEpisodeClear={clearEpisode} sideColumn={PRACTICE_SIDE}>
+        <DashboardPanels ross={feed.ross} rocket={feed.rocket} detection={feed.detection} favorites={feed.favorites} pressure={feed.pressure} movers={feed.movers} hod={feed.hod} pending={feed.pending} trades={pastTrades} hidden={hiddenPanels} order={panelOrder} onSwap={swapPanels} onPick={pick} onEpisodePick={pickEpisode} onEpisodeClear={clearEpisode} sideColumn={PRACTICE_SIDE}>
           {main}
         </DashboardPanels>
       </ScrollArea>

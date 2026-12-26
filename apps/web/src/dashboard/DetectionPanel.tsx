@@ -7,6 +7,8 @@ import { Glyph } from "../glyphs/Glyph.tsx";
 import { useRowValues } from "../glyphs/ValuesCard.tsx";
 import { Reveal } from "./Reveal.tsx";
 import { TriggerMeter } from "./RossPanel.tsx";
+import { PanelGrip } from "./PanelGrip.tsx";
+import { usePanelMemory } from "./panelMove.ts";
 
 const at = (ns: number | null) => ns === null || ns === 0 ? "—" : `${formatEtMillis(Math.floor(ns / 1_000_000))} ET`;
 const hhmm = (ns: number) => formatEtTime(Math.round(ns / 1_000_000));
@@ -77,13 +79,14 @@ const measured = (c: DetectionEvidence): string => {
  * layout subscribes (useDetection) to decide whether it shows and passes it down; tests need no socket.
  */
 export function DetectionPanelView({ state, onPick, onClear }: { state: DetectionState; onPick: (symbol: string, episodeId: string, runEpoch: string) => void; onClear?: () => void }) {
-  const [filter, setFilter] = useState<DetectionFilter>("all");
-  const [pickedRecent, setHistory] = useState(false);
-  const [segment, setSegment] = useState("all");
-  const [source, setSource] = useState("all");
-  const [catalyst, setCatalyst] = useState("all");
-  const [page, setPage] = useState(0);
-  const [selection, setSelection] = useState<{ epoch: string; id: string } | null>(null);
+  // Kept by the layout, not here: swapping this panel into the other group mounts it anew.
+  const [filter, setFilter] = usePanelMemory<DetectionFilter>("signals.filter", "all");
+  const [pickedRecent, setHistory] = usePanelMemory("signals.pickedRecent", false);
+  const [segment, setSegment] = usePanelMemory("signals.segment", "all");
+  const [source, setSource] = usePanelMemory("signals.source", "all");
+  const [catalyst, setCatalyst] = usePanelMemory("signals.catalyst", "all");
+  const [page, setPage] = usePanelMemory("signals.page", 0);
+  const [selection, setSelection] = usePanelMemory<{ epoch: string; id: string } | null>("signals.selection", null);
   const snapshot = state.snapshot;
   const epoch = state.frame?.runEpoch ?? "";
   // A view with no rows is not offered (owner, 2026-10-22): the toggle only while both have rows,
@@ -114,7 +117,8 @@ export function DetectionPanelView({ state, onPick, onClear }: { state: Detectio
   };
   return (
     <aside aria-labelledby="signals-title" className="flex min-h-0 min-w-0 flex-col gap-2 rounded-xl bg-card p-2.5">
-      <div className="flex items-center gap-2 px-1">
+      <div data-panel-header className="relative flex items-center gap-2 px-1">
+        <PanelGrip />
         {/* Its own title since the tabs went (2026-10-30): the tab used to name it. */}
         <h2 id="signals-title" className="panel-title">
           Signals

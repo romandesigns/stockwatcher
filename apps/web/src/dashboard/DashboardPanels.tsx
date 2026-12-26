@@ -1,8 +1,11 @@
+import { Icon } from "@stockwatcher/chart-web";
 import { cn, TOUCH_HIT_Y } from "@stockwatcher/chart-web/ui";
 import {
   BOTTOM_PANELS,
+  DEFAULT_PANEL_ORDER,
   detectionItemCount,
   hodItemCount,
+  knownPanels,
   pendingItemCount,
   prewatchItemCount,
   moversCount,
@@ -14,6 +17,7 @@ import {
   spansPair,
   visiblePanels,
   type DashboardPanel,
+  type PanelOrder,
   type DetectionChannel,
   type FavoritesChannel,
   type HodChannel,
@@ -38,6 +42,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { createPortal } from "react-dom";
 import { AiPicksPanelView as AiPicksPanelViewRaw, aiItemCount } from "./AiPicksPanel.tsx";
 import { useAi } from "../feed/useAi.ts";
 import { FavoritesPanelView as FavoritesPanelViewRaw } from "../favorites/FavoritesPanel.tsx";
@@ -60,6 +65,7 @@ import { TradesPanelView } from "../practice/TradesPanel.tsx";
 import { DetectionPanelView as DetectionPanelViewRaw } from "./DetectionPanel.tsx";
 import { HaltWatcherView as HaltWatcherViewRaw } from "./HaltWatcher.tsx";
 import { HodPanelView as HodPanelViewRaw } from "./HodPanel.tsx";
+import { PanelMemoryContext, PanelMoveContext, placeOf, swapSentence, useMovingOrder, usePanelDrag, type PanelMove } from "./panelMove.ts";
 import { PendingPanelView as PendingPanelViewRaw } from "./PendingPanel.tsx";
 import { WatchPanelView as WatchPanelViewRaw } from "./WatchPanel.tsx";
 import { MoversPanelView as MoversPanelViewRaw } from "./MoversPanel.tsx";
@@ -124,6 +130,7 @@ function useSettled<P extends DashboardPanel>(
   return useHeld(stable, settled || timedOut, NONE as P[]);
 }
 const NONE: DashboardPanel[] = [];
+const ALL_PANELS: readonly DashboardPanel[] = [...SIDE_PANELS, ...BOTTOM_PANELS];
 
 function useSettleTimeout(settled: boolean): boolean {
   const [timedOut, setTimedOut] = useState(false);
@@ -140,7 +147,8 @@ function useSettleTimeout(settled: boolean): boolean {
 
 /**
  * The group's panels to keep drawn: the shown ones, plus the ones that just left for as long as
- * they take to animate away (`show: false`), each in the group's fixed order.
+ * they take to animate away (`show: false`), in the group's order. One swapped into the other group
+ * is not in this order any more: it does not leave, it travels (panelMove.ts).
  */
 function usePresence<P extends DashboardPanel>(
   order: readonly P[],
@@ -182,6 +190,10 @@ export interface DashboardPanelsProps {
   trades?: PastTrades;
   /** The panels the owner switched off on this page (Settings → Panels, app-state `hiddenPanels`). */
   hidden?: readonly string[];
+  /** Where the panels sit on this page (app-state `panelOrders`); the default arrangement without it. */
+  order?: PanelOrder;
+  /** Puts two panels in each other's place. Without it the panels cannot be moved. */
+  onSwap?: (a: DashboardPanel, b: DashboardPanel) => void;
   onPick: (symbol: string) => void;
   onEpisodePick: (symbol: string, episodeId: string, runEpoch: string) => void;
   onEpisodeClear?: () => void;
@@ -214,6 +226,13 @@ export interface SideColumn {
  *   each group two to a row where they fit (one on a phone), the lone last panel of an odd group
  *   spanning the pair so no group ends on a gap.
  *
+ * Two panels swap places when one is dragged by its header onto the other, in either group (owner,
+ * 2026-12-26; panelMove.ts), or from the list its header's grip opens. The arrangement is synced per
+ * page. **A dragged size belongs to the place, not to the panel**: the two swapped panels take each
+ * other's size and nothing else moves. A share of the column's height means nothing as a share of
+ * the row's width, and the sizes are this device's while the arrangement is every device's, so a
+ * swap made on another screen must not have to rewrite them here.
+ *
  * A panel with 0 items is hidden (owner, 2026-10-22; panels.ts): off, not yet known and empty all
  * count as 0. So is one the owner switched off for this page (Settings → Panels, 2026-12-26), whose
  * channel stays subscribed like any other's, so switching it on shows it at once. The rest share the space evenly; a group with none closes (the charts take its
@@ -239,6 +258,8 @@ export function DashboardPanels({
   prewatch,
   trades,
   hidden,
+  order: wantedOrder = DEFAULT_PANEL_ORDER,
+  onSwap,
   onPick,
   onEpisodePick,
   onEpisodeClear,
@@ -293,18 +314,17 @@ export function DashboardPanels({
     trades && (trades.ready ? true : null),
   ]);
   const timedOut = useSettleTimeout(settled);
-  const side = useSettled(
-    visiblePanels(SIDE_PANELS, counts, hidden),
-    settled,
-    timedOut,
-  );
-  const bottom = useSettled(
-    visiblePanels(BOTTOM_PANELS, counts, hidden),
-    settled,
-    timedOut,
-  );
-  const sideSlots = usePresence(SIDE_PANELS, side);
-  const bottomSlots = usePresence(BOTTOM_PANELS, bottom);
+  // Which panels show is settled on its own, then laid out in the arrangement: a swap while the
+  // channels are still answering moves panels, it never drops one.
+  const visible = useSettled(visiblePanels(ALL_PANELS, counts, hidden), settled, timedOut);
+  const layoutRef = useRef<HTMLDivElement>(null);
+  const { order, focusAfter } = useMovingOrder(wantedOrder, layoutRef);
+  const sideOrder = useMemo(() => knownPanels(order.side), [order]);
+  const bottomOrder = useMemo(() => knownPanels(order.bottom), [order]);
+  const side = useMemo(() => sideOrder.filter((p) => visible.includes(p)), [sideOrder, visible]);
+  const bottom = useMemo(() => bottomOrder.filter((p) => visible.includes(p)), [bottomOrder, visible]);
+  const sideSlots = usePresence(sideOrder, side);
+  const bottomSlots = usePresence(bottomOrder, bottom);
   const sideOpen = side.length > 0;
   const bottomOpen = bottom.length > 0;
 
@@ -365,11 +385,49 @@ export function DashboardPanels({
       />
     );
 
-  const layoutRef = useRef<HTMLDivElement>(null);
+  // Moving a panel: the drag, the list behind its header's grip, and what a screen reader hears.
+  const [memory] = useState(() => new Map<string, unknown>());
+  const [said, setSaid] = useState("");
+  const shown = useMemo(() => [...side, ...bottom], [side, bottom]);
+  const canMove = onSwap !== undefined && shown.length > 1;
+  const swap = useCallback(
+    (a: DashboardPanel, b: DashboardPanel) => {
+      const put = (ids: DashboardPanel[]) => ids.map((p) => (p === a ? b : p === b ? a : p));
+      setSaid(`${swapSentence(a, b)}: ${placeOf(a, { side: put(side), bottom: put(bottom) })}`);
+      onSwap?.(a, b);
+    },
+    [side, bottom, onSwap],
+  );
+  const onPhase = useCallback(
+    (p: DashboardPanel, phase: "lifted" | "cancelled") =>
+      setSaid(phase === "lifted" ? `Moving ${PANEL_LABEL[p]}. Drop it on another panel to swap them, Escape to cancel` : `${PANEL_LABEL[p]} stays where it was`),
+    [],
+  );
+  const { from: liftedPanel, to: aimedPanel, onPointerDown: onPanelPress, ghostRef, aim, dragging: isDragging } = usePanelDrag(layoutRef, shown, swap, onPhase);
+  const moves = useMemo(() => {
+    if (!canMove) return null;
+    const all = [...side.map((id) => ({ id, group: "side" as const })), ...bottom.map((id) => ({ id, group: "bottom" as const }))];
+    const fromList = (a: DashboardPanel, b: DashboardPanel) => {
+      aim(null);
+      // The panel's node moves, which drops focus: its grip gets it back.
+      focusAfter(a);
+      swap(a, b);
+    };
+    return new Map(all.map(({ id }): [DashboardPanel, PanelMove] => [id, { id, targets: all.filter((t) => t.id !== id), swap: fromList, aim, dragging: isDragging }]));
+  }, [canMove, side, bottom, swap, aim, isDragging, focusAfter]);
+  const moving = (id: DashboardPanel) => ({
+    move: moves?.get(id) ?? null,
+    lifted: liftedPanel === id,
+    aimed: aimedPanel === id,
+    onPointerDown: onPanelPress,
+  });
+  // The label under the pointer keeps its words while it fades out.
+  const ghost = useHeld(liftedPanel, liftedPanel !== null, null);
+
   const resize = useBottomResize(layoutRef);
   const sideResize = useSideResize(layoutRef, sideColumn);
-  const splits = useSplits(layoutRef, SPLITS_KEY, SIDE_PANELS, "y");
-  const bottomSplits = useSplits(layoutRef, BOTTOM_SPLITS_KEY, BOTTOM_PANELS, "x");
+  const splits = useSplits(layoutRef, SPLITS_KEY, SIDE_PANELS, sideOrder, "y");
+  const bottomSplits = useSplits(layoutRef, BOTTOM_SPLITS_KEY, BOTTOM_PANELS, bottomOrder, "x");
   const sideW = sideResize.width ?? sideColumn.defaultWidth;
   const style = {
     // The column's track is its content plus the 8px gap to the charts; its content keeps that
@@ -387,6 +445,7 @@ export function DashboardPanels({
   const firstBottom = bottomSlots.find((s) => s.show)?.id;
 
   return (
+    <PanelMemoryContext value={memory}>
     <div
       ref={layoutRef}
       data-dashboard-layout
@@ -402,6 +461,28 @@ export function DashboardPanels({
         "transition-[grid-template-columns,grid-template-rows] duration-300 ease-out motion-reduce:transition-none data-resizing:transition-none",
       )}
     >
+      {onSwap && (
+        <p role="status" className="sr-only">
+          {said}
+        </p>
+      )}
+      {ghost &&
+        createPortal(
+          <div
+            ref={ghostRef}
+            aria-hidden
+            data-panel-ghost
+            className={cn(
+              "pointer-events-none fixed top-0 left-0 z-50 flex items-center gap-2 rounded-lg bg-bg-raised px-3 py-2 text-[13px] font-medium whitespace-nowrap text-foreground shadow-lg transition-opacity duration-150 motion-reduce:transition-none",
+              liftedPanel ? "opacity-100 starting:opacity-0" : "opacity-0",
+            )}
+          >
+            <Icon name="grip" className="size-3.5 text-muted-foreground" />
+            {PANEL_LABEL[ghost]}
+            {aimedPanel && <span className="font-normal text-muted-foreground">swap with {PANEL_LABEL[aimedPanel]}</span>}
+          </div>,
+          document.body,
+        )}
       {/* Narrow: the charts take most of the screen (18rem a row at least) and the panels follow
           below, so the panel scrolls. Wide: the chart rows shrink to fit (Dashboard's GRID), so
           nothing scrolls but each panel's own list. */}
@@ -432,6 +513,7 @@ export function DashboardPanels({
             show={show || !sideOpen}
             span={spansPair(i, sideSlots.length)}
             grow={splits.weight(id)}
+            {...moving(id)}
             handle={
               show &&
               sideOpen &&
@@ -476,6 +558,7 @@ export function DashboardPanels({
             show={show || !bottomOpen}
             span={spansPair(i, bottomSlots.length)}
             grow={bottomSplits.weight(id)}
+            {...moving(id)}
             handle={
               show &&
               bottomOpen &&
@@ -498,6 +581,7 @@ export function DashboardPanels({
         ))}
       </PanelGroup>
     </div>
+    </PanelMemoryContext>
   );
 }
 
@@ -608,6 +692,8 @@ function PanelGroup({
       <div
         className={cn(
           "min-h-0 min-w-0 overflow-clip [overflow-clip-margin:4px]",
+          // Two panels trading groups cross between them.
+          "in-data-swapping:overflow-visible",
           "pt-2",
           side ? "@4xl/panel:pt-0 @4xl/panel:pl-2" : "@4xl/panel:pt-2",
         )}
@@ -630,6 +716,9 @@ function PanelGroup({
   );
 }
 
+/** Flex only hands out all the free space when the grows sum to 1 or more, and one shrunken panel left alone in its group is below that. */
+const GROW_UNIT = 100;
+
 /**
  * One panel in its group. It enters from nothing and leaves to nothing by its real size: wide by
  * flex-grow (its neighbours sliding to share the space), narrow by its height. While leaving it
@@ -648,6 +737,10 @@ function PanelSlot({
   span,
   grow,
   handle,
+  move,
+  lifted,
+  aimed,
+  onPointerDown,
   children,
 }: {
   panel: DashboardPanel;
@@ -656,6 +749,12 @@ function PanelSlot({
   span: boolean;
   grow?: number;
   handle?: ReactNode;
+  /** What its header needs to offer moving it (null: nothing to swap with, or not offered here). */
+  move: PanelMove | null;
+  /** It is the panel being dragged, or the one it would swap with. */
+  lifted: boolean;
+  aimed: boolean;
+  onPointerDown: (id: DashboardPanel, e: PointerEvent<HTMLElement>) => void;
   children: ReactNode;
 }) {
   const shown = useHeld<ReactNode>(children, show, null);
@@ -665,9 +764,10 @@ function PanelSlot({
       data-show={show ? "open" : "closed"}
       aria-hidden={show ? undefined : true}
       inert={!show}
-      style={grow !== undefined ? { flexGrow: show ? grow : 0 } : undefined}
+      onPointerDown={move ? (e) => onPointerDown(panel, e) : undefined}
+      style={grow !== undefined ? { flexGrow: show ? grow * GROW_UNIT : 0 } : undefined}
       className={cn(
-        "relative grid min-h-0 min-w-0 transition-[grid-template-rows,flex-grow,opacity,padding] duration-300 ease-out motion-reduce:transition-none",
+        "group/slot relative grid min-h-0 min-w-0 transition-[grid-template-rows,flex-grow,opacity,padding] duration-300 ease-out motion-reduce:transition-none",
         show ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
         "starting:grid-rows-[0fr] starting:opacity-0",
         span && "@2xl/panel:col-span-2",
@@ -685,11 +785,19 @@ function PanelSlot({
           : "@4xl/panel:starting:pl-0",
         // While the owner drags a split the panels follow the pointer without easing.
         "in-data-resizing:transition-none",
+        // A swap moves what is in the slots, never the slots (panelMove.ts useMovingOrder).
+        "in-data-swapping:transition-none",
+        move && "[&_[data-panel-header]]:cursor-grab [&_[data-panel-header]]:select-none",
+        lifted && "cursor-grabbing [&_[data-panel-header]]:cursor-grabbing",
       )}
     >
       {handle}
-      <div className="flex max-h-[26rem] min-h-0 min-w-0 flex-col overflow-clip [overflow-clip-margin:4px] *:min-h-0 *:flex-1 @4xl/panel:max-h-none">
-        {shown}
+      <div data-panel-body className="relative flex max-h-[26rem] min-h-0 min-w-0 flex-col overflow-clip [overflow-clip-margin:4px] *:min-h-0 *:flex-1 @4xl/panel:max-h-none">
+        <PanelMoveContext value={move}>
+          <div className={cn("flex min-w-0 flex-col transition-opacity duration-150 *:min-h-0 *:flex-1 motion-reduce:transition-none", lifted && "opacity-40")}>{shown}</div>
+        </PanelMoveContext>
+        {/* The panel a drop would swap with: the drag's one spend of accent. */}
+        <span aria-hidden data-aimed={aimed || undefined} className="pointer-events-none absolute inset-0 rounded-xl bg-primary/20 opacity-0 transition-opacity duration-150 data-aimed:opacity-100 motion-reduce:transition-none" />
       </div>
     </div>
   );
@@ -876,15 +984,16 @@ function useSideResize(layoutRef: RefObject<HTMLDivElement | null>, side: SideCo
   return { ...l, width };
 }
 
-type Weights<P extends string> = Partial<Record<P, number>>;
+/** Weights by place: a place is named after the panel that sits there by default. */
+type Weights = Partial<Record<string, number>>;
 
-function readWeights<P extends string>(key: string, panels: readonly P[]): Weights<P> {
+function readWeights(key: string, places: readonly string[]): Weights {
   try {
     const raw = JSON.parse(
       window.localStorage.getItem(key) ?? "{}",
     ) as Record<string, unknown>;
-    const out: Weights<P> = {};
-    for (const p of panels) {
+    const out: Weights = {};
+    for (const p of places) {
       const v = raw[p];
       if (typeof v === "number" && Number.isFinite(v) && v > 0.05 && v < 20)
         out[p] = v;
@@ -895,7 +1004,7 @@ function readWeights<P extends string>(key: string, panels: readonly P[]): Weigh
   }
 }
 
-function writeWeights<P extends string>(key: string, w: Weights<P>): void {
+function writeWeights(key: string, w: Weights): void {
   try {
     if (Object.keys(w).length === 0) window.localStorage.removeItem(key);
     else window.localStorage.setItem(key, JSON.stringify(w));
@@ -907,8 +1016,10 @@ function writeWeights<P extends string>(key: string, w: Weights<P>): void {
 /**
  * The splits between the panels of one group: the right column's stacked panels (`axis: "y"`,
  * heights) or the bottom row's side-by-side ones (`axis: "x"`, widths; owner, 2026-10-31: "allow
- * resizing between the panels sharing the same parent container"). Each panel has a weight (its
- * flex-grow; 1 by default): dragging the boundary before a panel moves space between it and the
+ * resizing between the panels sharing the same parent container"). Each place in the group has a
+ * weight (its flex-grow; 1 by default) that whichever panel sits there takes, so a swap changes no
+ * weight; a place keeps the name of its default panel, so sizes stored before panels could move
+ * still apply: dragging the boundary before a panel moves space between it and the
  * visible panel before it, keeping their combined weight, so the others never move. Hidden panels
  * keep their weights, so the stored proportions return with them. Arrow keys move 16px;
  * double-click makes every panel equal again. Kept on this device under `key`.
@@ -916,12 +1027,16 @@ function writeWeights<P extends string>(key: string, w: Weights<P>): void {
 function useSplits<P extends string>(
   layoutRef: RefObject<HTMLDivElement | null>,
   key: string,
-  panels: readonly P[],
+  places: readonly string[],
+  order: readonly P[],
   axis: "x" | "y",
 ) {
-  const [weights, setWeights] = useState<Weights<P>>(() =>
-    typeof window === "undefined" ? {} : readWeights(key, panels),
+  const [weights, setWeights] = useState<Weights>(() =>
+    typeof window === "undefined" ? {} : readWeights(key, places),
   );
+  // A newer build's document can leave more panels in a group than it has here: the extra places
+  // get a name of their own, equal until dragged and for this session.
+  const placeName = (p: P) => places[order.indexOf(p)] ?? `place${order.indexOf(p)}`;
   const [dragging, setDragging] = useState(false);
   const drag = useRef<{
     at: number;
@@ -931,17 +1046,17 @@ function useSplits<P extends string>(
     sB: number;
     sum: number;
     frame: number;
-    next: Weights<P>;
+    next: Weights;
   } | null>(null);
   const pos = (e: { clientX: number; clientY: number }) =>
     axis === "x" ? e.clientX : e.clientY;
   const [more, less] =
     axis === "x" ? ["ArrowRight", "ArrowLeft"] : ["ArrowDown", "ArrowUp"];
-  const weight = (p: P) => weights[p] ?? 1;
+  const weight = (p: P) => weights[placeName(p)] ?? 1;
   const slotContent = (p: P) => {
     // The panel itself, not its slot: the slot's leading gap is not the panel's size.
     const r = layoutRef.current
-      ?.querySelector<HTMLElement>(`[data-slot-panel="${p}"] > div:last-child`)
+      ?.querySelector<HTMLElement>(`[data-slot-panel="${p}"] > [data-panel-body]`)
       ?.getBoundingClientRect();
     return (axis === "x" ? r?.width : r?.height) ?? 0;
   };
@@ -958,16 +1073,16 @@ function useSplits<P extends string>(
     sB: number,
     sum: number,
     d: number,
-    base: Weights<P>,
-  ): Weights<P> => {
+    base: Weights,
+  ): Weights => {
     const total = sA + sB;
     if (total <= 0) return base;
     const min = Math.min(SPLIT_MIN, total / 2);
     const a = Math.min(total - min, Math.max(min, sA + d));
     return {
       ...base,
-      [before]: (sum * a) / total,
-      [after]: (sum * (total - a)) / total,
+      [placeName(before)]: (sum * a) / total,
+      [placeName(after)]: (sum * (total - a)) / total,
     };
   };
   const handlers = (

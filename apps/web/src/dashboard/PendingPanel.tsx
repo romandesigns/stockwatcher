@@ -18,6 +18,7 @@ import { memo, useEffect, useMemo, useState } from "react";
 import { useSecondClock } from "../feed/usePending.ts";
 import { useTickerPress } from "../lib/useTickerPress.ts";
 import { Reveal } from "./Reveal.tsx";
+import { PanelGrip } from "./PanelGrip.tsx";
 
 /** How long a removed card takes to fold away (Reveal's 300 ms, and a frame of margin). */
 const LEAVE_MS = 320;
@@ -69,7 +70,8 @@ export function PendingPanelView({ state, onPick }: { state: PendingState; onPic
   const band = state.band ? `$${state.band[0].toFixed(2)}–$${state.band[1]}` : "in band";
   return (
     <aside aria-labelledby="pending-title" data-panel="pending" className="@container/pend flex h-full min-h-0 min-w-0 flex-col gap-2 rounded-xl bg-card p-2.5">
-      <div className="flex min-w-0 items-center gap-2 px-1">
+      <div data-panel-header className="relative flex min-w-0 items-center gap-2 px-1">
+        <PanelGrip />
         <Icon name="news" className="size-4 shrink-0 text-muted-foreground" />
         <h2 id="pending-title" className="panel-title shrink-0">
           News pending

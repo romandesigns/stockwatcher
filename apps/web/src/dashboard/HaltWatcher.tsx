@@ -6,6 +6,7 @@ import { memo, useMemo } from "react";
 import { Glyph } from "../glyphs/Glyph.tsx";
 import { useRowValues } from "../glyphs/ValuesCard.tsx";
 import { PressureGauge } from "./PressureGauge.tsx";
+import { PanelGrip } from "./PanelGrip.tsx";
 
 const hhmm = (ms: number) => formatEtTime(ms);
 /** "$3.63": the band is an order price, so it reads as one. */
@@ -40,7 +41,8 @@ export function HaltWatcherView({ board, status, onPick }: { board: readonly Pre
   const freshness = pressureFreshnessLine(status, hhmm);
   return (
     <aside aria-labelledby="halt-watcher-title" data-panel="halt" className="@container/hw flex h-full min-h-0 min-w-0 flex-col gap-2 rounded-xl bg-card p-2.5">
-      <div className="flex min-w-0 items-center gap-2 px-1">
+      <div data-panel-header className="relative flex min-w-0 items-center gap-2 px-1">
+        <PanelGrip />
         <Icon name="gauge" className="size-4 shrink-0 text-muted-foreground" />
         <h2 id="halt-watcher-title" className="panel-title shrink-0">
           Halt watcher

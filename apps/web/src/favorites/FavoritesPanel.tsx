@@ -8,6 +8,7 @@ import { Glyph } from "../glyphs/Glyph.tsx";
 import { useRowValues } from "../glyphs/ValuesCard.tsx";
 import { getAppStore } from "../state/store.ts";
 import { StarButton } from "./StarButton.tsx";
+import { PanelGrip } from "../dashboard/PanelGrip.tsx";
 
 
 const hhmm = (ms: number) => formatEtTime(ms);
@@ -39,7 +40,8 @@ export function FavoritesPanelView({ list, state, onPick, runners }: { list: rea
   const reconnecting = !state.connected && state.rows !== null;
   return (
     <aside aria-labelledby="favorites-title" className="@container/fav flex min-h-0 min-w-0 flex-col gap-2 rounded-xl bg-card p-2.5">
-      <div className="flex items-center gap-2 px-1">
+      <div data-panel-header className="relative flex items-center gap-2 px-1">
+        <PanelGrip />
         <h2 id="favorites-title" className="panel-title">
           Favorites
         </h2>

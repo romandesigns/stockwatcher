@@ -28,6 +28,7 @@ import {
 import { memo, useMemo, type ReactNode } from "react";
 import { useTickerPress } from "../lib/useTickerPress.ts";
 import { useApp } from "../state/store.ts";
+import { PanelGrip } from "./PanelGrip.tsx";
 
 // The page's store needs `window`; static-markup tests have none (useFavoriteList's rule).
 const HAS_WINDOW = typeof window !== "undefined";
@@ -89,8 +90,9 @@ export function HodPanelView({ state, onPick }: { state: HodState; onPick: (symb
   const filtered = cats.some((c) => on.has(c.id) !== c.default_on);
   return (
     <aside aria-labelledby={id} data-panel="hod" className="@container/hod flex h-full min-h-0 min-w-0 flex-col gap-2 rounded-xl bg-card p-2.5">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-1">
-        <div className="flex min-w-0 flex-auto items-baseline gap-2">
+      <div data-panel-header className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-1">
+        <div className="relative flex min-w-0 flex-auto items-baseline gap-2">
+          <PanelGrip className="-left-3" />
           <h2 id={id} className="panel-title shrink-0">
             HOD Momentum
           </h2>

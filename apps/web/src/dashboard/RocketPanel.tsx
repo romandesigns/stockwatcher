@@ -14,6 +14,7 @@ import { ConfidenceChip } from "./ConfidenceChip.tsx";
 import { NoQuoteChip } from "./NoQuoteChip.tsx";
 import { SpikeChip } from "./SpikeChip.tsx";
 import { AlertCountChip } from "./AlertCountChip.tsx";
+import { PanelGrip } from "./PanelGrip.tsx";
 
 
 /**
@@ -81,7 +82,8 @@ export function RocketPanelView({ state, onPick }: { state: RocketState; onPick:
   const record = panel && head ? rocketRecordGlyph(panel, [head.ranLater, head.placeholder ? `${head.strategy} (placeholder)` : head.strategy, head.history].filter(Boolean).join(" · ")) : null;
   return (
     <aside aria-labelledby="rocket-title" className="flex min-h-0 min-w-0 flex-col gap-2 rounded-xl bg-card p-2.5">
-      <div className="flex items-center gap-2 px-1">
+      <div data-panel-header className="relative flex items-center gap-2 px-1">
+        <PanelGrip />
         <h2 id="rocket-title" className="panel-title">
           Runners
         </h2>

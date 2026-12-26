@@ -4,6 +4,7 @@ import { cn, ScrollArea } from "@stockwatcher/chart-web/ui";
 import { memo } from "react";
 import { useTickerPress } from "../lib/useTickerPress.ts";
 import { money } from "./money.ts";
+import { PanelGrip } from "../dashboard/PanelGrip.tsx";
 
 /** The wide row's columns: when, stock, side, shares, entry, exit, result. */
 const COLUMNS = "@[34rem]/trades:grid-cols-[6.5rem_minmax(3.5rem,1fr)_3rem_minmax(3rem,1fr)_minmax(3.5rem,1fr)_minmax(3.5rem,1fr)_minmax(5rem,1.2fr)] @[34rem]/trades:gap-x-3";
@@ -28,7 +29,8 @@ export function TradesPanelView({ data, onPick }: { data: PaperTrades | null; on
   const won = decided > 0 ? Math.round((totals.wins / decided) * 100) : null;
   return (
     <aside aria-labelledby="trades-title" data-panel="trades" className="@container/trades flex h-full min-h-0 min-w-0 flex-col gap-2 rounded-xl bg-card p-2.5">
-      <div className="flex min-w-0 items-center gap-2 px-1">
+      <div data-panel-header className="relative flex min-w-0 items-center gap-2 px-1">
+        <PanelGrip />
         <Icon name="trades" className="size-4 shrink-0 text-muted-foreground" />
         <h2 id="trades-title" className="panel-title shrink-0">
           Trades

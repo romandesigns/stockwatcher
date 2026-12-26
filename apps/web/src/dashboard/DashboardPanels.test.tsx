@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { detectionSnapshotView, EMPTY_DETECTION, EMPTY_MOVERS, EMPTY_PRESSURE_STATUS, EMPTY_ROCKET, EMPTY_ROSS, type DetectionChannel, type DetectionCoreEpisode, type DetectionMessage, type DetectionState, type PressureCard, type PressureChannel, type MoverRowWire, type MoversChannel, type MoversState, type PressureStatus, type RocketChannel, type RocketPanelWire, type RocketState, type RossChannel, type RossState, rossDemoPanel } from "@stockwatcher/shared";
+import { detectionSnapshotView, EMPTY_DETECTION, EMPTY_MOVERS, EMPTY_PRESSURE_STATUS, EMPTY_ROCKET, EMPTY_ROSS, type DetectionChannel, type DetectionCoreEpisode, type DetectionMessage, type DetectionState, type PressureCard, type PressureChannel, type MoverRowWire, type MoversChannel, type MoversState, type PressureStatus, type RocketChannel, type RocketPanelWire, type RocketState, type RossChannel, type RossState, rossDemoPanel, DEFAULT_PANEL_ORDER, swapPanels, type PanelOrder } from "@stockwatcher/shared";
 import { renderToStaticMarkup } from "react-dom/server";
 import { PRACTICE_SIDE } from "../practice/layout.ts";
 import { DASHBOARD_SIDE, DashboardPanels, type SideColumn } from "./DashboardPanels.tsx";
@@ -55,10 +55,12 @@ interface Channels {
   p?: PressureChannel;
   q?: MoversChannel;
   hidden?: string[];
+  order?: PanelOrder;
+  onSwap?: () => void;
 }
-const render = ({ r, k, d, p, q, hidden }: Channels, side?: SideColumn) =>
+const render = ({ r, k, d, p, q, hidden, order, onSwap }: Channels, side?: SideColumn) =>
   renderToStaticMarkup(
-    <DashboardPanels ross={r && (channel(r) as RossChannel)} rocket={k && (channel(k) as RocketChannel)} detection={d && (channel(d) as DetectionChannel)} pressure={p} movers={q} hidden={hidden} onPick={() => {}} onEpisodePick={() => {}} sideColumn={side}>
+    <DashboardPanels ross={r && (channel(r) as RossChannel)} rocket={k && (channel(k) as RocketChannel)} detection={d && (channel(d) as DetectionChannel)} pressure={p} movers={q} hidden={hidden} order={order} onSwap={onSwap} onPick={() => {}} onEpisodePick={() => {}} sideColumn={side}>
       <div data-testid="charts" />
     </DashboardPanels>,
   );
@@ -128,6 +130,29 @@ describe("dashboard layout: right column and bottom row (owner, 2026-10-30)", ()
     expect(group(side, "side")).toBe("closed");
     expect(side).toContain("--side-w:0px");
     expect(group(side, "bottom")).toBe("open");
+  });
+
+  test("swapped panels are drawn in each other's place, across the groups too", () => {
+    const order = swapPanels(swapPanels(DEFAULT_PANEL_ORDER, "signals", "hot"), "ross", "halt");
+    const html = render({ ...everything(), order });
+    expect(slots(html)).toEqual(["hot", "gainers", "halt", "rocket", "ross", "signals"]);
+    expect(html.indexOf('data-slot-panel="hot"')).toBeLessThan(html.indexOf('data-panel-group="bottom"'));
+    // A hidden panel keeps its place without leaving a hole, and the others keep theirs.
+    expect(slots(render({ ...everything(), order, hidden: ["hot", "rocket"] }))).toEqual(["gainers", "halt", "ross", "signals"]);
+    // The right column now holds only what was the bottom row's; switched off, it closes.
+    expect(group(render({ ...everything(), order, hidden: ["hot", "gainers"] }), "side")).toBe("closed");
+    // Junk in the arrangement (a newer build's panel) draws nothing.
+    expect(slots(render({ ...everything(), order: { side: ["fromNewerBuild", ...DEFAULT_PANEL_ORDER.side], bottom: DEFAULT_PANEL_ORDER.bottom } }))).toEqual(["signals", "gainers", "ross", "rocket", "halt", "hot"]);
+  });
+
+  test("every panel's header offers a labelled move where panels can move, and only there", () => {
+    const html = render({ ...everything(), onSwap: () => {} });
+    for (const t of ["Signals", "Top Gainers", "Ross Panel", "Runners", "Halt watcher", "Hot stocks"]) expect(html).toContain(`aria-label="Move ${t}"`);
+    expect([...html.matchAll(/data-panel-header/g)].length).toBeGreaterThanOrEqual(6);
+    expect(html).toMatch(/data-panel-grip[^>]*aria-haspopup="menu"/);
+    // Nothing to swap with, or a layout that cannot be rearranged: no handle.
+    expect(render(everything())).not.toContain('aria-label="Move ');
+    expect(render({ d: detection(["CCCC"]), r: ross([]), k: rocket([]), p: pressureChannel([]), q: moversChannel(moversState({})), onSwap: () => {} })).not.toContain('aria-label="Move ');
   });
 
   test("an odd group's lone last panel spans the pair when stacked; an even one does not", () => {

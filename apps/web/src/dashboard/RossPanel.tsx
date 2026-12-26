@@ -9,6 +9,7 @@ import { Glyph } from "../glyphs/Glyph.tsx";
 import { useRowValues } from "../glyphs/ValuesCard.tsx";
 import { StarButton } from "../favorites/StarButton.tsx";
 import { Flame, MarksLine, RowLine } from "./RowMarks.tsx";
+import { PanelGrip } from "./PanelGrip.tsx";
 
 const TONE: Record<RossTone, string> = {
   good: "text-good",
@@ -65,10 +66,13 @@ export function RossPanelView({ state, onPick, detection, onEpisodePick, runners
   const mode = rossPanelMode(panel);
   return (
     <aside aria-labelledby="ross-title" className="flex min-h-0 min-w-0 flex-col gap-2 rounded-xl bg-card p-2.5">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1">
-        <h2 id="ross-title" className="panel-title whitespace-nowrap">
-          Ross Panel
-        </h2>
+      <div data-panel-header className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1">
+        <div className="relative">
+          <PanelGrip className="-left-3" />
+          <h2 id="ross-title" className="panel-title whitespace-nowrap">
+            Ross Panel
+          </h2>
+        </div>
         <span className="font-mono text-[11px] whitespace-nowrap text-text-faint">$0.10–$25</span>
         {/* The membership rule in force when the owner switched "require a news catalyst" off:
             a neutral note, not a status colour or the accent (it is a setting, not an alarm). */}
