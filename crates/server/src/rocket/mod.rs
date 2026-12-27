@@ -1654,6 +1654,13 @@ impl RocketBoard {
         }
     }
 
+    /// The facts table a board before this one read (a replay's seek), for ec-1 only.
+    pub fn keep_early_climb_facts(&mut self, table: Arc<crate::n1_live::FactsTable>) {
+        if let Some(n) = self.early_climb.as_mut() {
+            n.set_facts(table);
+        }
+    }
+
     pub fn early_climb_on(&self) -> bool {
         self.early_climb.is_some()
     }
@@ -1776,8 +1783,7 @@ impl RocketBoard {
         a.or(b).or(c).or(d).or(e)
     }
 
-    pub fn set_n1_facts(&mut self, table: crate::n1_live::FactsTable) {
-        let table = Arc::new(table);
+    pub fn set_n1_facts(&mut self, table: Arc<crate::n1_live::FactsTable>) {
         if let Some(n) = self.early_climb.as_mut() {
             n.set_facts(table.clone());
         }

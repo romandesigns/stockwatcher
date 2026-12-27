@@ -164,6 +164,39 @@ fn a_fire_the_replay_jumped_over_is_not_sent() {
     assert_eq!(n.fires, 1);
 }
 
+/// The day's table takes seconds to read; bars wait for it instead of being scored without it.
+#[test]
+fn bars_wait_for_the_days_facts() {
+    let mut n = EarlyClimb::new();
+    n.tick(at(4, 0, 0));
+    for t in climb("CLMB", at(7, 55, 0)) {
+        n.apply_trade(&t, BOTH);
+    }
+    n.tick(at(7, 55, 2));
+    assert_eq!((n.fires, n.queue.len()), (0, 1), "nothing decided yet");
+    n.set_facts(table());
+    n.tick(at(7, 55, 3));
+    assert_eq!((n.fires, n.queue.len()), (1, 0));
+}
+
+/// A board built by a seek starts with the table the market kept: no second read, no wait.
+#[test]
+fn a_table_given_before_the_first_print_is_used_and_not_asked_again() {
+    let mut n = EarlyClimb::new();
+    n.set_facts(table());
+    n.tick(at(4, 0, 0));
+    assert_eq!(n.take_facts_request(), None);
+    assert!(n.facts.is_some());
+    // Another day's table is dropped and the right one asked for.
+    let mut n = EarlyClimb::new();
+    n.set_facts(Arc::new(FactsTable {
+        date: day().pred_opt(),
+        ..Default::default()
+    }));
+    n.tick(at(4, 0, 0));
+    assert_eq!(n.take_facts_request(), Some(day()));
+}
+
 #[test]
 fn a_late_print_never_changes_a_decided_bar() {
     let mut s = logic::Sym::default();

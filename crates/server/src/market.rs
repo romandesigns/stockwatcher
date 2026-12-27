@@ -1081,6 +1081,8 @@ pub(crate) struct Inner {
     n1_archive: std::sync::OnceLock<Archive>,
     /// ec-1 on: every Runners board built later gets it ([`Market::new_rocket_board`]).
     early_climb_on: AtomicBool,
+    /// The last facts table read, for the board a replay's seek builds. A leaf lock.
+    early_facts: Mutex<Option<Arc<crate::n1_live::FactsTable>>>,
     /// Which stocks rang in the last hour (`crate::early_climb::Quiet`). A leaf lock.
     early_quiet: Mutex<crate::early_climb::Quiet>,
     /// The archive x-gap-1 / x-ctx-1 read their facts and ToD files from and write the
@@ -1539,6 +1541,7 @@ impl Market {
             burst_policy: std::sync::OnceLock::new(),
             n1_archive: std::sync::OnceLock::new(),
             early_climb_on: AtomicBool::new(false),
+            early_facts: Mutex::default(),
             early_quiet: Mutex::default(),
             gap_ctx_archive: std::sync::OnceLock::new(),
             rw2_archive: std::sync::OnceLock::new(),
@@ -1624,6 +1627,10 @@ impl Market {
         }
         if self.0.early_climb_on.load(Ordering::Relaxed) {
             board.enable_early_climb();
+            let kept = self.0.early_facts.lock().expect("early facts").clone();
+            if let Some(table) = kept {
+                board.keep_early_climb_facts(table);
+            }
         }
         board
     }
@@ -2412,7 +2419,8 @@ impl Market {
         let market = self.clone();
         std::thread::spawn(move || {
             let t = std::time::Instant::now();
-            let table = crate::n1_live::load_facts(&archive, date);
+            let table = Arc::new(crate::n1_live::load_facts(&archive, date));
+            *market.0.early_facts.lock().expect("early facts") = Some(table.clone());
             tracing::info!(%date, ms = t.elapsed().as_millis() as u64, "n1 shadow: facts read");
             market.0.core().rocket.set_n1_facts(table);
         });

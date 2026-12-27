@@ -30,6 +30,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use chrono::NaiveDate;
 use market_events::session::{SessionKind, sessions_for, trading_date};
@@ -57,6 +58,10 @@ const START_GRACE_S: i64 = 60;
 /// A stock is not followed until it prints at or under this (candidates are at most $25): the
 /// dear, busy names would hold most of the memory for nothing.
 const MAX_FOLLOW: f64 = 60.0;
+/// How long decisions wait for the day's table. It takes 6-13 s to read. A replay's seek hands the
+/// new board a whole day of bars at once: scored without the previous close and the usual volume,
+/// they fired at the wrong moments and spent their stocks' hour (seen on the replay, 2026-12-27).
+const FACTS_WAIT: Duration = Duration::from_secs(30);
 const MAX_NOTICES: usize = 256;
 /// A stock that rang in the last hour gets no ec-1 notice: it is already on the trader's screen.
 pub const QUIET_NS: i64 = 3600 * SEC;
@@ -90,6 +95,8 @@ pub struct EarlyClimb {
     facts: Option<Arc<FactsTable>>,
     facts_asked: Option<NaiveDate>,
     facts_wanted: Option<NaiveDate>,
+    /// When the table was asked for (wall clock): bars wait for it, at most [`FACTS_WAIT`].
+    asked_at: Option<Instant>,
     syms: HashMap<Arc<str>, Entry>,
     /// Stocks with a bar not decided yet.
     queue: Vec<Arc<str>>,
@@ -177,6 +184,10 @@ impl EarlyClimb {
         let Some(t4) = self.roll(date) else { return };
         if self.facts.is_none() && self.facts_asked != Some(date) {
             (self.facts_asked, self.facts_wanted) = (Some(date), Some(date));
+            self.asked_at = Some(Instant::now());
+        }
+        if self.facts.is_none() && self.asked_at.is_some_and(|t| t.elapsed() < FACTS_WAIT) {
+            return;
         }
         let complete = self.complete();
         let now_s = now / SEC;
