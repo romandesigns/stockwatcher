@@ -291,7 +291,14 @@ mod tests {
             (&2.into(), &serde_json::json!([]))
         );
         assert_eq!(j["totals"]["result"], 0.0);
-        log.save(&file).unwrap();
+        // The writer thread's own save, waited for. Calling `save` here would race it for the one
+        // temp file they share, and lose on a slow machine.
+        for _ in 0..500 {
+            if read(&file).is_ok_and(|saved| saved.last_id == 2) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         let again = TradeLog::default();
         again.keep_in(file).unwrap();
         assert_eq!(again.json(), j);
