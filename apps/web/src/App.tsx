@@ -42,6 +42,7 @@ import { offPanels } from "./practice/offPanels.ts";
 import { PRACTICE_SIDE } from "./practice/layout.ts";
 import { AboutPractice, NotInPractice, PaperSummary } from "./practice/PracticeMarker.tsx";
 import { PracticeAccountOptions } from "./practice/PracticeAccountOptions.tsx";
+import { TradePerformance } from "./practice/TradePerformance.tsx";
 import { usePracticeTrading } from "./practice/usePracticeTrading.tsx";
 import { usePracticeToasts } from "./practice/practiceToasts.ts";
 import { createSelectedChart, useSelectedChart, type SelectedChart } from "./practice/selectedChart.ts";
@@ -155,7 +156,16 @@ function PracticeApp({ choice, feed }: { choice: SourceChoice; feed: ChartFeed }
   useLayoutEffect(() => app.showSymbol(symbol), [app, symbol]);
   const { trading, confirm: confirmOrder } = usePracticeTrading(usePaperTrading(feed), true);
   const pastTrades = usePaperTrades(feed, "replay");
-  const tradesOptions = useMemo(() => (feed.paper ? <PracticeAccountOptions paper={feed.paper} past={pastTrades.data} /> : null), [feed.paper, pastTrades.data]);
+  const tradesOptions = useMemo(
+    () =>
+      feed.paper ? (
+        <span className="flex shrink-0">
+          <TradePerformance past={pastTrades.data} />
+          <PracticeAccountOptions paper={feed.paper} past={pastTrades.data} />
+        </span>
+      ) : null,
+    [feed.paper, pastTrades.data],
+  );
   const hiddenPanels = useApp((s) => s.hiddenPanels.practice);
   const panelOrder = useApp((s) => s.panelOrders.practice);
   const swapPanels = useCallback((a: string, b: string) => app.swapPanels("practice", a, b), [app]);

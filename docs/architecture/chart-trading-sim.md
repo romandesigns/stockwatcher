@@ -162,7 +162,13 @@ fill or trigger anything.
   practice page's Trades panel shows the replay's; the live log is written but not shown yet.
   `paper.reset` leaves the log alone too; `paper.trades.clear` (the Trades panel's options) empties it
   and moves `lastTradeId`; with `"today": true` only the trades of the replayed day go. Each log entry
-  also keeps `made_at`, when it was really made (not sent to clients yet).
+  also keeps `made_at`, when it was really made (`madeAt` on the wire; absent on older trades).
+- **Performance** (owner, 2026-12-27; `apps/web/src/practice/TradePerformance.tsx`, figures in
+  `performance.ts`): the Trades panel's other button. Result, win rate, running result, averages, best
+  and worst, by day, hour and stock, and the history. Everything comes from the list the page
+  already has. The running result starts at $0, not at the account's money: a reset starts the account over
+  but keeps the trades, so no single starting amount is true. "This week" goes by `madeAt`, the days
+  chart by the replayed day. The history has a fixed height and scrolls inside.
 - **Trades options** (owner, 2026-12-27; synced `practiceTrading`, `packages/app-state/src/practiceTrading.ts`):
   what each new practice trade starts from: its size (a share of the account lost at the stop, or a
   number of shares), a stop and a target in percent, and whether to ask first. The page turns them into

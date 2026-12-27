@@ -77,6 +77,10 @@ struct TradeWire<'a> {
     /// After the fee, which is beside it.
     result: f64,
     fee: f64,
+    /// When it was really made, epoch ms: what "this week" means to the owner, whose replayed days
+    /// are in any order. Absent when the log does not know.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    made_at: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -223,6 +227,7 @@ impl TradeLog {
                 exit: avg(t.exit_micros),
                 result: dollars(t.result_micros().into()),
                 fee: dollars(t.fee_micros.into()),
+                made_at: (e.made_at > 0).then_some(e.made_at),
             }
         });
         serde_json::to_value(TradesWire {
@@ -294,6 +299,8 @@ mod tests {
         assert_eq!(j["trades"][1]["result"], -30.0);
         assert_eq!(j["trades"][2]["entry"], 2.0);
         assert_eq!(j["trades"][2]["exit"], 2.5);
+        // When it was really made, not the replayed day.
+        assert!(j["trades"][0]["madeAt"].as_i64().unwrap() > 1_700_000_000_000);
         assert_eq!(
             j["totals"],
             serde_json::json!({"trades": 3, "wins": 1, "losses": 1, "result": 20.0})

@@ -140,6 +140,8 @@ export interface PaperTrade {
   result: number;
   /** What the trade cost, already taken off `result` (absent on servers before 2026-12-27). */
   fee?: number;
+  /** When it was really made, epoch ms (`closedAt` is the replayed day's). Absent on trades from before 2026-12-27. */
+  madeAt?: number;
 }
 
 /** The body of `GET /api/paper/trades`; the totals are the server's, over exactly these trades. */

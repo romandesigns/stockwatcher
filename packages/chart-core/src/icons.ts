@@ -163,7 +163,12 @@ export type IconName =
   | "layers"
   | "fee"
   | "confirm"
-  | "download";
+  | "download"
+  | "performance"
+  | "averageWin"
+  | "averageLoss"
+  | "bestTrade"
+  | "worstTrade";
 
 export const ICONS: Readonly<Record<IconName, IconDef>> = {
   // Drawing tools: the drawn object is primary, its handles and fills secondary.
@@ -273,6 +278,12 @@ export const ICONS: Readonly<Record<IconName, IconDef>> = {
   fee: icon([S("M6 8.8h3"), P("M4 2.5h8v11l-2-1.3-2 1.3-2-1.3-2 1.3zM6 6h4")]),
   confirm: icon([S(circlePath(8, 8, 5.5)), P("M5.6 8.2 7.3 9.9 10.5 6.4")]),
   download: icon([S("M3 13.5h10"), P("M8 2.5v7.5M5 7.2l3 3 3-3")]),
+  // Trade performance (owner, 2026-12-27): results rising over their bars, then its four figures.
+  performance: icon([S("M4 13.5v-3M8 13.5V8M12 13.5v-3.5"), P("M2.5 6.5 6 3.5l3 2.5 4.5-3.5")]),
+  averageWin: icon([S("M2.5 12 6 8.5"), P("M6 8.5l2.5 2 5-6M10 4.5h3.5V8")]),
+  averageLoss: icon([S("M2.5 4 6 7.5"), P("M6 7.5l2.5-2 5 6M10 11.5h3.5V8")]),
+  bestTrade: icon([S("M5 13.5h6M8 10v3.5"), P("M5 2.5h6v4.5a3 3 0 0 1-6 0zM5 4H3c0 2 .7 3 2 3M11 4h2c0 2-.7 3-2 3")]),
+  worstTrade: icon([S("M3 13.5h10"), P("M8 2.5v8M5 7.5l3 3 3-3")]),
   // A drawing's colour, for the Drawing settings row (the toolbox itself shows the live swatch):
   // a drop, its body soft, its outline crisp.
   color: icon([S(DROP, { paint: "fill" }), P(DROP)]),
