@@ -31,6 +31,7 @@ import { useConnection } from "../feed/useConnection";
 import { useReducedMotion } from "../motion/useReducedMotion";
 import { usePracticeToasts } from "../notifications/practiceToasts";
 import { PracticeChart } from "../practice/PracticeChart";
+import { usePracticeTrading } from "../practice/usePracticeTrading";
 import { useSelectedChart } from "../practice/selectedChart";
 import { TickerSearchSheet } from "../search/TickerSearchSheet";
 import { getPreference, setPreference } from "../storage/preferences";
@@ -132,7 +133,6 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
   const daysOpen = useApp((s) => s.daysOpen);
   const layers = useApp((s) => s.layers);
   const settingsOpen = useApp((s) => s.settingsOpen);
-  const trading = usePaperTrading(feed);
 
   // What each chart shows: its slot's ticker, or (empty slot) a different candidate per chart.
   // Follow the price band: a symbol that leaves it is no longer let through. The fallback is not
@@ -158,6 +158,7 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
   const recents = useApp((s) => s.searchRecents);
   const tapeOpen = useApp((s) => s.tapeOpen);
   const reducedMotion = useReducedMotion();
+  const { trading, confirm } = usePracticeTrading(usePaperTrading(feed), reducedMotion);
 
   // The Fold's cover screen or unfolded: the replay bar picks its artboard from this width.
   const { width: windowWidth } = useWindowDimensions();
@@ -325,7 +326,7 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
             />
           ))}
         </View>
-        {panelsBeside && <PracticePanels feed={feed} onPick={pick} reducedMotion={reducedMotion} style={styles.side} />}
+        {panelsBeside && <PracticePanels feed={feed} token={token} onPick={pick} reducedMotion={reducedMotion} style={styles.side} />}
       </View>
 
       {/* The compact replay bar (owner, 2026-10-24: the two-tier bar took half the cover screen):
@@ -384,6 +385,7 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
         }}
         reducedMotion={reducedMotion}
       />
+      {confirm}
       {!panelsBeside && (
         <Sheet open={panelsOpen} onClose={() => setPanelsOpen(false)} title={`Practice${replayDay ? ` · ${formatDayKey(replayDay)}` : ""}`} reducedMotion={reducedMotion} tall>
           {/* The charts count on the cover screen (no room in its header): the panel can hold four
@@ -391,6 +393,7 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
           {!switcher && <View style={styles.sheetRow}>{countButton}</View>}
           <PracticePanels
             feed={feed}
+            token={token}
             onPick={(symbol) => {
               setPanelsOpen(false);
               pick(symbol);

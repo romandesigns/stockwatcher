@@ -88,7 +88,7 @@ import {
   type AutoZone,
   type ObjectHit,
   type OrderModify,
-  type OrderPlace,
+  type OrderPlace, type OrderSide,
   type PaperState,
   type ToolboxPlacement,
   type Point,
@@ -151,7 +151,10 @@ export interface ChartSeriesLike {
 /** What the host wires for simulated trading (the chart never talks to a server). */
 export interface ChartTrading {
   state: PaperState | null;
-  onPlace: (order: Omit<OrderPlace, "type">) => void;
+  /** `last` reads the ticker's last trade as of then, for a host that asks before it sends. */
+  onPlace: (order: Omit<OrderPlace, "type">, last?: () => number | null) => void;
+  /** Shares a new order starts from (the practice page's Trades options); absent = the size kept in the quick sheet. */
+  sizeFor?: (symbol: string, side: OrderSide, price: number | null) => number;
   onModify: (change: Omit<OrderModify, "type">) => void;
   onCancel: (id: string) => void;
 }
@@ -821,6 +824,16 @@ export function CandleChart({
   const [ownQuickQty, setOwnQuickQty] = useState<number>(QUICK_TRADE_SIZES[0]);
   const quickQty = onTradeQtyChange ? (tradeQtyProp ?? QUICK_TRADE_SIZES[0]) : ownQuickQty;
   const setQuickQty = (q: number) => (onTradeQtyChange ? onTradeQtyChange(q) : setOwnQuickQty(q));
+  // With sizes of the host's own the sheet starts from those each time it opens, until one is picked.
+  const [pickedQty, setPickedQty] = useState<number | null>(null);
+  const sizeFor = trading?.sizeFor;
+  const quickSize = (side: OrderSide, price: number | null) => (sizeFor ? (pickedQty ?? sizeFor(symbol, side, price)) : quickQty);
+  // The last trade, readable after this render.
+  const lastRef = useRef(last);
+  useEffect(() => {
+    lastRef.current = last;
+  }, [last]);
+  const lastNow = useCallback(() => lastRef.current, []);
 
   // Back to latest (see chart-web): an eased slide home, instant with reduced
   // motion; a touch on the chart stops it where it is.
@@ -984,7 +997,7 @@ export function CandleChart({
       qty: plan.qty,
       limitPrice: plan.entry,
       bracket: { takeProfit: plan.target, stopLoss: plan.stop },
-    });
+    }, lastNow);
     if (haptics) playHaptic("medium");
     // The plan became orders: their lines replace the zones.
     setDrawings(drawings.filter((x) => x.id !== d.id));
@@ -1120,6 +1133,7 @@ export function CandleChart({
                     const c = tradeChip;
                     clearTradeChip();
                     if (haptics) playHaptic("light");
+                    setPickedQty(null);
                     setSheet({ kind: "quick", price: c.price, x: c.x, y: c.y });
                   }}
                   style={({ pressed }) => [s.chip, s.chipQuiet, pressed && { opacity: 0.85 }]}
@@ -1240,12 +1254,13 @@ export function CandleChart({
           symbol={symbol}
           price={sheet.kind === "quick" ? sheet.price : 0}
           last={last}
-          qty={quickQty}
-          onQtyChange={setQuickQty}
+          qty={sizeFor ? pickedQty : quickQty}
+          onQtyChange={(q) => (sizeFor ? setPickedQty(q) : q !== null && setQuickQty(q))}
+          sizeFor={sizeFor ? quickSize : undefined}
           onOrder={(side, type) => {
             if (sheet.kind !== "quick") return;
             const price = sheet.price;
-            trading.onPlace({ clientOrderId: newId("c"), symbol, side, orderType: type, qty: quickQty, ...(type === "limit" ? { limitPrice: price } : type === "stop" ? { stopPrice: price } : {}) });
+            trading.onPlace({ clientOrderId: newId("c"), symbol, side, orderType: type, qty: quickSize(side, type === "market" ? last : price), ...(type === "limit" ? { limitPrice: price } : type === "stop" ? { stopPrice: price } : {}) }, lastNow);
             if (haptics) playHaptic("medium");
           }}
           onTicket={() => sheet.kind === "quick" && setTimeout(() => setSheet({ kind: "ticket", price: sheet.price }), 0)}
@@ -1265,7 +1280,8 @@ export function CandleChart({
           symbol={symbol}
           last={last}
           price={sheet.kind === "ticket" ? sheet.price : null}
-          onSubmit={(o) => trading.onPlace({ ...o, clientOrderId: newId("c") })}
+          onSubmit={(o) => trading.onPlace({ ...o, clientOrderId: newId("c") }, lastNow)}
+          sizeFor={sizeFor}
           reducedMotion={reducedMotion}
           fills={fills}
           realized={trading.state?.account.realizedPnl ?? 0}

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { parsePaperTrades, type PaperTrades } from "@stockwatcher/chart-core";
 import { renderToStaticMarkup } from "react-dom/server";
-import { money } from "./money.ts";
+import { money } from "@stockwatcher/app-state";
 import { TradesPanelView } from "./TradesPanel.tsx";
 
 const T = Date.UTC(2026, 11, 7, 14, 41);

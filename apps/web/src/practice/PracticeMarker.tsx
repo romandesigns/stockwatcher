@@ -2,7 +2,7 @@ import type { PaperState } from "@stockwatcher/chart-core";
 import { Icon } from "@stockwatcher/chart-web";
 import { Button, cn, Popover, PopoverContent, PopoverTrigger, Tip } from "@stockwatcher/chart-web/ui";
 import type { OffPanel } from "./offPanels.ts";
-import { money } from "./money.ts";
+import { money } from "@stockwatcher/app-state";
 
 /**
  * What practice is and which live panels it does not have yet, behind a small button in the replay

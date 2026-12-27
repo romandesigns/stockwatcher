@@ -1,4 +1,4 @@
-import { ChartStore, frameScheduler, parseReplayAlerts, parseReplayDayState, sameIndicatorDemand, serverAnswer, type ChartLevels, type ChartMessage, type ChartZones, type Clock, type IndicatorDemand, type IndicatorValues, type PaperState, type ReplayAlert, type ReplayDayState, type Series, type TapeTrade, type Timeframe } from "@stockwatcher/chart-core";
+import { ChartStore, frameScheduler, parsePaperTrades, parseReplayAlerts, parseReplayDayState, sameIndicatorDemand, serverAnswer, type ChartLevels, type ChartMessage, type ChartZones, type Clock, type IndicatorDemand, type IndicatorValues, type PaperState, type PaperTrades, type ReplayAlert, type ReplayDayState, type Series, type TapeTrade, type Timeframe } from "@stockwatcher/chart-core";
 import type { ChartTrading } from "@stockwatcher/chart-native";
 import { authenticatedFetch, EMPTY_SEARCH_STATE, EMPTY_SYMBOLS, parseLiveSession, withMarketSource, type DetectionChannel, type DetectionState, type FavoritesChannel, type FavoritesState, type LiveSession, type MarketSource, type MoversChannel, type MoversState, type PressureBoard, type PressureChannel, type PressureStatus, type QuoteSearchChannel, type QuoteSearchHandle, type QuoteSearchMeta, type QuoteSearchQuery, type QuoteSearchState, type RocketChannel, type RocketState, type RossChannel, type RossState, type SymbolsChannel, type SymbolsState, zoneSelector, type ZoneView } from "@stockwatcher/shared";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -160,6 +160,41 @@ export function usePaperTrading(feed: MobileFeed): ChartTrading {
     }),
     [feed, state],
   );
+}
+
+/** How long after a failed read of the past trades it is tried again. */
+const TRADES_RETRY_MS = 5000;
+
+/**
+ * The practice market's past trades (the web's usePaperTrades; crates/server/src/trade_log.rs): read
+ * once, and again whenever `paper.state` names a newer one (`lastTradeId`), so nothing is polled and
+ * a reconnect catches up by itself. Null until read, or while there are none.
+ */
+export function usePracticeTrades(feed: MobileFeed, token: string | null): PaperTrades | null {
+  const subscribe = useCallback((cb: () => void) => feed.onPaper(cb), [feed]);
+  const lastId = useSyncExternalStore(subscribe, useCallback(() => feed.paperLatest()?.lastTradeId ?? 0, [feed]));
+  const [data, setData] = useState<PaperTrades | null>(null);
+  const [failures, setFailures] = useState(0);
+  const need = lastId > 0 && data?.lastId !== lastId;
+  useEffect(() => {
+    if (!need) return;
+    let live = true;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    void authenticatedFetch(`${SERVER_URL}/api/paper/trades?source=replay`, token)
+      .then((res) => (res.ok ? res.json() : null))
+      .catch(() => null)
+      .then((body: unknown) => {
+        if (!live) return;
+        const parsed = parsePaperTrades(body);
+        if (parsed) setData(parsed);
+        else retry = setTimeout(() => setFailures((n) => n + 1), TRADES_RETRY_MS);
+      });
+    return () => {
+      live = false;
+      clearTimeout(retry);
+    };
+  }, [need, lastId, token, failures]);
+  return data;
 }
 
 const NOOP = () => {};

@@ -7,7 +7,9 @@ import { Glyph } from "../glyphs/Glyph";
 import { openOpportunity } from "../opportunity/OpportunitySheet";
 import { showToast } from "../ui/toast";
 
+import { usePracticeTrades } from "../feed/hooks";
 import type { MobileFeed } from "../feed/serverFeed";
+import { TradesCard } from "../practice/TradesCard";
 import { colors, fonts } from "../theme";
 import { DetectionPanel } from "./DetectionPanel";
 import { FavoritesPanel } from "./FavoritesPanel";
@@ -35,20 +37,23 @@ function useChannel<S>(channel: { get(): S; subscribe(cb: () => void): () => voi
  * The dashboard's cards for the practice screen (the Chart tab; replay parity plan Phase 1, owner
  * 2026-11-23), in the dashboard's own order (DashboardScreen.tsx), every one on the REPLAY
  * connection the chart uses. A tapped row loads its ticker into the practice chart (`onPick`),
- * never the live dashboard. Each card hides while it has 0 items. HOD Momentum runs on the replay
+ * never the live dashboard. First the past practice trades, on one line until opened. Every other
+ * card hides while it has 0 items. HOD Momentum runs on the replay
  * clock since 2026-12-26; News pending does not (the whole day's news is known at the start), which
  * an ⓘ says rather than an empty card (owner's Fold, 2026-12-20: the full sentence was a paragraph
  * on top of the cards; a tap reads it out now, the Bursts ⓘ's way).
  */
-export function PracticePanels({ feed, onPick, reducedMotion, style }: { feed: MobileFeed; onPick: (symbol: string) => void; reducedMotion: boolean; style?: object }) {
+export function PracticePanels({ feed, token, onPick, reducedMotion, style }: { feed: MobileFeed; token: string | null; onPick: (symbol: string) => void; reducedMotion: boolean; style?: object }) {
   useThemeVersion();
   const hod = useChannel<ReturnType<HodChannel["get"]>>(feed.hod, EMPTY_HOD);
   const pending = useChannel<ReturnType<PendingChannel["get"]>>(feed.pending, EMPTY_PENDING);
+  const past = usePracticeTrades(feed, token);
   const off = [hod.available && hod.connected && !hod.enabled ? "HOD Momentum" : null, pending.available && pending.snapshot && !pending.enabled ? "News pending" : null].filter((x): x is string => x !== null);
   const open = useCallback((symbol: string) => onPick(symbol), [onPick]);
   const plan = useCallback((a: OpportunityAlert) => openOpportunity(a, feed), [feed]);
   return (
     <ScrollView style={[{ flex: 1 }, style]} showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 8, gap: GAP }}>
+      <TradesCard past={past} feed={feed} onPick={open} reducedMotion={reducedMotion} />
       {off.length > 0 && <LiveOnlyNote names={off} />}
       <HaltWatcher channel={feed.pressure} onPick={open} reducedMotion={reducedMotion} gap={GAP} />
       <PendingPanel channel={feed.pending} onPick={open} reducedMotion={reducedMotion} gap={GAP} />

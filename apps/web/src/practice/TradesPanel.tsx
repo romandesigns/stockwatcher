@@ -3,7 +3,7 @@ import { Icon } from "@stockwatcher/chart-web";
 import { cn, ScrollArea } from "@stockwatcher/chart-web/ui";
 import { memo, type ReactNode } from "react";
 import { useTickerPress } from "../lib/useTickerPress.ts";
-import { money } from "./money.ts";
+import { money } from "@stockwatcher/app-state";
 import { PanelGrip } from "../dashboard/PanelGrip.tsx";
 
 /** The wide row's columns: when, stock, side, shares, entry, exit, result. */

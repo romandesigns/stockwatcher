@@ -325,6 +325,7 @@ export function OrderTicketSheet({
   fills,
   realized = 0,
   account,
+  sizeFor,
 }: {
   open: boolean;
   onClose: () => void;
@@ -338,19 +339,22 @@ export function OrderTicketSheet({
   realized?: number;
   /** The account's state: its badge and buying power. */
   account?: PaperState | null;
+  /** Shares it starts from, until a number is typed (chart-web's OrderTicket). */
+  sizeFor?: (symbol: string, side: OrderSide, price: number | null) => number;
 }) {
   useThemeVersion();
   const alpaca = brokerOf(account) === "alpaca_paper";
   const [side, setSide] = useState<OrderSide>("buy");
   const [type, setType] = useState<Exclude<OrderType, "stop_limit">>("market");
   const [byHand, setByHand] = useState(false);
-  const [qty, setQty] = useState("100");
+  const [typedQty, setQty] = useState<string | null>(sizeFor ? null : "100");
   const [px, setPx] = useState("");
 
   useEffect(() => {
     if (!open) return;
     setSide("buy");
     setByHand(false);
+    if (sizeFor) setQty(null);
     if (price !== null && last !== null) {
       setType(orderTypeAt("buy", price, last));
       setPx(formatPrice(snapPrice(price)));
@@ -358,11 +362,14 @@ export function OrderTicketSheet({
       setType("market");
       setPx(last !== null ? formatPrice(snapPrice(last)) : "");
     }
-  }, [open, price, last]);
+    // Only sizeFor's presence matters: the function is new with every account state, which would
+    // wipe a number being typed.
+  }, [open, price, last, !sizeFor]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const p = Number(px);
+  const qty = typedQty ?? String(sizeFor?.(symbol, side, type === "market" || !(p > 0) ? last : p) ?? 100);
   const n = Number(qty);
   const qtyOk = Number.isInteger(n) && n > 0 && n <= 1_000_000;
-  const p = Number(px);
   const priceOk = type === "market" || (Number.isFinite(p) && p > 0);
   const snapped = priceOk && type !== "market" ? snapPrice(p) : null;
   const est = type === "market" ? last : snapped;
@@ -675,14 +682,18 @@ export function QuickTradeSheet({
   onPosition,
   reducedMotion,
   account,
+  sizeFor,
 }: {
   open: boolean;
   onClose: () => void;
   symbol: string;
   price: number;
   last: number | null;
-  qty: number;
-  onQtyChange: (q: number) => void;
+  /** The size picked; null while each side uses its own (`sizeFor`). */
+  qty: number | null;
+  onQtyChange: (q: number | null) => void;
+  /** What each side would place now: adds the "Auto" size, and the count to every button. */
+  sizeFor?: (side: OrderSide, price: number | null) => number;
   onOrder: (side: OrderSide, type: "limit" | "stop" | "market") => void;
   onTicket: () => void;
   onPosition: (kind: "long" | "short") => void;
@@ -693,6 +704,9 @@ export function QuickTradeSheet({
   const buyType = last === null ? "limit" : orderTypeAt("buy", price, last);
   const sellType = last === null ? "limit" : orderTypeAt("sell", price, last);
   const p = formatPrice(price);
+  const size = (side: OrderSide, at: number | null) => formatSize(sizeFor?.(side, at) ?? qty ?? QUICK_TRADE_SIZES[0]);
+  /** The count on a button, only where it is not the size picked just above. */
+  const shares = (side: OrderSide, at: number | null) => (sizeFor ? ` ${size(side, at)}` : "");
   const diff = last === null ? null : Math.abs(price - last);
   const where = last === null ? null : price < last ? "below" : price > last ? "above" : "at";
   const act = (f: () => void) => () => {
@@ -717,23 +731,23 @@ export function QuickTradeSheet({
         {/* Size first: it is what every button below places. */}
         <View style={{ gap: 6 }}>
           <Text style={s.fieldLabel}>Shares</Text>
-          <Segmented fill value={String(qty)} onChange={(v) => onQtyChange(Number(v))} options={QUICK_TRADE_SIZES.map((n) => ({ value: String(n), label: n.toLocaleString("en-US"), a11y: `${n} shares` }))} />
+          <Segmented fill value={qty === null ? "auto" : String(qty)} onChange={(v) => onQtyChange(v === "auto" ? null : Number(v))} options={[...(sizeFor ? [{ value: "auto", label: "Auto", a11y: "Shares from the Trades options" }] : []), ...QUICK_TRADE_SIZES.map((n) => ({ value: String(n), label: n.toLocaleString("en-US"), a11y: `${n} shares` }))]} />
         </View>
         <View style={{ gap: 8 }}>
           <View style={{ flexDirection: "row", gap: 8 }}>
-            <ToolButton label={`Buy ${buyType} ${qty} at ${p}`} onPress={act(() => onOrder("buy", buyType))} style={[s.big, { backgroundColor: withAlpha(UI.good, 0.16) }]}>
-              <Text style={[s.bigText, { color: UI.good }]}>{`Buy ${buyType}`}</Text>
+            <ToolButton label={`Buy ${buyType} ${size("buy", price)} at ${p}`} onPress={act(() => onOrder("buy", buyType))} style={[s.big, { backgroundColor: withAlpha(UI.good, 0.16) }]}>
+              <Text style={[s.bigText, { color: UI.good }]}>{`Buy${shares("buy", price)} ${buyType}`}</Text>
             </ToolButton>
-            <ToolButton label={`Sell ${sellType} ${qty} at ${p}`} onPress={act(() => onOrder("sell", sellType))} style={[s.big, { backgroundColor: withAlpha(UI.critical, 0.16) }]}>
-              <Text style={[s.bigText, { color: UI.critical }]}>{`Sell ${sellType}`}</Text>
+            <ToolButton label={`Sell ${sellType} ${size("sell", price)} at ${p}`} onPress={act(() => onOrder("sell", sellType))} style={[s.big, { backgroundColor: withAlpha(UI.critical, 0.16) }]}>
+              <Text style={[s.bigText, { color: UI.critical }]}>{`Sell${shares("sell", price)} ${sellType}`}</Text>
             </ToolButton>
           </View>
           <View style={{ flexDirection: "row", gap: 8 }}>
-            <ToolButton label={`Buy ${qty} at market`} onPress={act(() => onOrder("buy", "market"))} style={[s.mid]}>
-              Buy at market
+            <ToolButton label={`Buy ${size("buy", last)} at market`} onPress={act(() => onOrder("buy", "market"))} style={[s.mid]}>
+              {`Buy${shares("buy", last)} at market`}
             </ToolButton>
-            <ToolButton label={`Sell ${qty} at market`} onPress={act(() => onOrder("sell", "market"))} style={[s.mid]}>
-              Sell at market
+            <ToolButton label={`Sell ${size("sell", last)} at market`} onPress={act(() => onOrder("sell", "market"))} style={[s.mid]}>
+              {`Sell${shares("sell", last)} at market`}
             </ToolButton>
           </View>
         </View>

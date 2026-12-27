@@ -164,7 +164,7 @@ fill or trigger anything.
   and moves `lastTradeId`; with `"today": true` only the trades of the replayed day go. Each log entry
   also keeps `made_at`, when it was really made (`madeAt` on the wire; absent on older trades).
 - **Performance** (owner, 2026-12-27; `apps/web/src/practice/TradePerformance.tsx`, figures in
-  `performance.ts`): the Trades panel's other button. Result, win rate, running result, averages, best
+  `packages/app-state/src/tradePerformance.ts`): the Trades panel's other button. Result, win rate, running result, averages, best
   and worst, by day, hour and stock, and the history. Everything comes from the list the page
   already has. The running result starts at $0, not at the account's money: a reset starts the account over
   but keeps the trades, so no single starting amount is true. "This week" goes by `madeAt`, the days
@@ -175,7 +175,11 @@ fill or trigger anything.
   an ordinary order with a bracket (`apps/web/src/practice/usePracticeTrading.tsx`), so everything can
   still be changed on the trade, and an order that closes a position gets neither. The server reads
   `feeUsd` only: the replay simulator charges it once per round trip, when it opens, and `result` in the
-  past trades is after it. The live market and the phone app do not use these options.
+  past trades is after it. The live market does not use these options.
+- **The same on the phone** (`apps/mobile/src/practice/`): a Trades card first among the practice cards,
+  one line until opened, with both sheets behind its two buttons. The figures and what an order becomes
+  (`practiceOrder`, `practiceSize`) are the shared package's, so a size, a stop or a total cannot differ
+  from the web. Only the practice screen wraps its trading (`usePracticeTrading`); live orders never do.
 - The account starts with $100,000 and has no margin ("Realism").
 
 ## Bracket orders (position tool, 2026-10-17)

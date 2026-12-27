@@ -1,4 +1,4 @@
-import { PRACTICE_STEPS, practiceOutcome, readStartingCash, SIM_CASH, stepped, type PracticeStep, type PracticeTrading } from "@stockwatcher/app-state";
+import { money, PRACTICE_STEPS, practiceMoney, practiceOutcome, readStartingCash, SIM_CASH, stepped, tradesCsv, type PracticeStep, type PracticeTrading } from "@stockwatcher/app-state";
 import type { IconName, PaperTrades } from "@stockwatcher/chart-core";
 import { Icon } from "@stockwatcher/chart-web";
 import { Button, cn, Dialog, DialogClose, DialogContent, DialogTitle, Input, ScrollArea, Stepper, Switch, Tip, ToggleGroup, ToggleGroupItem } from "@stockwatcher/chart-web/ui";
@@ -6,9 +6,7 @@ import { useCallback, useState, useSyncExternalStore, type ReactNode } from "rea
 import type { PaperChannel } from "../feed/types.ts";
 import { showToast } from "../lib/toastStore.ts";
 import { getAppStore, useApp } from "../state/store.ts";
-import { money } from "./money.ts";
-import { saveFile, tradesCsv } from "./tradesCsv.ts";
-import { practiceMoney } from "./usePracticeTrading.tsx";
+import { saveFile } from "./tradesCsv.ts";
 
 const dollars = (v: number) => `$${v.toLocaleString("en-US")}`;
 

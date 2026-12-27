@@ -1,9 +1,8 @@
+import { inPeriod, money, ofOutcome, performanceOf, PERIODS, totalOf, type Bar, type Outcome, type Performance, type Period } from "@stockwatcher/app-state";
 import { formatEtDate, formatEtTime, formatPrice, formatSize, type IconName, type PaperTrade, type PaperTrades } from "@stockwatcher/chart-core";
 import { Icon } from "@stockwatcher/chart-web";
 import { Button, cn, Dialog, DialogClose, DialogContent, DialogTitle, ScrollArea, Tip, ToggleGroup, ToggleGroupItem } from "@stockwatcher/chart-web/ui";
 import { useMemo, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
-import { money } from "./money.ts";
-import { inPeriod, ofOutcome, performanceOf, PERIODS, totalOf, type Bar, type Outcome, type Performance, type Period } from "./performance.ts";
 
 const tone = (v: number) => (v > 0 ? "text-good" : v < 0 ? "text-critical" : "text-muted-foreground");
 const count = (n: number) => `${formatSize(n)} trade${n === 1 ? "" : "s"}`;

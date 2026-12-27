@@ -1,4 +1,5 @@
-import { snapPrice, tickSize, type OrderPlace, type OrderSide } from "@stockwatcher/chart-core";
+import { snapPrice, tickSize, type OrderPlace, type OrderSide, type PaperState } from "@stockwatcher/chart-core";
+import { accountBalance } from "@stockwatcher/shared";
 
 // The practice page's Trades options (owner, 2026-12-27; synced namespace `practiceTrading`): what
 // every new practice trade starts from. Only a starting point: a size picked in the menu or typed
@@ -110,4 +111,37 @@ export function practiceExits(t: PracticeTrading, side: OrderSide, entry: number
 /** Shares held (signed) that an order on `side` would sell or buy back; 0 when it opens or adds. */
 export function closingShares(side: OrderSide, held: number): number {
   return side === "buy" ? Math.max(0, -held) : Math.max(0, held);
+}
+
+/** The practice account as a trade is sized from it; its starting cash until the server has said. */
+export function practiceMoney(state: PaperState | null, cash: number): PracticeMoney {
+  const balance = state ? accountBalance(state.account) : cash;
+  return { balance, buyingPower: state?.account.buyingPower ?? balance };
+}
+
+const held = (state: PaperState | null, symbol: string) => state?.positions.find((p) => p.symbol === symbol)?.qty ?? 0;
+
+/** The size a new order starts from: what it would close, else the Trades options' own. */
+export const practiceSize = (t: PracticeTrading, state: PaperState | null, cash: number, symbol: string, side: OrderSide, price: number | null): number =>
+  closingShares(side, held(state, symbol)) || practiceShares(t, price ?? 0, practiceMoney(state, cash));
+
+export type PracticeOrder = Omit<OrderPlace, "type">;
+
+/**
+ * The order as it goes out, with the options' stop and target. Worked out when it is sent: the price
+ * moves while the question is open. One that brings its own exits (the position tool) keeps them,
+ * and one that closes a position gets none.
+ */
+export function practiceOrder(t: PracticeTrading, order: PracticeOrder, last: number | null, state: PaperState | null): PracticeOrder {
+  const entry = order.limitPrice ?? order.stopPrice ?? last;
+  if (order.bracket || entry === null || closingShares(order.side, held(state, order.symbol)) > 0) return order;
+  const bracket = practiceExits(t, order.side, entry);
+  return bracket ? { ...order, bracket } : order;
+}
+
+/** What the question before an order says: its price, what it costs, and what its target and stop would make or lose. */
+export function practiceQuestion(o: PracticeOrder, last: number | null): { entry: number | null; cost: number | null; target: number | null; stop: number | null } {
+  const entry = o.limitPrice ?? o.stopPrice ?? last;
+  const at = (price: number | undefined) => (price === undefined || entry === null ? null : (price - entry) * o.qty * (o.side === "buy" ? 1 : -1));
+  return { entry, cost: entry === null ? null : entry * o.qty, target: at(o.bracket?.takeProfit), stop: at(o.bracket?.stopLoss) };
 }

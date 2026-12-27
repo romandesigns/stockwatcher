@@ -1,31 +1,13 @@
-import { closingShares, practiceExits, practiceShares, type PracticeMoney, type PracticeTrading } from "@stockwatcher/app-state";
-import { formatPrice, formatSize, type OrderPlace, type PaperState } from "@stockwatcher/chart-core";
+import { money, practiceOrder, practiceQuestion, practiceSize, type PracticeOrder } from "@stockwatcher/app-state";
+import { formatPrice, formatSize } from "@stockwatcher/chart-core";
 import type { ChartTrading } from "@stockwatcher/chart-web";
 import { Button, cn, Dialog, DialogContent, DialogTitle } from "@stockwatcher/chart-web/ui";
-import { accountBalance } from "@stockwatcher/shared";
 import { useMemo, useState, type ReactNode } from "react";
 import { useApp } from "../state/store.ts";
-import { money } from "./money.ts";
 
-type Order = Omit<OrderPlace, "type">;
 interface Asked {
-  order: Order;
+  order: PracticeOrder;
   last: () => number | null;
-}
-
-export function practiceMoney(state: PaperState | null, cash: number): PracticeMoney {
-  const balance = state ? accountBalance(state.account) : cash;
-  return { balance, buyingPower: state?.account.buyingPower ?? balance };
-}
-
-const held = (state: PaperState | null, symbol: string) => state?.positions.find((p) => p.symbol === symbol)?.qty ?? 0;
-
-/** The order as it goes out. Worked out when it is sent: the price moves while the question is open. */
-function complete(t: PracticeTrading, order: Order, last: number | null, state: PaperState | null): Order {
-  const entry = order.limitPrice ?? order.stopPrice ?? last;
-  if (order.bracket || entry === null || closingShares(order.side, held(state, order.symbol)) > 0) return order;
-  const bracket = practiceExits(t, order.side, entry);
-  return bracket ? { ...order, bracket } : order;
 }
 
 /**
@@ -43,35 +25,35 @@ export function usePracticeTrading(trading: ChartTrading | null, on: boolean): {
     if (!trading || !on) return trading;
     return {
       ...trading,
-      sizeFor: (symbol, side, price) => closingShares(side, held(trading.state, symbol)) || practiceShares(options, price ?? 0, practiceMoney(trading.state, cash)),
+      sizeFor: (symbol, side, price) => practiceSize(options, trading.state, cash, symbol, side, price),
       onPlace: (order, last = () => null) => {
         if (options.confirm) setAsked({ order, last });
-        else trading.onPlace(complete(options, order, last(), trading.state));
+        else trading.onPlace(practiceOrder(options, order, last(), trading.state));
       },
     };
   }, [trading, on, options, cash]);
 
   const send = () => {
-    if (asked && trading) trading.onPlace(complete(options, asked.order, asked.last(), state));
+    if (asked && trading) trading.onPlace(practiceOrder(options, asked.order, asked.last(), state));
     setAsked(null);
   };
   const confirm = on && (
     <Dialog open={asked !== null} onOpenChange={(open) => !open && setAsked(null)}>
-      <DialogContent className="max-w-xs gap-4 p-5">{asked && <Question order={complete(options, asked.order, asked.last(), state)} last={asked.last()} onSend={send} onCancel={() => setAsked(null)} />}</DialogContent>
+      <DialogContent className="max-w-xs gap-4 p-5">{asked && <Question order={practiceOrder(options, asked.order, asked.last(), state)} last={asked.last()} onSend={send} onCancel={() => setAsked(null)} />}</DialogContent>
     </Dialog>
   );
   return { trading: wrapped, confirm };
 }
 
-function Question({ order: o, last, onSend, onCancel }: { order: Order; last: number | null; onSend: () => void; onCancel: () => void }) {
+function Question({ order: o, last, onSend, onCancel }: { order: PracticeOrder; last: number | null; onSend: () => void; onCancel: () => void }) {
   const verb = o.side === "buy" ? "Buy" : "Sell";
-  const entry = o.limitPrice ?? o.stopPrice ?? last;
-  const exit = (name: string, price: number | undefined, tone: string) =>
-    price !== undefined &&
-    entry !== null && (
+  const { entry, cost, target, stop } = practiceQuestion(o, last);
+  const exit = (name: string, amount: number | null, price: number | undefined, tone: string) =>
+    amount !== null &&
+    price !== undefined && (
       <div className={cn("flex flex-1 flex-col rounded-lg px-3 py-2", tone)}>
         <span className="text-xs">{name}</span>
-        <span className="font-semibold tabular-nums">{money((price - entry) * o.qty * (o.side === "buy" ? 1 : -1))}</span>
+        <span className="font-semibold tabular-nums">{money(amount)}</span>
         <span className="text-xs tabular-nums opacity-80">${formatPrice(price)}</span>
       </div>
     );
@@ -83,13 +65,13 @@ function Question({ order: o, last, onSend, onCancel }: { order: Order; last: nu
         </DialogTitle>
         <p className="m-0 text-sm text-muted-foreground tabular-nums">
           {o.orderType === "market" ? "Now" : `${o.orderType === "limit" ? "Limit" : "Stop"} $${formatPrice(entry ?? 0)}`}
-          {entry !== null && ` · about $${(entry * o.qty).toLocaleString("en-US", { maximumFractionDigits: 2 })}`}
+          {cost !== null && ` · about $${cost.toLocaleString("en-US", { maximumFractionDigits: 2 })}`}
         </p>
       </div>
       {o.bracket && (
         <div className="flex gap-2">
-          {exit("Target", o.bracket.takeProfit, "bg-good-bg text-good")}
-          {exit("Stop", o.bracket.stopLoss, "bg-critical-bg text-critical")}
+          {exit("Target", target, o.bracket.takeProfit, "bg-good-bg text-good")}
+          {exit("Stop", stop, o.bracket.stopLoss, "bg-critical-bg text-critical")}
         </div>
       )}
       <div className="grid grid-cols-2 gap-2">

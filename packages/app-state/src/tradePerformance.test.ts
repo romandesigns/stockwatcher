@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { PaperTrade } from "@stockwatcher/chart-core";
-import { inPeriod, ofOutcome, performanceOf, totalOf, weekStart } from "./performance.ts";
+import { inPeriod, ofOutcome, performanceOf, totalOf, weekStart } from "./tradePerformance.ts";
 
 const at = (day: number, h: number) => Date.UTC(2026, 11, day, h + 5, 30);
 const trade = (id: number, symbol: string, result: number, day: number, hour: number, madeAt?: number): PaperTrade => ({ id, symbol, side: "buy", qty: 10, openedAt: at(day, hour), closedAt: at(day, hour) + 60_000, entry: 1, exit: 1, result, ...(madeAt ? { madeAt } : {}) });

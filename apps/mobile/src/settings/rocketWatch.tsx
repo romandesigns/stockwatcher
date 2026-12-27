@@ -1,13 +1,14 @@
 import type { SettingsSheetSection } from "@stockwatcher/chart-native";
 import { themed, Icon, playHaptic, UI, useThemeVersion } from "@stockwatcher/chart-native";
 import { ALERT_SWITCH_SECTIONS, DETECTOR_SWITCHES, GROUP_REPEATS_SWITCH, HIDE_REPEATS_SWITCH, ROSS_REQUIRE_NEWS, WARN_SPIKES_SWITCH, type AlertSwitch } from "@stockwatcher/shared";
-import { useEffect, useState, useSyncExternalStore } from "react";
-import { AccessibilityInfo, Animated, Easing, Pressable, StyleSheet, Text, View } from "react-native";
+import { useState, useSyncExternalStore } from "react";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { enablePush, pushToken, subscribePushToken } from "../notifications/push";
 import { PUSH_PREF_OF, setRunnersPush, useRunnersPush, type RunnersPushPrefs } from "../notifications/runnersPush";
 import { useApp } from "../state/store";
 import { fonts } from "../theme";
+import { SwitchTrack } from "../ui/SwitchTrack";
 
 /**
  * Settings → Alerts: this phone's pushes, sent by the server even with the app closed
@@ -152,21 +153,6 @@ function RunnersPushPanel() {
 
 function Switch({ item, on, busy, onPress }: { item: Pick<AlertSwitch, "icon" | "name" | "description">; on: boolean; busy: boolean; onPress: () => void }) {
   useThemeVersion();
-  // The knob slides (smooth motion), or jumps with reduced motion on.
-  const [x] = useState(() => new Animated.Value(on ? 1 : 0));
-  useEffect(() => {
-    let cancelled = false;
-    void AccessibilityInfo.isReduceMotionEnabled()
-      .catch(() => false)
-      .then((reduced) => {
-        if (cancelled) return;
-        if (reduced) x.setValue(on ? 1 : 0);
-        else Animated.timing(x, { toValue: on ? 1 : 0, duration: 160, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [on, x]);
   return (
     <Pressable
       accessibilityRole="switch"
@@ -181,9 +167,7 @@ function Switch({ item, on, busy, onPress }: { item: Pick<AlertSwitch, "icon" | 
         <Text style={s.name}>{item.name}</Text>
         <Text style={s.description}>{item.description}</Text>
       </View>
-      <View style={[s.track, on && { backgroundColor: UI.accent }]}>
-        <Animated.View style={[s.knob, { transform: [{ translateX: x.interpolate({ inputRange: [0, 1], outputRange: [0, 14] }) }] }]} />
-      </View>
+      <SwitchTrack on={on} />
     </Pressable>
   );
 }
@@ -197,6 +181,4 @@ const s = themed(() => StyleSheet.create({
   name: { color: UI.text, fontSize: 14, fontFamily: fonts.semibold },
   description: { color: UI.textDim, fontSize: 12, fontFamily: fonts.regular },
   status: { color: UI.textFaint, fontSize: 12, fontFamily: fonts.regular, paddingHorizontal: 12, paddingTop: 4 },
-  track: { width: 34, height: 20, borderRadius: 10, backgroundColor: UI.raised, padding: 3 },
-  knob: { width: 14, height: 14, borderRadius: 7, backgroundColor: UI.text },
 }));

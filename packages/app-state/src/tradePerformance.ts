@@ -1,6 +1,6 @@
 import { formatEtDate, formatEtDateKey, formatEtTime, tradingDayOf, type PaperTrade } from "@stockwatcher/chart-core";
 
-// What the Performance window shows, worked out from the past trades it already has (at most 500,
+// What the Performance window shows (web and phone), worked out from the past trades it already has (at most 500,
 // crates/server/src/trade_log.rs), so changing the period asks the server nothing.
 
 export const PERIODS = [
@@ -104,4 +104,12 @@ export function performanceOf(trades: readonly PaperTrade[]): Performance {
     hours: first < 0 ? [] : hours.slice(first, last + 1).map((value, i) => ({ label: hourLabel(first + i), value })),
     stocks: [...stocks.values()].sort((a, b) => b.result - a.result),
   };
+}
+
+const HEADS = ["Date", "Opened (ET)", "Closed (ET)", "Stock", "Side", "Shares", "Entry", "Exit", "Fee", "Result"];
+
+/** The past trades as a spreadsheet, oldest first. Plain numbers, so the sheet can add them up. */
+export function tradesCsv(trades: readonly PaperTrade[]): string {
+  const rows = trades.toReversed().map((t) => [formatEtDateKey(tradingDayOf(t.closedAt)), formatEtTime(t.openedAt), formatEtTime(t.closedAt), t.symbol, t.side === "buy" ? "Long" : "Short", t.qty, +t.entry.toFixed(4), +t.exit.toFixed(4), (t.fee ?? 0).toFixed(2), t.result.toFixed(2)]);
+  return [HEADS, ...rows].map((r) => r.join(",")).join("\r\n") + "\r\n";
 }
