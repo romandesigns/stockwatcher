@@ -1,7 +1,7 @@
 import { formatEtTime12, type IconName } from "@stockwatcher/chart-core";
 import { Icon } from "@stockwatcher/chart-web";
 import { cn, Collapsible, CollapsibleContent, CollapsibleTrigger, Input, OptionSelect, ScrollArea, Tip, TOUCH_HIT_Y } from "@stockwatcher/chart-web/ui";
-import { confidenceView, quoteWarningView, dayLabel, filterNotices, logSummary, noticeAlert, noticeDayOptions, latencyText, NOTICE_GROUPS, noticeEvidence, noticeIcon, noticeKind, pathText, rowHeldText, rowStatus, tickerPageHash, tickerSymbol, type NoticeGroup, type NoticeItemWire, type NoticePathWire, type NoticesChannel, type NoticeStatus } from "@stockwatcher/shared";
+import { confidenceView, quoteWarningView, dayLabel, filterNotices, logSummary, noticeAlert, noticeDayOptions, lateAlert, latencyText, NOTICE_GROUPS, noticeEvidence, noticeIcon, noticeKind, pathText, rowHeldText, rowStatus, tickerPageHash, tickerSymbol, type NoticeGroup, type NoticeItemWire, type NoticePathWire, type NoticesChannel, type NoticeStatus } from "@stockwatcher/shared";
 import { useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import { openTickerChart } from "../nav/openTicker.ts";
 import { BREAKOUT_LABEL, noticeChartContext } from "@stockwatcher/shared";
@@ -205,6 +205,7 @@ export function NoticeRow({ item, past = false }: { item: NoticeItemWire; past?:
   // 1 s earlier" when several paths fired at once (shared noticeLog).
   const held = rowHeldText(item);
   const latency = latencyText(item);
+  const late = lateAlert(item);
   const text = item.body ? `${item.title ?? ""} · ${item.body.replace(/[\r\n]+/g, " · ")}` : (item.title ?? "");
   const plan = noticeAlert(item, past);
   const open = (
@@ -235,6 +236,12 @@ export function NoticeRow({ item, past = false }: { item: NoticeItemWire; past?:
         <ConfidenceChip confidence={confidenceView(item.confidence?.tier, item.confidence?.held)} container="log" />
         {/* No live quote when it fired (the ledger decision line's no_quote). */}
         <NoQuoteChip warning={quoteWarningView(item.no_quote)} container="log" />
+        {/* It left the server more than 5 s after the trade that fired it. */}
+        {late && (
+          <Tip label={latency ?? late}>
+            <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-warning tabular-nums">{late}</span>
+          </Tip>
+        )}
         <PathMark icon="screen" name="Desktop and web" path={item.desk} />
         <PathMark icon="phone" name="Phones" path={item.phone} extra={latency} />
         <Tip label={latency && sent ? latency : sent ? "Sent" : `Held: ${held}`}>

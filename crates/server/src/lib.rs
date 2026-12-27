@@ -41,6 +41,7 @@ pub mod notice_memory;
 pub mod notices;
 pub mod observe;
 pub mod oplog;
+pub mod opportunity;
 pub mod pending;
 pub mod practice;
 pub mod practice_state;
@@ -260,6 +261,8 @@ async fn health(State(state): State<AppState>) -> Response {
         // Refused quote requests (HTTP 403): spreads and tape marks go missing (crate::spread,
         // "health"); `warning` is set from 5 refusals in the last hour.
         "quotes": crate::spread::quote_health(crate::history::wall_now().0.div_euclid(1_000_000)),
+        // From the trade that fired it to the push service, today's alerts (crate::alerts::delay).
+        "alert_delay": crate::alerts::delay::health(crate::oplog::now_ms()),
     });
     match stall {
         None => Json(body).into_response(),
@@ -385,6 +388,7 @@ pub fn router(state: AppState, static_dir: &Path, data_dir: &Path) -> Router {
         .route("/replay/alerts", get(api::replay_alerts))
         .route("/paper/trades", get(api::paper_trades))
         .route("/scorecard", get(api::scorecard))
+        .route("/trade-check", get(api::trade_check))
         .route("/detection", get(api::detection_snapshot))
         .route("/detection/export", get(api::detection_snapshot))
         .route("/symbols", get(api::symbols))

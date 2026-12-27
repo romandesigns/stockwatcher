@@ -732,7 +732,8 @@ fn state_json_matches_the_contract() {
         json!({
             "type": "paper.state", "simulated": true, "broker": "simulator", "seq": 1,
             "account": {"startingCash": 100000.0, "cash": 100000.0, "realizedPnl": 0.0,
-                        "buyingPower": 99662.0},
+                        "buyingPower": 99662.0, "dayPnl": 0.0, "dailyLossLimit": null,
+                        "stoppedToday": false},
             "notice": null,
             "orders": [{
                 "id": "o-1", "clientOrderId": "c-1697", "symbol": "SMPL", "side": "buy",
@@ -1826,11 +1827,7 @@ fn a_saved_account_carries_on_exactly() {
     let mut back: Broker = serde_json::from_str(&text).unwrap();
     assert_eq!(back.last_event(), Some(T0 + 1_000));
     assert!(!text.contains("FXLO"), "only stocks with something open");
-    assert_eq!(
-        back.set_starting_cash(200 * 1_000_000),
-        false,
-        "its own money"
-    );
+    assert!(!back.set_starting_cash(200 * 1_000_000), "its own money");
     b.set_starting_cash(200 * 1_000_000);
     for (i, cents) in [1_002, 1_010, 1_101, 1_102].into_iter().enumerate() {
         let t = T0 + 2_000 + i as i64 * 1_000;
@@ -1846,4 +1843,41 @@ fn a_saved_account_carries_on_exactly() {
     );
     assert!(b.positions().next().is_none(), "the target sold it all");
     assert!(b.realized() > 0);
+}
+
+/// Down 6 % on the day: nothing new opens, what is held can still be sold, and the next trading
+/// day starts free.
+#[test]
+fn a_day_that_lost_its_limit_opens_nothing_more() {
+    let mut b = Broker::new();
+    b.set_starting_cash(1_000 * 1_000_000);
+    b.set_daily_loss_limit(6.0);
+    let buy = |b: &mut Broker, qty, t| b.place(order(Side::Buy, OrderType::Market, qty), t, known);
+    b.on_trade("SMPL", c(1_000), ANY, T0);
+    buy(&mut b, 50, T0);
+    b.on_trade("SMPL", c(1_000), ANY, T0 + 1);
+    // Down on paper is not a result yet.
+    b.on_trade("SMPL", c(800), ANY, T0 + 2);
+    assert!(!b.stopped_today());
+    let out = b.place(order(Side::Sell, OrderType::Market, 40), T0 + 3, known);
+    b.on_trade("SMPL", c(800), ANY, T0 + 4);
+    assert_eq!(status(&b, &out), Status::Filled);
+    assert_eq!(b.today(), (b.realized(), Some(60 * 1_000_000)));
+    assert!(b.stopped_today());
+    let no = buy(&mut b, 1, T0 + 5);
+    assert_eq!(
+        b.order(&no).unwrap().reject_reason,
+        Some(RejectReason::DailyLossLimit)
+    );
+    let rest = b.place(order(Side::Sell, OrderType::Market, 10), T0 + 6, known);
+    assert_eq!(status(&b, &rest), Status::Open, "closing is allowed");
+    b.on_trade("SMPL", c(800), ANY, T0 + 7);
+    // The next morning, by any print; the limit is 6 % of what is left.
+    let next = T0 + 86_400_000;
+    assert!(b.on_trade("FXLO", c(200), ANY, next).changed);
+    assert!(!b.stopped_today());
+    let yes = buy(&mut b, 1, next);
+    assert_eq!(status(&b, &yes), Status::Open);
+    b.set_daily_loss_limit(0.0);
+    assert_eq!(b.today().1, None);
 }

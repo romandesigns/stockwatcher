@@ -78,6 +78,10 @@ export interface PaperAccount {
   /** What a new order may spend. The simulator's is cash only (absent from servers before 2026-12-26). */
   buyingPower?: number | null;
   equity?: number | null;
+  /** The simulator's day: closed trades' result, the loss that stops new ones (null: none), and whether it did. */
+  dayPnl?: number;
+  dailyLossLimit?: number | null;
+  stoppedToday?: boolean;
 }
 
 /** Which account a state comes from. Absent on servers that predate it: the simulator. */

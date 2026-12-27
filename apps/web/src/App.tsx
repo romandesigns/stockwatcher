@@ -337,7 +337,7 @@ function PracticeApp({ choice, feed }: { choice: SourceChoice; feed: ChartFeed }
       {/* The live dashboard's panels around the charts (DashboardPanels: the right column and the
           bottom row, each panel shown while it has items), every one on the replay market. */}
       <ScrollArea className="flex-1" viewportClassName="@container/panel flex flex-col">
-        <DashboardPanels ross={feed.ross} rocket={feed.rocket} detection={feed.detection} favorites={feed.favorites} pressure={feed.pressure} movers={feed.movers} hod={feed.hod} pending={feed.pending} trades={pastTrades} hidden={hiddenPanels} order={panelOrder} onSwap={swapPanels} onPick={pick} onEpisodePick={pickEpisode} onEpisodeClear={clearEpisode} sideColumn={PRACTICE_SIDE}>
+        <DashboardPanels ross={feed.ross} rocket={feed.rocket} detection={feed.detection} favorites={feed.favorites} pressure={feed.pressure} movers={feed.movers} hod={feed.hod} pending={feed.pending} opportunities={feed.opportunities} trades={pastTrades} hidden={hiddenPanels} order={panelOrder} onSwap={swapPanels} onPick={pick} onEpisodePick={pickEpisode} onEpisodeClear={clearEpisode} sideColumn={PRACTICE_SIDE}>
           {main}
         </DashboardPanels>
       </ScrollArea>
@@ -346,7 +346,7 @@ function PracticeApp({ choice, feed }: { choice: SourceChoice; feed: ChartFeed }
           design draws it (ReplayBar picks the compact one-row bar itself when the window is
           narrower). It pads itself. Outside the scroll, so it stays in reach. One bar for every
           chart: they all run on the one replay clock. */}
-      <OpportunityHost feed={feed} />
+      <OpportunityHost feed={feed} source="replay" />
       <section aria-label="Replay" className="shrink-0 rounded-[14px] bg-card">
         <PracticeReplayBar
           feed={feed}

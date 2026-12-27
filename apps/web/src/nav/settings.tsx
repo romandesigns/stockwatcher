@@ -22,11 +22,12 @@ export function AppSettingsDialog() {
   const indicators = useApp((s) => s.indicators);
   const liveAccount = useApp((s) => s.tradingAccount.live);
   const simulatorCash = useApp((s) => s.simulatorCash);
+  const dailyLoss = useApp((s) => s.dailyLoss);
   const brokerStatus = useApp((s) => s.brokerStatus);
   const themePref = useApp((s) => s.themePref);
   const hiddenPanels = useApp((s) => s.hiddenPanels);
   const panelOrders = useApp((s) => s.panelOrders);
-  return <SettingsDialog open={open} onOpenChange={app.setSettingsOpen} persistKey="sw-settings" sections={[tradingAccountSection(liveAccount, brokerStatus, app.setLiveAccount, simulatorCash, app.setSimulatorCash), runnersNotifySection(), panelsSection(hiddenPanels, app.setPanelShown, panelOrders, app.resetPanelOrder), chartSettingsSection(chartSettings, app.setChartSettings, indicators), drawingSettingsSection(drawingSettings, app.setDrawingSettings), appearanceSection(themePref, app.setThemePref), helpSection(() => app.setSettingsOpen(false))]} />;
+  return <SettingsDialog open={open} onOpenChange={app.setSettingsOpen} persistKey="sw-settings" sections={[tradingAccountSection(liveAccount, brokerStatus, app.setLiveAccount, simulatorCash, app.setSimulatorCash, dailyLoss, app.setDailyLoss), runnersNotifySection(), panelsSection(hiddenPanels, app.setPanelShown, panelOrders, app.resetPanelOrder), chartSettingsSection(chartSettings, app.setChartSettings, indicators), drawingSettingsSection(drawingSettings, app.setDrawingSettings), appearanceSection(themePref, app.setThemePref), helpSection(() => app.setSettingsOpen(false))]} />;
 }
 
 /**

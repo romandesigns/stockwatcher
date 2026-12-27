@@ -1,4 +1,4 @@
-import { alpacaUnavailable, readStartingCash, SIM_CASH, type BrokerStatus, type LiveAccount } from "@stockwatcher/app-state";
+import { alpacaUnavailable, readDailyLoss, readStartingCash, SIM_CASH, type BrokerStatus, type LiveAccount } from "@stockwatcher/app-state";
 import type { IconName } from "@stockwatcher/chart-core";
 import { Icon } from "@stockwatcher/chart-web";
 import { Button, cn, Input } from "@stockwatcher/chart-web/ui";
@@ -32,7 +32,7 @@ function statusLine(s: BrokerStatus): { text: string; tone: "good" | "warning" |
  * always uses the simulator. Same radio-row pattern as Settings → Data; the chosen row spends the
  * accent on its icon and check only (60/30/10).
  */
-export function TradingAccountPanel({ account, status, onChange, cash, onCash }: { account: LiveAccount; status: BrokerStatus; onChange: (a: LiveAccount) => void; cash: number; onCash: (dollars: number) => void }) {
+export function TradingAccountPanel({ account, status, onChange, cash, onCash, dailyLoss, onDailyLoss }: { account: LiveAccount; status: BrokerStatus; onChange: (a: LiveAccount) => void; cash: number; onCash: (dollars: number) => void; dailyLoss: number; onDailyLoss: (pct: number) => void }) {
   return (
     <div className="flex flex-col gap-5">
     <div role="radiogroup" aria-label="Live market account" className="flex flex-col gap-1">
@@ -68,37 +68,65 @@ export function TradingAccountPanel({ account, status, onChange, cash, onCash }:
       <p className="m-0 px-3 pt-1 text-xs text-text-faint">Applies to the live market on every device. Replay practice always uses the simulator.</p>
     </div>
     {/* Remounted when another device changes it, so the field always starts from the saved size. */}
-    <SimulatorCash key={cash} cash={cash} onCash={onCash} />
+    <Amount
+      key={`cash-${cash}`}
+      id="simulator-cash"
+      label="Simulator starts with"
+      before="$"
+      value={cash}
+      read={readStartingCash}
+      onSave={onCash}
+      note="For live and practice. An account with trades in it changes at its next reset."
+      wrong={`Enter $${SIM_CASH.min} to $${SIM_CASH.max.toLocaleString("en-US")}.`}
+    />
+    <Amount
+      key={`loss-${dailyLoss}`}
+      id="daily-loss"
+      label="Stop for the day after losing"
+      after="%"
+      value={dailyLoss}
+      read={readDailyLoss}
+      onSave={onDailyLoss}
+      note={dailyLoss > 0 ? "Of what the simulator had that morning. Selling always works. 0 turns it off." : "Off. New practice trades are never stopped."}
+      wrong="Enter 0 to 100."
+    />
     </div>
   );
 }
 
-/** The simulator's account size (owner, 2026-12-26: practice with the money there really is). */
-function SimulatorCash({ cash, onCash }: { cash: number; onCash: (dollars: number) => void }) {
-  const [text, setText] = useState(cash.toLocaleString("en-US"));
-  const next = readStartingCash(text);
+/** One number of the simulator's, typed and saved: its size (owner, 2026-12-26: practice with the money there really is), its daily limit. */
+function Amount({ id, label, before, after, value, read, onSave, note, wrong }: { id: string; label: string; before?: string; after?: string; value: number; read: (text: string) => number | null; onSave: (v: number) => void; note: string; wrong: string }) {
+  const [text, setText] = useState(value.toLocaleString("en-US"));
+  const next = read(text);
   return (
     <form
       className="flex flex-col gap-1.5 px-3"
       onSubmit={(e) => {
         e.preventDefault();
-        if (next !== null && next !== cash) onCash(next);
+        if (next !== null && next !== value) onSave(next);
       }}
     >
-      <label htmlFor="simulator-cash" className="text-sm font-medium text-foreground">
-        Simulator starts with
+      <label htmlFor={id} className="text-sm font-medium text-foreground">
+        {label}
       </label>
       <div className="flex items-center gap-2">
-        <span aria-hidden className="text-sm text-muted-foreground">
-          $
-        </span>
-        <Input id="simulator-cash" inputMode="numeric" autoComplete="off" value={text} onChange={(e) => setText(e.target.value)} aria-describedby="simulator-cash-note" className="w-36 bg-background font-mono tabular-nums pointer-coarse:h-11" />
-        <Button type="submit" variant="secondary" size="sm" disabled={next === null || next === cash} className="pointer-coarse:h-11">
+        {before && (
+          <span aria-hidden className="text-sm text-muted-foreground">
+            {before}
+          </span>
+        )}
+        <Input id={id} inputMode="decimal" autoComplete="off" value={text} onChange={(e) => setText(e.target.value)} aria-describedby={`${id}-note`} className="w-36 bg-background font-mono tabular-nums pointer-coarse:h-11" />
+        {after && (
+          <span aria-hidden className="text-sm text-muted-foreground">
+            {after}
+          </span>
+        )}
+        <Button type="submit" variant="secondary" size="sm" disabled={next === null || next === value} className="pointer-coarse:h-11">
           Save
         </Button>
       </div>
-      <p id="simulator-cash-note" className={cn("m-0 text-xs", next === null ? "text-warning" : "text-text-faint")}>
-        {next === null ? `Enter $${SIM_CASH.min} to $${SIM_CASH.max.toLocaleString("en-US")}.` : "For live and practice. An account with trades in it changes at its next reset."}
+      <p id={`${id}-note`} className={cn("m-0 text-xs", next === null ? "text-warning" : "text-text-faint")}>
+        {next === null ? wrong : note}
       </p>
     </form>
   );

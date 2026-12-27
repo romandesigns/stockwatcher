@@ -143,7 +143,7 @@ export function Dashboard({ choice, feed }: Connection) {
           stocks), each panel shown only while it has items; stacked under the charts on a narrow
           panel (DashboardPanels). The panel scrolls when the charts' minimum height does not fit. */}
       <ScrollArea className="flex-1" viewportClassName="@container/panel flex flex-col">
-        <DashboardPanels ross={feed.ross} rocket={feed.rocket} detection={feed.detection} favorites={feed.favorites} pressure={feed.pressure} movers={feed.movers} hod={feed.hod} ai={choice.market === "live" ? feed.ai : undefined} pending={feed.pending} prewatch={feed.prewatch} hidden={hiddenPanels} order={panelOrder} onSwap={swapPanels} onPick={openTickerChart} onEpisodePick={pickDetection} onEpisodeClear={clearDetection}>
+        <DashboardPanels ross={feed.ross} rocket={feed.rocket} detection={feed.detection} favorites={feed.favorites} pressure={feed.pressure} movers={feed.movers} hod={feed.hod} ai={choice.market === "live" ? feed.ai : undefined} pending={feed.pending} prewatch={feed.prewatch} opportunities={feed.opportunities} hidden={hiddenPanels} order={panelOrder} onSwap={swapPanels} onPick={openTickerChart} onEpisodePick={pickDetection} onEpisodeClear={clearDetection}>
           {liveEmpty ? (
             // The live market lists nothing before a session's first trade, and all weekend.
             <div className="flex flex-1 flex-col items-center justify-center gap-1 text-center">
@@ -160,7 +160,7 @@ export function Dashboard({ choice, feed }: Connection) {
         </DashboardPanels>
       </ScrollArea>
 
-      <OpportunityHost feed={feed} />
+      <OpportunityHost feed={feed} source="live" />
       <TickerSearch open={searchOpen} onOpenChange={app.setSearchOpen} symbols={candidates.symbols} search={feed.quoteSearch} mock={current.fixtureData} current={shown[selected] ?? ""} recents={recents} onSelect={openTickerChart} />
     </div>
   );

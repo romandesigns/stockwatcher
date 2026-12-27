@@ -67,6 +67,7 @@
 //! the alert it belongs to was already delivered. Clients show a quiet "High confidence" chip on
 //! the alert (packages/shared `confidence.ts`).
 
+pub mod delay;
 pub mod delivery;
 pub mod detectors;
 pub mod eval;

@@ -29,6 +29,8 @@ export interface OpportunityAlert {
   price: number | null;
   /** The spread when it fired, basis points; null when there was no quote. */
   spreadBp: number | null;
+  /** The Opportunities list's price to wait for: the plan is a limit order there while the stock is above it. */
+  waitFor?: number;
   /** From a finished day: the record still reads, but there is nothing to trade. */
   past?: boolean;
 }
@@ -51,6 +53,9 @@ export function noticeAlert(i: NoticeItemWire, past: boolean): OpportunityAlert 
 }
 
 export const opportunityLabel = (kind: string): string => SCORECARD_KINDS.find((k) => k.kind === kind)?.label ?? kind;
+
+/** The record's heading. The Opportunities rule never rings, so its record is of trades, not alerts. */
+export const recordTitle = (kind: string): string => (kind === "dip-1" ? "First dip trades so far" : `${opportunityLabel(kind)} alerts so far`);
 
 /** The broker's tick grid ($0.01 from $1, $0.0001 below), rounded away from a tighter stop or a nearer target. */
 function tick(p: number, dir: "down" | "up"): number {
@@ -93,8 +98,16 @@ export function opportunityPlan(price: number, spreadBp: number | null, balance:
   return { entry: price, stop, target, qty, spend: qty * price, loss: qty * perShare, gain: qty * (target - price - spread), spreadCost: spreadBp === null ? null : qty * spread };
 }
 
+/** The price the plan buys at: the one being waited for while the stock is above it, else the last trade. */
+export function planPrice(a: OpportunityAlert, price: number | null): number | null {
+  return price !== null && a.waitFor !== undefined && price > a.waitFor ? a.waitFor : price;
+}
+
 /** Why the record may not describe a trade placed now, in plain words; null when it does. */
 export function lateNote(a: OpportunityAlert, now: number | null, price: number | null): string | null {
+  if (a.waitFor !== undefined && price !== null && price > a.waitFor) {
+    return `${((price / a.waitFor - 1) * 100).toFixed(1)}% above the price to wait for. The order waits at $${a.waitFor < 1 ? a.waitFor.toFixed(4) : a.waitFor.toFixed(2)}.`;
+  }
   const ms = a.at !== null && now !== null ? now - a.at : 0;
   if (ms <= LATE_MS) return null;
   const min = Math.floor(ms / 60_000);
@@ -105,16 +118,17 @@ export function lateNote(a: OpportunityAlert, now: number | null, price: number 
 
 /** The parts of `paper.state` the card reads (chart-core `PaperState`, which this package does not depend on). */
 export interface OpportunityAccount {
-  account: { startingCash: number; cash: number; realizedPnl: number; buyingPower?: number | null; equity?: number | null };
+  account: { startingCash: number; cash: number; realizedPnl: number; buyingPower?: number | null; equity?: number | null; dayPnl?: number; stoppedToday?: boolean };
   positions: readonly { symbol: string; qty: number }[];
   orders: readonly { symbol: string; side: string; status: string }[];
 }
 
 /** The plan for `alert` in this account at `price`, or null when there is none to show. */
 export function planFor(a: OpportunityAlert, price: number | null, state: OpportunityAccount | null): OpportunityPlan | null {
-  if (price === null || !state) return null;
+  const at = planPrice(a, price);
+  if (at === null || !state) return null;
   const balance = accountBalance(state.account);
-  return opportunityPlan(price, a.spreadBp, balance, finite(state.account.buyingPower) ?? balance);
+  return opportunityPlan(at, a.spreadBp, balance, finite(state.account.buyingPower) ?? balance);
 }
 
 /**
@@ -124,6 +138,7 @@ export function planFor(a: OpportunityAlert, price: number | null, state: Opport
 export function orderBlocked(a: OpportunityAlert, price: number | null, state: OpportunityAccount | null): string | null {
   if (a.past) return "From a finished day. Replay that day to practice it.";
   if (!state) return "Trading is not connected here.";
+  if (state.account.stoppedToday) return `Down $${Math.abs(state.account.dayPnl ?? 0).toFixed(2)} today, your daily limit. New trades start again tomorrow.`;
   if (state.positions.some((p) => p.symbol === a.symbol && p.qty !== 0)) return `You already hold ${a.symbol}.`;
   if (state.orders.some((o) => o.symbol === a.symbol && o.side === "buy" && (o.status === "pending" || o.status === "open" || o.status === "triggered"))) return `An order for ${a.symbol} is already waiting.`;
   if (price === null) return "Waiting for a live price.";
@@ -131,8 +146,9 @@ export function orderBlocked(a: OpportunityAlert, price: number | null, state: O
   return null;
 }
 
-/** The plan as an order: a market buy with its stop and target. Alpaca takes only limits outside 9:30–16:00, so there it is a limit just above the price. */
-export function opportunityOrder(symbol: string, plan: OpportunityPlan, alpaca: boolean) {
+/** The plan as an order: a market buy with its stop and target. Alpaca takes only limits outside 9:30–16:00, so there it is a limit just above the price. `wait`: the price is not there yet, so the order waits at it. */
+export function opportunityOrder(symbol: string, plan: OpportunityPlan, alpaca: boolean, wait = false) {
   const common = { symbol, side: "buy" as const, qty: plan.qty, bracket: { takeProfit: plan.target, stopLoss: plan.stop } };
+  if (wait) return { ...common, orderType: "limit" as const, limitPrice: plan.entry };
   return alpaca ? { ...common, orderType: "limit" as const, limitPrice: tick(plan.entry * 1.005, "up") } : { ...common, orderType: "market" as const };
 }

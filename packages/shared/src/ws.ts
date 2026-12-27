@@ -7,6 +7,7 @@ import { HOD_FEATURE, HOD_FILTER_FEATURE, type HodClientMessage, type HodMessage
 import { AI_FEATURE, isAiPanelMessage, type AiPanelMessage } from "./ai.ts";
 import { PENDING_FEATURE, type PendingMessage } from "./pending.ts";
 import { PREWATCH_FEATURE, type PrewatchMessage } from "./prewatch.ts";
+import { OPPORTUNITIES_FEATURE, type OpportunitiesSnapshotMessage } from "./opportunities.ts";
 import type { RunnersNoticeMessage, RunnersNotifyMessage } from "./runnersNotify.ts";
 import { SYMBOLS_FEATURE, type SymbolsMessage } from "./symbols.ts";
 import { NOTICES_FEATURE, type NoticesMessage } from "./noticeFeed.ts";
@@ -63,6 +64,8 @@ export interface WsClientOptions {
   onPending?: (message: PendingMessage) => void;
   /** `prewatch.snapshot` frames (the pre-open Watch card), while subscribed (see `subscribePrewatch`). */
   onPrewatch?: (message: PrewatchMessage) => void;
+  /** `opportunities.snapshot` frames, while subscribed (see `subscribeOpportunities`). */
+  onOpportunities?: (message: OpportunitiesSnapshotMessage) => void;
   onDetectionError?: (reason: string) => void;
   /** The price alerts' frames (`alerts.history`, `alert.fired`, …): every connection gets them. */
   onAlerts?: (message: AlertsServerMessage) => void;
@@ -193,6 +196,9 @@ export interface WsClient {
   /** The pre-open Watch card (`prewatch.*`), gated on `prewatch.v1` and sent again after every reconnect. */
   subscribePrewatch(): void;
   unsubscribePrewatch(): void;
+  /** The Opportunities list (`opportunities.*`), gated on `opportunities.v1` and sent again after every reconnect. */
+  subscribeOpportunities(): void;
+  unsubscribeOpportunities(): void;
   /** Sends `runnersNotify()` now (or `enabled: false` when it is null): the switches changed. */
   refreshRunnersNotify(): void;
   close(): void;
@@ -287,6 +293,7 @@ export function createWsClient(opts: WsClientOptions): WsClient {
   let aiWanted = false;
   let pendingWanted = false;
   let prewatchWanted = false;
+  let opportunitiesWanted = false;
 
   const setStatus = (s: ConnectionStatus) => opts.onStatus?.(s);
 
@@ -400,6 +407,7 @@ export function createWsClient(opts: WsClientOptions): WsClient {
         if (aiWanted && features.includes(AI_FEATURE)) send({ type: "ai.subscribe" });
         if (pendingWanted && features.includes(PENDING_FEATURE)) send({ type: "pending.subscribe" });
         if (prewatchWanted && features.includes(PREWATCH_FEATURE)) send({ type: "prewatch.subscribe" });
+        if (opportunitiesWanted && features.includes(OPPORTUNITIES_FEATURE)) send({ type: "opportunities.subscribe" });
         const notify = opts.runnersNotify?.();
         if (notify) send(notify);
       } else if (msg.type === "runners.notice") {
@@ -438,6 +446,8 @@ export function createWsClient(opts: WsClientOptions): WsClient {
         opts.onPending?.(msg);
       } else if (msg.type === "prewatch.snapshot" && prewatchWanted) {
         opts.onPrewatch?.(msg);
+      } else if (msg.type === "opportunities.snapshot" && opportunitiesWanted) {
+        opts.onOpportunities?.(msg);
       } else if (msg.type === "settings.snapshot" || msg.type === "settings.changed" || msg.type === "settings.rejected") {
         opts.settings?.handle(msg);
       } else if (isAlertsMessage(msg)) {
@@ -607,6 +617,14 @@ export function createWsClient(opts: WsClientOptions): WsClient {
     unsubscribePending() {
       pendingWanted = false;
       if (features.includes(PENDING_FEATURE)) send({ type: "pending.unsubscribe" });
+    },
+    subscribeOpportunities() {
+      opportunitiesWanted = true;
+      if (features.includes(OPPORTUNITIES_FEATURE)) send({ type: "opportunities.subscribe" });
+    },
+    unsubscribeOpportunities() {
+      opportunitiesWanted = false;
+      if (features.includes(OPPORTUNITIES_FEATURE)) send({ type: "opportunities.unsubscribe" });
     },
     subscribePrewatch() {
       prewatchWanted = true;

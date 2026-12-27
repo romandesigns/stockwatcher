@@ -159,6 +159,7 @@ export function evidenceBar(e: SetupEvidence, span = 8): { low: number; mid: num
 
 /** Display names and order: the Runners paths first (best evidence first), then the follow-ups. */
 export const SCORECARD_KINDS: readonly { kind: string; label: string }[] = [
+  { kind: "dip-1", label: "First dip (Opportunities)" },
   { kind: "runners.burst", label: "Buying burst" },
   { kind: "runners.run", label: "Run +20%" },
   { kind: "runners.fast", label: "Fast move" },

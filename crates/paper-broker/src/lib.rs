@@ -151,6 +151,9 @@ pub enum RejectReason {
     /// Costs more than the account's available cash. Also the reason on an order whose remainder
     /// was cancelled because the price ran past what the cash covers.
     InsufficientBuyingPower,
+    /// The day's losses reached the owner's limit ([`Broker::set_daily_loss_limit`]): nothing new
+    /// is opened until the next trading day. Closing a position is always allowed.
+    DailyLossLimit,
 }
 
 impl RejectReason {
@@ -163,6 +166,7 @@ impl RejectReason {
             RejectReason::SubPenny => "sub_penny",
             RejectReason::BadBracket => "bad_bracket",
             RejectReason::InsufficientBuyingPower => "insufficient_buying_power",
+            RejectReason::DailyLossLimit => "daily_loss_limit",
         }
     }
 }
@@ -204,6 +208,9 @@ impl CommandError {
             }
             CommandError::Invalid(RejectReason::InsufficientBuyingPower) => {
                 "not enough cash in the practice account"
+            }
+            CommandError::Invalid(RejectReason::DailyLossLimit) => {
+                "daily loss limit reached, no new trades today"
             }
         }
     }
@@ -570,6 +577,13 @@ pub struct Broker {
     starting: i128,
     cash: i128,
     realized: i128,
+    /// Percent of the day's opening balance the account may lose before it stops opening trades;
+    /// 0 = no limit.
+    #[serde(default)]
+    daily_loss_pct: f64,
+    /// The trading day of the last order or trade, and `realized` when it began.
+    #[serde(default)]
+    day: (i64, i128),
     /// Working (pending, open or triggered) orders in creation order; that order decides who
     /// fills first within one trade. Pending exits live here, not in `finished`, so retention can
     /// never age one out.
@@ -599,6 +613,8 @@ impl Broker {
             starting: STARTING_CASH_MICROS,
             cash: STARTING_CASH_MICROS,
             realized: 0,
+            daily_loss_pct: 0.0,
+            day: (0, 0),
             working: Vec::new(),
             finished: VecDeque::new(),
             positions: BTreeMap::new(),
@@ -640,6 +656,8 @@ impl Broker {
             starting: self.starting,
             cash: self.cash,
             realized: self.realized,
+            daily_loss_pct: self.daily_loss_pct,
+            day: self.day,
             working: self.working.clone(),
             finished: self.finished.clone(),
             positions: self.positions.clone(),
@@ -673,6 +691,44 @@ impl Broker {
         self.cash = micros;
         self.seq += 1;
         true
+    }
+
+    /// Percent of the day's opening balance that may be lost before nothing new is opened (0: no
+    /// limit). Applies from the next order; true when it changed.
+    pub fn set_daily_loss_limit(&mut self, pct: f64) -> bool {
+        let pct = if pct.is_finite() {
+            pct.clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        let changed = pct != self.daily_loss_pct;
+        self.daily_loss_pct = pct;
+        self.seq += u64::from(changed);
+        changed
+    }
+
+    /// Starts a new trading day when `t` (epoch ms) is in one. The shift puts 04:00-20:00 ET on
+    /// one date in both halves of the year.
+    fn roll_day(&mut self, t: i64) {
+        let day = (t - 5 * 3_600_000).div_euclid(86_400_000);
+        if day != self.day.0 {
+            self.day = (day, self.realized);
+        }
+    }
+
+    /// What the account made today and the loss that stops it, in micro-dollars (`None`: no
+    /// limit). Closed trades only: an open loss is not a result yet.
+    pub fn today(&self) -> (i128, Option<i128>) {
+        let opening = self.starting + self.day.1;
+        let limit = (self.daily_loss_pct > 0.0 && opening > 0)
+            .then(|| (opening as f64 * self.daily_loss_pct / 100.0) as i128);
+        (self.realized - self.day.1, limit)
+    }
+
+    /// The day's losses reached the limit.
+    pub fn stopped_today(&self) -> bool {
+        let (made, limit) = self.today();
+        limit.is_some_and(|l| -made >= l)
     }
 
     /// Cash in micro-dollars. Includes what shorts were sold for, which is not spendable
@@ -841,7 +897,16 @@ impl Broker {
             resting: true,
         };
         order.resting = self.rests(&order, now);
+        self.roll_day(now);
         let need = self.need(&order);
+        if reject.is_none()
+            && self.stopped_today()
+            && self.opening(&order.symbol, order.side, order.qty) > 0
+        {
+            reject = Some(RejectReason::DailyLossLimit);
+            order.status = Status::Rejected;
+            order.reject_reason = reject;
+        }
         if reject.is_none() && need > 0 && need > self.available_except(None) {
             reject = Some(RejectReason::InsufficientBuyingPower);
             order.status = Status::Rejected;
@@ -1101,6 +1166,7 @@ impl Broker {
     pub fn reset(&mut self) {
         self.cash = self.starting;
         self.realized = 0;
+        self.day = (0, 0);
         self.working.clear();
         self.finished.clear();
         self.positions.clear();
@@ -1135,6 +1201,13 @@ impl Broker {
                 .entry(symbol.to_owned())
                 .or_default()
                 .push(price, t);
+        }
+        // A new day frees an account its losses had stopped, whether or not it trades yet.
+        let made = self.today().0;
+        self.roll_day(t);
+        if made != self.today().0 {
+            self.seq += 1;
+            out.changed = true;
         }
         if !self.working.iter().any(|o| o.symbol == symbol) {
             return out;
@@ -1362,6 +1435,7 @@ impl Broker {
     }
 
     fn apply_fill(&mut self, f: &Fill) {
+        self.roll_day(f.t);
         let delta = f.side.sign() * f.qty;
         self.cash -= delta as i128 * f.price.micros() as i128;
         let pos = self.positions.entry(f.symbol.clone()).or_default();

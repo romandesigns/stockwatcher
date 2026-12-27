@@ -126,6 +126,11 @@ pub struct AccountWire {
     pub realized_pnl: f64,
     /// What a new order may spend ([`Broker::available`]).
     pub buying_power: f64,
+    /// Made or lost today by closed trades, the loss that stops new ones (`null`: no limit), and
+    /// whether it did ([`Broker::set_daily_loss_limit`]).
+    pub day_pnl: f64,
+    pub daily_loss_limit: Option<f64>,
+    pub stopped_today: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -342,6 +347,9 @@ impl Broker {
                 cash: dollars(self.cash()),
                 realized_pnl: dollars(self.realized()),
                 buying_power: dollars(self.available()),
+                day_pnl: dollars(self.today().0),
+                daily_loss_limit: self.today().1.map(dollars),
+                stopped_today: self.stopped_today(),
             },
             orders: self.orders().into_iter().map(OrderWire::from).collect(),
             positions: self

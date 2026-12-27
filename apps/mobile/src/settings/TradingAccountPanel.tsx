@@ -1,4 +1,4 @@
-import { alpacaUnavailable, readStartingCash, SIM_CASH, type BrokerStatus, type LiveAccount } from "@stockwatcher/app-state";
+import { alpacaUnavailable, readDailyLoss, readStartingCash, SIM_CASH, type BrokerStatus, type LiveAccount } from "@stockwatcher/app-state";
 import type { IconName } from "@stockwatcher/chart-core";
 import { themed, Icon, playHaptic, UI, useThemeVersion } from "@stockwatcher/chart-native";
 import { useState } from "react";
@@ -30,7 +30,7 @@ function statusLine(st: BrokerStatus): { text: string; color: string } | null {
  * Settings → Trading (the web's TradingAccountPanel): which account the LIVE market's chart orders
  * go to. Replay always uses the simulator. The chosen row spends the accent on its icon and check.
  */
-export function TradingAccountPanel({ account, status, onChange, cash, onCash }: { account: LiveAccount; status: BrokerStatus; onChange: (a: LiveAccount) => void; cash: number; onCash: (dollars: number) => void }) {
+export function TradingAccountPanel({ account, status, onChange, cash, onCash, dailyLoss, onDailyLoss }: { account: LiveAccount; status: BrokerStatus; onChange: (a: LiveAccount) => void; cash: number; onCash: (dollars: number) => void; dailyLoss: number; onDailyLoss: (pct: number) => void }) {
   useThemeVersion();
   return (
     <View style={s.stack}>
@@ -65,33 +65,44 @@ export function TradingAccountPanel({ account, status, onChange, cash, onCash }:
       <Text style={[s.description, s.foot]}>Applies to the live market on every device. Replay practice always uses the simulator.</Text>
     </View>
     {/* Remounted when another device changes it, so the field starts from the saved size. */}
-    <SimulatorCash key={cash} cash={cash} onCash={onCash} />
+    <Amount key={`cash-${cash}`} label="Simulator starts with" before="$" value={cash} read={readStartingCash} onSave={onCash} note="For live and practice. An account with trades in it changes at its next reset." wrong={`Enter $${SIM_CASH.min} to $${SIM_CASH.max.toLocaleString("en-US")}.`} />
+    <Amount
+      key={`loss-${dailyLoss}`}
+      label="Stop for the day after losing"
+      after="%"
+      value={dailyLoss}
+      read={readDailyLoss}
+      onSave={onDailyLoss}
+      note={dailyLoss > 0 ? "Of what the simulator had that morning. Selling always works. 0 turns it off." : "Off. New practice trades are never stopped."}
+      wrong="Enter 0 to 100."
+    />
     </View>
   );
 }
 
-/** The simulator's account size (the web's field): practice with the money there really is. */
-function SimulatorCash({ cash, onCash }: { cash: number; onCash: (dollars: number) => void }) {
+/** One number of the simulator's (the web's field): its account size, its daily limit. */
+function Amount({ label, before, after, value, read, onSave, note, wrong }: { label: string; before?: string; after?: string; value: number; read: (text: string) => number | null; onSave: (v: number) => void; note: string; wrong: string }) {
   useThemeVersion();
-  const [text, setText] = useState(cash.toLocaleString("en-US"));
-  const next = readStartingCash(text);
-  const ready = next !== null && next !== cash;
+  const [text, setText] = useState(value.toLocaleString("en-US"));
+  const next = read(text);
+  const ready = next !== null && next !== value;
   const save = () => {
     if (next === null || !ready) return;
     playHaptic("selection");
-    onCash(next);
+    onSave(next);
   };
   return (
     <View style={s.cash}>
-      <Text style={s.name}>Simulator starts with</Text>
+      <Text style={s.name}>{label}</Text>
       <View style={s.cashRow}>
-        <Text style={s.name}>$</Text>
-        <TextInput accessibilityLabel="Simulator starts with, dollars" value={text} onChangeText={setText} onSubmitEditing={save} keyboardType="number-pad" returnKeyType="done" selectTextOnFocus style={s.input} />
-        <Pressable accessibilityRole="button" accessibilityState={{ disabled: !ready }} disabled={!ready} onPress={save} style={({ pressed }) => [s.save, !ready && { opacity: 0.5 }, pressed && { backgroundColor: UI.raised }]}>
+        {before && <Text style={s.name}>{before}</Text>}
+        <TextInput accessibilityLabel={`${label}, ${before ? "dollars" : "percent"}`} value={text} onChangeText={setText} onSubmitEditing={save} keyboardType="decimal-pad" returnKeyType="done" selectTextOnFocus style={s.input} />
+        {after && <Text style={s.name}>{after}</Text>}
+        <Pressable accessibilityRole="button" accessibilityLabel={`Save: ${label}`} accessibilityState={{ disabled: !ready }} disabled={!ready} onPress={save} style={({ pressed }) => [s.save, !ready && { opacity: 0.5 }, pressed && { backgroundColor: UI.raised }]}>
           <Text style={s.name}>Save</Text>
         </Pressable>
       </View>
-      <Text style={[s.description, next === null && { color: UI.warning }]}>{next === null ? `Enter $${SIM_CASH.min} to $${SIM_CASH.max.toLocaleString("en-US")}.` : "For live and practice. An account with trades in it changes at its next reset."}</Text>
+      <Text style={[s.description, next === null && { color: UI.warning }]}>{next === null ? wrong : note}</Text>
     </View>
   );
 }

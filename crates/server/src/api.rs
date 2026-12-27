@@ -201,6 +201,21 @@ pub async fn paper_trades(State(state): State<AppState>, Query(q): Query<SourceQ
 }
 
 #[derive(Deserialize)]
+pub struct TradeCheckQuery {
+    source: Option<Source>,
+    symbol: String,
+}
+
+/// Whether one stock can be traded now at a reasonable cost ([`crate::Market::trade_check`]).
+pub async fn trade_check(
+    State(state): State<AppState>,
+    Query(q): Query<TradeCheckQuery>,
+) -> Response {
+    let symbol = q.symbol.trim().to_ascii_uppercase();
+    Json(state.market_for(q.source).trade_check(&symbol).await).into_response()
+}
+
+#[derive(Deserialize)]
 pub struct ScorecardQuery {
     days: Option<usize>,
 }

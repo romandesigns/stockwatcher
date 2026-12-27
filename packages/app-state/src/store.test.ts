@@ -156,11 +156,11 @@ describe("app store: synced state", () => {
     r.s().setPanelShown("practice", "halt", false);
     r.s().swapPanels("practice", "signals", "hot");
     expect(r.s().panelOrders.dashboard).toEqual(DEFAULT_PANEL_ORDER);
-    expect(r.s().panelOrders.practice.side).toEqual(["ai", "favorites", "hot", "gainers"]);
+    expect(r.s().panelOrders.practice.side).toEqual(["opportunities", "ai", "favorites", "hot", "gainers"]);
     expect(r.s().hiddenPanels.practice).toEqual(["halt"]);
     // Hiding a panel afterwards keeps the arrangement.
     r.s().setPanelShown("practice", "ross", false);
-    expect(r.s().panelOrders.practice.side).toEqual(["ai", "favorites", "hot", "gainers"]);
+    expect(r.s().panelOrders.practice.side).toEqual(["opportunities", "ai", "favorites", "hot", "gainers"]);
     r.s().resetPanelOrder("practice");
     expect(r.sync.get(APP_NS.panels)).toEqual({ practice: { hidden: ["halt", "ross"] } });
     // Swapping back by hand is the default too.
@@ -172,7 +172,7 @@ describe("app store: synced state", () => {
   test("another device's arrangement arrives; an older client's document has none", () => {
     const r = rig();
     r.remote(APP_NS.panels, { dashboard: { hidden: [], order: { side: ["gainers", "junk"], bottom: 4 } } });
-    expect(r.s().panelOrders.dashboard.side).toEqual(["ai", "favorites", "signals", "gainers", "junk"]);
+    expect(r.s().panelOrders.dashboard.side).toEqual(["opportunities", "ai", "favorites", "signals", "gainers", "junk"]);
     r.remote(APP_NS.panels, { dashboard: { hidden: ["hot"] } });
     expect(r.s().panelOrders.dashboard).toEqual(DEFAULT_PANEL_ORDER);
   });

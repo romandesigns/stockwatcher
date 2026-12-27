@@ -27,10 +27,14 @@ describe("spread cost bands (owner, 2026-11-19)", () => {
   });
 
   test("status tones only, never the accent; a normal spread stays quiet", () => {
-    expect(spreadView(42)).toEqual({ bp: 42, band: "normal", tone: "muted", label: "Spread 0.42%", value: "0.42%", aria: "Spread 0.42%, normal cost to trade" });
+    expect(spreadView(42)).toEqual({ bp: 42, band: "normal", tone: "muted", thin: false, label: "Spread 0.42%", value: "0.42%", aria: "Spread 0.42%, normal cost to trade" });
     expect(spreadView(210)?.tone).toBe("warning");
     expect(spreadView(310)?.tone).toBe("critical");
     expect(spreadView(310)?.aria).toBe("Spread 3.1%, very costly to trade");
+    // A tight spread on a stock nobody trades is not a bargain.
+    expect(spreadView(42, true)).toMatchObject({ tone: "warning", value: "0.42% thin" });
+    expect(spreadView(42, true)?.aria).toContain("selling may be hard");
+    expect(spreadView(310, true)?.tone).toBe("critical");
   });
 
   test("no spread shows nothing: absent, null or nonsense is never drawn as a cost", () => {

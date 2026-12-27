@@ -1100,7 +1100,8 @@ pub struct RocketBoard {
     /// the spread stage after the row's notice fired (`Market::set_runner_spread`), shown as the
     /// row's `spread_bp`. Display only; no rule reads it. Not restored after a restart (the ledger
     /// keeps each notice's), so a restored row shows none.
-    spreads: HashMap<String, i32>,
+    /// With it, whether too little traded for the stock to be got out of ([`Self::set_spread`]).
+    spreads: HashMap<String, (i32, bool)>,
     /// Rows whose notice the spread stage priced and found **no live quote** for
     /// (`Notice::no_quote`, `crate::spread::Priced::NoQuote`), shown as the row's
     /// `no_quote: true` ("No live quote" chip; research v2: 11.5 % GOOD against 21.5 % quoted).
@@ -2077,9 +2078,10 @@ impl RocketBoard {
 
     /// Records row `alert_id`'s fire-time spread (`crate::spread`). An id that is not a row of
     /// today's board is ignored, so a late answer after a day roll cannot attach to anything.
-    pub fn set_spread(&mut self, alert_id: &str, bp: i32) {
+    /// `thin`: less traded in the five minutes before than `market_providers::dip::MIN_DOLLARS_5M`.
+    pub fn set_spread(&mut self, alert_id: &str, bp: i32, thin: bool) {
         if self.alerts.iter().any(|a| a.id == alert_id) {
-            self.spreads.insert(alert_id.to_owned(), bp);
+            self.spreads.insert(alert_id.to_owned(), (bp, thin));
         }
     }
 
@@ -3787,7 +3789,8 @@ impl RocketBoard {
                     "kind": a.kind.as_str(),
                     "burst": a.burst.as_deref().map(burst_json),
                     "crossing": self.crossings.get(&a.symbol).cloned().flatten(),
-                    "spread_bp": self.spreads.get(&a.id),
+                    "spread_bp": self.spreads.get(&a.id).map(|s| s.0),
+                    "thin": self.spreads.get(&a.id).filter(|s| s.1).map(|_| true),
                     "no_quote": self.no_quote.contains(&a.id).then_some(true),
                     "tape": self.layers.get(&a.id).and_then(|l| l.0.as_ref()),
                     "trend": self.layers.get(&a.id).and_then(|l| l.1.as_ref()),
@@ -3822,6 +3825,12 @@ impl RocketBoard {
                 && m.get("spread_bp").is_some_and(Value::is_null)
             {
                 m.remove("spread_bp");
+            }
+            // Only a thinly traded row says so.
+            if let Some(m) = r.as_object_mut()
+                && m.get("thin").is_some_and(Value::is_null)
+            {
+                m.remove("thin");
             }
             // A row without a tape mark or trend tag carries neither key (older clients never
             // saw them; crate::tape).

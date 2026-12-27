@@ -17,6 +17,8 @@ export * from "./hod.ts";
 export * from "./ai.ts";
 export * from "./pending.ts";
 export * from "./prewatch.ts";
+export * from "./opportunities.ts";
+export * from "./tradeCheck.ts";
 export * from "./rowMarks.ts";
 export * from "./zones.ts";
 export * from "./detection.ts";

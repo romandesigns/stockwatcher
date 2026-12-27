@@ -355,6 +355,15 @@ export function latencyText(item: NoticeItemWire): string | null {
   return parts.length ? parts.join(" · ") : null;
 }
 
+/** From the trade to the push service, over this an alert was late (server crates/server/src/alerts/delay.rs). */
+export const LATE_ALERT_MS = 5000;
+
+/** "12 s late" for an alert that took too long to leave the server; null for one that did not. */
+export function lateAlert(item: NoticeItemWire): string | null {
+  const ms = item.latency?.trade_to_expo_ms;
+  return ms !== undefined && ms > LATE_ALERT_MS ? `${Math.round(ms / 1000)} s late` : null;
+}
+
 export interface NoticeFilter {
   groups: ReadonlySet<NoticeGroup>;
   /** null = both. */

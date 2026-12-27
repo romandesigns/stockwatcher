@@ -14,6 +14,7 @@ import { FavoritesPanel } from "./FavoritesPanel";
 import { HaltWatcher } from "./HaltWatcher";
 import { HodPanel } from "./HodPanel";
 import { MoversPanel } from "./MoversPanel";
+import { OpportunitiesPanel } from "./OpportunitiesPanel";
 import { PendingPanel } from "./PendingPanel";
 import { RocketPanel } from "./RocketPanel";
 import { RossPanel } from "./RossPanel";
@@ -51,6 +52,7 @@ export function PracticePanels({ feed, onPick, reducedMotion, style }: { feed: M
       {off.length > 0 && <LiveOnlyNote names={off} />}
       <HaltWatcher channel={feed.pressure} onPick={open} reducedMotion={reducedMotion} gap={GAP} />
       <PendingPanel channel={feed.pending} onPick={open} reducedMotion={reducedMotion} gap={GAP} />
+      <OpportunitiesPanel channel={feed.opportunities} onPick={open} onPlan={plan} reducedMotion={reducedMotion} gap={GAP} />
       <RossPanel channel={feed.ross} detection={feed.detection} runners={feed.rocket} onPick={open} reducedMotion={reducedMotion} gap={GAP} />
       <HodPanel channel={feed.hod} onPick={open} reducedMotion={reducedMotion} gap={GAP} />
       <RocketPanel channel={feed.rocket} onPick={open} onPlan={plan} reducedMotion={reducedMotion} gap={GAP} />

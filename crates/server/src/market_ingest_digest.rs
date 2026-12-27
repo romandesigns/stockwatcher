@@ -59,6 +59,7 @@ fn kind_of(k: &OutKind) -> (&'static str, String, bool) {
         OutKind::Hod(f) => ("hod", f.clone(), true),
         OutKind::Ai(f) => ("ai", f.clone(), true),
         OutKind::Pending(f) => ("pending", f.clone(), true),
+        OutKind::Opportunities(f) => ("opportunities", f.clone(), true),
         OutKind::Prewatch(f) => ("prewatch", f.clone(), true),
         OutKind::MoversSession { kind, frame } => (
             match kind {

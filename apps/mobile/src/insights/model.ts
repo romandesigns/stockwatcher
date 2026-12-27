@@ -1,5 +1,5 @@
 import { formatEtTime12, type IconName } from "@stockwatcher/chart-core";
-import { confidenceView, quoteWarningView, latencyText, noticeEvidence, noticeIcon, noticeKind, pathText, rowHeldText, rowStatus, type NoticeItemWire } from "@stockwatcher/shared";
+import { confidenceView, quoteWarningView, lateAlert, latencyText, noticeEvidence, noticeIcon, noticeKind, pathText, rowHeldText, rowStatus, type NoticeItemWire } from "@stockwatcher/shared";
 import { BREAKOUT_LABEL, noticeChartContext, type ConfidenceView, type QuoteWarningView, type NoticeChartContext, noticeAlert, type OpportunityAlert } from "@stockwatcher/shared";
 
 // One notification-log row on the phone (the web's NoticeRow, apps/web/src/insights): what the
@@ -32,6 +32,8 @@ export interface NoticeRowView {
   confidence: ConfidenceView | null;
   /** "No live quote" when the notice fired with none (packages/shared quoteWarning.ts), or null. */
   noQuote: QuoteWarningView | null;
+  /** "12 s late" when it left the server more than 5 s after its trade, or null. */
+  late: string | null;
 }
 
 export function noticeRowView(item: NoticeItemWire, past = false): NoticeRowView {
@@ -72,6 +74,7 @@ export function noticeRowView(item: NoticeItemWire, past = false): NoticeRowView
     noticeContext: context,
     confidence,
     noQuote,
+    late: lateAlert(item),
     a11y: [`${item.symbol ?? "Notice"}, ${label}`, sent ? "sent" : `held, ${held}`, confidence?.aria, noQuote?.aria, phone?.label, desk?.label, latency && sent ? latency : null, text, line].filter(Boolean).join(". "),
   };
 }

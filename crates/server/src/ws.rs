@@ -630,6 +630,10 @@ enum ClientMessage {
     PendingSubscribe,
     #[serde(rename = "pending.unsubscribe")]
     PendingUnsubscribe,
+    #[serde(rename = "opportunities.subscribe")]
+    OpportunitiesSubscribe,
+    #[serde(rename = "opportunities.unsubscribe")]
+    OpportunitiesUnsubscribe,
     #[serde(rename = "prewatch.subscribe")]
     PrewatchSubscribe,
     #[serde(rename = "prewatch.unsubscribe")]
@@ -1767,6 +1771,7 @@ async fn session(mut socket: WebSocket, state: AppState) {
             crate::ai::panel::FEATURE,
             crate::pending::FEATURE,
             crate::prewatch::FEATURE,
+            crate::opportunity::FEATURE,
             crate::practice::FEATURE,
             crate::detection::DELTA_FEATURE,
             crate::movers::SESSION_FEATURE,
@@ -1833,6 +1838,8 @@ async fn session(mut socket: WebSocket, state: AppState) {
     let mut ai: Option<crate::market::AiGuard> = None;
     // The News pending cards (crate::pending): their snapshot, then every `pending.update`.
     let mut pending: Option<crate::market::PendingGuard> = None;
+    // The Opportunities list (crate::opportunity): its snapshot, then again on every change.
+    let mut opportunities: Option<crate::market::OpportunitiesGuard> = None;
     // The pre-open Watch cards (crate::prewatch): their snapshot, then every change's snapshot.
     let mut prewatch: Option<crate::market::PrewatchGuard> = None;
     // Listed among the Runners notification desks while held (`runners.notify`).
@@ -1941,6 +1948,10 @@ async fn session(mut socket: WebSocket, state: AppState) {
                             None => true,
                         },
                         OutKind::Pending(frame) => match pending.as_ref() {
+                            Some(_) => send_text(&mut socket, frame.clone()).await,
+                            None => true,
+                        },
+                        OutKind::Opportunities(frame) => match opportunities.as_ref() {
                             Some(_) => send_text(&mut socket, frame.clone()).await,
                             None => true,
                         },
@@ -2945,6 +2956,19 @@ async fn session(mut socket: WebSocket, state: AppState) {
                     }
                     Ok(ClientMessage::PendingUnsubscribe) => {
                         pending = None;
+                        None
+                    }
+                    Ok(ClientMessage::OpportunitiesSubscribe) => {
+                        if opportunities.is_none() {
+                            opportunities = Some(market.opportunities_subscribe());
+                        }
+                        if !send_text(&mut socket, market.opportunities_snapshot()).await {
+                            break;
+                        }
+                        None
+                    }
+                    Ok(ClientMessage::OpportunitiesUnsubscribe) => {
+                        opportunities = None;
                         None
                     }
                     Ok(ClientMessage::PrewatchSubscribe) => {

@@ -17,8 +17,38 @@
 //! What happens after the entry is the house trade ([`crate::backtest::Plan`]): +10 % / −5 % / 30
 //! minutes, five seconds after the touch, the spread paid. So the nightly scorecard judges `dip-1`
 //! exactly as it judges the alerts, and it earns `proven` only on days after it was written.
+//!
+//! # Its one test on days gone by ([`STUDY`])
+//!
+//! 2026-11-25..12-24, 21 days: 1,420 trades, -1.02 % each after costs (99 % interval -1.46..-0.56),
+//! 501 made money. Buying the same alerts at once made -1.13 %. So waiting for the dip did not
+//! earn money there, and every surface that lists it says so. It is not to be tuned on that month;
+//! a different rule is a new id with its own test.
 
 const S: i64 = 1_000_000_000;
+
+/// The kind its entries carry in the notices ledger, and so in the nightly scorecard.
+pub const ID: &str = "dip-1";
+
+/// The test in the module docs, as the clients show it until enough new days are in.
+pub struct Study {
+    pub from: &'static str,
+    pub to: &'static str,
+    pub trades: u32,
+    pub wins: u32,
+    pub net_pct: f64,
+    pub low_pct: f64,
+    pub high_pct: f64,
+}
+pub const STUDY: Study = Study {
+    from: "2026-11-25",
+    to: "2026-12-24",
+    trades: 1_420,
+    wins: 501,
+    net_pct: -1.02,
+    low_pct: -1.46,
+    high_pct: -0.56,
+};
 
 /// The widest spread worth paying, basis points of the mid.
 pub const MAX_SPREAD_BP: i32 = 100;

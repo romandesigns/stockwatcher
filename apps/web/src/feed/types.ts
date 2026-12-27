@@ -1,5 +1,5 @@
 import type { ChartMessage, IndicatorDemand, OrderCancel, ServerIndicatorsChannel, OrderModify, OrderPlace, PaperMessage, PaperState, ReplayControl, Timeframe } from "@stockwatcher/chart-core";
-import type { DetectionChannel, FavoritesChannel, HodChannel, PendingChannel, PrewatchChannel, MoversChannel, NoticeStream, PracticeNoticeMessage, PressureChannel, QuoteSearchChannel, RocketChannel, RossChannel, NoticesChannel, RunnersNoticeMessage, SymbolsChannel, TickerChannel } from "@stockwatcher/shared";
+import type { DetectionChannel, FavoritesChannel, HodChannel, OpportunitiesChannel, PendingChannel, PrewatchChannel, MoversChannel, NoticeStream, PracticeNoticeMessage, PressureChannel, QuoteSearchChannel, RocketChannel, RossChannel, NoticesChannel, RunnersNoticeMessage, SymbolsChannel, TickerChannel } from "@stockwatcher/shared";
 
 export interface ChartSubscription {
   symbol: string;
@@ -67,6 +67,8 @@ export interface ChartFeed {
   readonly pending?: PendingChannel;
   /** The pre-open Watch card (server feed with `prewatch.v1`): AKAN-like stocks 04:00–09:30 ET. */
   readonly prewatch?: PrewatchChannel;
+  /** The Opportunities list (server feed with `opportunities.v1`). */
+  readonly opportunities?: OpportunitiesChannel;
   /** Server-computed chart indicators (`indicators.v1`). */
   readonly indicators?: ServerIndicatorsChannel;
   /**

@@ -62,6 +62,7 @@ fn frame_text(k: &OutKind) -> String {
         | OutKind::Hod(f)
         | OutKind::Ai(f)
         | OutKind::Pending(f)
+        | OutKind::Opportunities(f)
         | OutKind::Prewatch(f) => f.clone(),
         OutKind::MoversSession { kind, frame } => format!("{kind:?} {frame}"),
         OutKind::Detection { frame, .. } => frame.clone(),

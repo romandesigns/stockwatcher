@@ -9,7 +9,9 @@
 //! - `simulatorAccount` (synced setting, written by clients): `{"startingCash": 200}`, what the
 //!   simulator starts with, in whole dollars, on both markets (owner, 2026-12-26: practise with the
 //!   capital there really is). Nothing, or a value outside $50 to $10M, is the $100,000 default.
-//!   An account with a trade in it takes it at its next reset.
+//!   An account with a trade in it takes it at its next reset. `"dailyLossPct": 6` beside it is
+//!   the loss, in percent of the day's opening balance, after which nothing new is opened that
+//!   day; 0 turns it off, nothing is [`DAILY_LOSS_PCT`].
 //! - `broker.status` (server-owned, like `alerts.state`): `{"alpacaPaper": {configured, state,
 //!   message, keys}}`, so Settings can say "not configured" and why. Never a key, never account
 //!   data.
@@ -56,15 +58,28 @@ pub fn starting_cash_micros(v: Option<&Value>) -> i128 {
         })
 }
 
+/// Three full losses at the 2 % the opportunity card risks (owner, 2026-12-26: "stop new trades
+/// after a daily loss limit").
+pub const DAILY_LOSS_PCT: f64 = 6.0;
+
+/// The daily loss limit in percent from the `simulatorAccount` value.
+pub fn daily_loss_pct(v: Option<&Value>) -> f64 {
+    v.and_then(|v| v.get("dailyLossPct"))
+        .and_then(Value::as_f64)
+        .filter(|p| (0.0..=100.0).contains(p))
+        .unwrap_or(DAILY_LOSS_PCT)
+}
+
 /// Applies `simulatorAccount` to `markets` now and on every change.
 pub fn follow_account_size(settings: Settings, markets: Vec<Market>) {
     tokio::spawn(async move {
         let mut rx = settings.subscribe();
         loop {
             let v = settings.get(SIM_ACCOUNT_NS).await.map(|(_, v)| v);
-            let micros = starting_cash_micros(v.as_ref());
+            let (micros, loss) = (starting_cash_micros(v.as_ref()), daily_loss_pct(v.as_ref()));
             for m in &markets {
                 m.set_paper_starting_cash(micros);
+                m.set_paper_daily_loss(loss);
             }
             loop {
                 match rx.recv().await {

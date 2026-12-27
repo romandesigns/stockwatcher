@@ -1,20 +1,23 @@
 import { brokerOf, formatPrice, formatSize } from "@stockwatcher/chart-core";
 import { AccountBadge, Icon, type ChartTrading } from "@stockwatcher/chart-web";
 import { Button, Dialog, DialogClose, DialogContent, DialogTitle, ScrollArea } from "@stockwatcher/chart-web/ui";
-import { accountBalance, lateNote, opportunityLabel, opportunityOrder, orderBlocked, planFor, spreadView, TESTED_PLAN, type OpportunityAlert, type OpportunityPlan, type SetupEvidence } from "@stockwatcher/shared";
+import { accountBalance, lateNote, opportunityOrder, orderBlocked, planFor, planPrice, recordTitle, spreadView, tradeWarnings, type TradeCheck, TESTED_PLAN, type OpportunityAlert, type OpportunityPlan, type SetupEvidence } from "@stockwatcher/shared";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { usePaperTrading } from "../feed/usePaperTrading.ts";
 import type { ChartFeed } from "../feed/types.ts";
 import { showToast } from "../lib/toastStore.ts";
 import { getOpportunity, openOpportunity, subscribeOpportunity } from "./store.ts";
 import { SetupRecord } from "./SetupRecord.tsx";
+import { useTradeCheck } from "../feed/useTradeCheck.ts";
 import { useEvidence } from "./useEvidence.ts";
 import { useLivePrice } from "./useLivePrice.ts";
 
 const money = (v: number) => `$${Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+type Market = "live" | "replay";
+
 /** Mounted once per page: the card for whichever alert was picked, trading in that page's account. */
-export function OpportunityHost({ feed }: { feed: ChartFeed }) {
+export function OpportunityHost({ feed, source }: { feed: ChartFeed; source: Market }) {
   const alert = useSyncExternalStore(subscribeOpportunity, getOpportunity, getOpportunity);
   // The last alert stays drawn while the dialog animates out.
   const [shown, setShown] = useState<OpportunityAlert | null>(alert);
@@ -22,16 +25,17 @@ export function OpportunityHost({ feed }: { feed: ChartFeed }) {
   useEffect(() => () => openOpportunity(null), []);
   return (
     <Dialog open={alert !== null} onOpenChange={(o: boolean) => !o && openOpportunity(null)}>
-      <DialogContent className="max-w-sm overflow-hidden">{shown && <Connected key={`${shown.symbol}:${shown.kind}:${shown.at}`} alert={shown} feed={feed} />}</DialogContent>
+      <DialogContent className="max-w-sm overflow-hidden">{shown && <Connected key={`${shown.symbol}:${shown.kind}:${shown.at}`} alert={shown} feed={feed} source={source} />}</DialogContent>
     </Dialog>
   );
 }
 
-function Connected({ alert, feed }: { alert: OpportunityAlert; feed: ChartFeed }) {
+function Connected({ alert, feed, source }: { alert: OpportunityAlert; feed: ChartFeed; source: Market }) {
   const trading = usePaperTrading(feed);
   const live = useLivePrice(feed.quoteSearch, alert.symbol);
   const evidence = useEvidence();
-  return <OpportunityCard alert={alert} price={live.price} now={live.now} evidence={evidence === null ? null : (evidence[alert.kind] ?? "none")} trading={trading} onDone={() => openOpportunity(null)} />;
+  const check = useTradeCheck(alert.symbol, source, alert.past);
+  return <OpportunityCard alert={alert} price={live.price} now={live.now} check={check} evidence={evidence === null ? null : (evidence[alert.kind] ?? "none")} trading={trading} onDone={() => openOpportunity(null)} />;
 }
 
 export interface OpportunityCardProps {
@@ -40,6 +44,8 @@ export interface OpportunityCardProps {
   price: number | null;
   /** The market's clock, epoch ms. */
   now: number | null;
+  /** Whether the stock can be traded now, the server's answer; null when not known. */
+  check?: TradeCheck | null;
   /** The kind's record; null while loading, "none" when the scorecard has none for it. */
   evidence: SetupEvidence | "none" | null;
   trading: Pick<ChartTrading, "state" | "onPlace"> | null;
@@ -53,19 +59,23 @@ export interface OpportunityCardProps {
  * trying a losing setup is how it is learned. What blocks the order is only what would make it a
  * different trade: no live price, a finished day, a position already open.
  */
-export function OpportunityCard({ alert, price, now, evidence, trading, onDone }: OpportunityCardProps) {
+export function OpportunityCard({ alert: fired, price, now, check = null, evidence, trading, onDone }: OpportunityCardProps) {
   const state = trading?.state ?? null;
+  // The spread now, not the one it fired with, is what the order pays.
+  const alert = useMemo(() => (check?.spreadBp == null ? fired : { ...fired, spreadBp: check.spreadBp }), [fired, check]);
   const at = price ?? (alert.past ? alert.price : null);
   const plan = useMemo(() => planFor(alert, at, state), [alert, at, state]);
   const late = alert.past ? null : lateNote(alert, now, price);
   const blocked = orderBlocked(alert, price, state);
+  const waits = price !== null && planPrice(alert, price) !== price;
+  const warnings = tradeWarnings(check, plan?.qty ?? null);
   // One press, one order: the button stays off while the card animates out.
   const sent = useRef(false);
 
   const place = () => {
     if (!plan || !trading || blocked || sent.current) return;
     sent.current = true;
-    trading.onPlace({ clientOrderId: crypto.randomUUID(), ...opportunityOrder(alert.symbol, plan, brokerOf(state) === "alpaca_paper") });
+    trading.onPlace({ clientOrderId: crypto.randomUUID(), ...opportunityOrder(alert.symbol, plan, brokerOf(state) === "alpaca_paper", waits) });
     showToast(`Practice order sent: ${formatSize(plan.qty)} ${alert.symbol}`);
     onDone();
   };
@@ -81,10 +91,17 @@ export function OpportunityCard({ alert, price, now, evidence, trading, onDone }
       </header>
       <ScrollArea className="flex min-h-0 flex-1 flex-col" viewportClassName="flex flex-col gap-4 px-4 pt-3 pb-4">
         <section aria-label="Record" className="flex flex-col gap-2 rounded-lg bg-bg-row p-3">
-          <h3 className="m-0 text-xs font-medium text-muted-foreground">{opportunityLabel(alert.kind)} alerts so far</h3>
+          <h3 className="m-0 text-xs font-medium text-muted-foreground">{recordTitle(alert.kind)}</h3>
           {evidence === null ? <p className="m-0 h-12 text-xs text-text-faint">Loading the record…</p> : evidence === "none" ? <p className="m-0 text-xs text-text-faint">No record yet for this alert, so nothing says it works.</p> : <SetupRecord e={evidence} />}
         </section>
         {late && <p className="m-0 text-xs text-warning">{late}</p>}
+        {warnings.length > 0 && (
+          <ul aria-label="Before you trade" className="m-0 flex list-none flex-col gap-1 rounded-lg bg-warning-bg p-3 text-xs text-warning">
+            {warnings.map((w) => (
+              <li key={w}>{w}</li>
+            ))}
+          </ul>
+        )}
         {plan && state && <Plan plan={plan} balance={accountBalance(state.account)} spreadBp={alert.spreadBp} />}
         <div className="flex flex-col gap-2">
           <Button className="h-9 w-full pointer-coarse:h-11" disabled={blocked !== null} onClick={place}>

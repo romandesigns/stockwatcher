@@ -1416,8 +1416,8 @@ fn a_plus20_run_gets_a_run_row() {
             .clone()
     };
     assert!(row_of(&b, "RUNX").get("spread_bp").is_none());
-    b.set_spread(&runx_id, 157);
-    b.set_spread("2026-01-01-NOPE-r1", 999);
+    b.set_spread(&runx_id, 157, false);
+    b.set_spread("2026-01-01-NOPE-r1", 999, true);
     assert_eq!(row_of(&b, "RUNX")["spread_bp"], 157);
     assert!(row_of(&b, "FLG").get("spread_bp").is_none());
     // No live quote (crate::spread::Priced::NoQuote): `no_quote: true` on that row only, absent

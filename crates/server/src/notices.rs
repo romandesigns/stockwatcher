@@ -123,6 +123,11 @@ pub fn group_summarized(text: &str) -> (Vec<Value>, bool, Value) {
         let Some(id) = v.get("event_id").and_then(Value::as_str) else {
             continue;
         };
+        // The Opportunities list's entries (`crate::opportunity`) are in the file for the nightly
+        // scorecard. They notified nobody, so they are not in the log of notifications.
+        if v.get("held").and_then(Value::as_str) == Some("list") {
+            continue;
+        }
         let kind = v.get("kind").and_then(Value::as_str).unwrap_or("");
         // Layer 2's tape mark and the trend tag (`crate::alerts::ledger`, `tape`): attached to
         // the notice's item after every line is read, never an item of their own.

@@ -648,6 +648,9 @@ pub enum OutKind {
     /// A pre-serialized `pending.update` (the News pending cards, `crate::pending`) for the
     /// connections that sent `pending.subscribe`.
     Pending(String),
+    /// A pre-serialized `opportunities.snapshot` (`crate::opportunity`) for the connections that
+    /// sent `opportunities.subscribe`.
+    Opportunities(String),
     /// A pre-serialized `prewatch.snapshot` (the pre-open Watch cards, `crate::prewatch`) for the
     /// connections that sent `prewatch.subscribe`.
     Prewatch(String),
@@ -1014,6 +1017,8 @@ pub(crate) struct Inner {
     ross_news_required: AtomicBool,
     /// Connections subscribed to the News pending cards (`pending.subscribe`).
     pending_subs: AtomicUsize,
+    /// The Opportunities list (`crate::opportunity`). Its own lock, a leaf.
+    opportunities: crate::opportunity::Desk,
     /// Connections subscribed to the pre-open Watch cards (`prewatch.subscribe`).
     prewatch_subs: AtomicUsize,
     /// The body of the last `rocket.*` frame broadcast (an unchanged panel sends nothing).
@@ -1500,6 +1505,7 @@ impl Market {
             ai_rows: std::sync::OnceLock::new(),
             ross_news_required: AtomicBool::new(true),
             pending_subs: AtomicUsize::new(0),
+            opportunities: crate::opportunity::Desk::default(),
             prewatch_subs: AtomicUsize::new(0),
             rocket_published: Mutex::new(None),
             rocket_lines: Mutex::new(crate::day_line::Published::default()),
@@ -1911,6 +1917,79 @@ impl Market {
                 kind: OutKind::Prewatch(frame),
             }));
         }
+    }
+
+    pub fn opportunities(&self) -> &crate::opportunity::Desk {
+        &self.0.opportunities
+    }
+
+    pub(crate) fn downgrade(&self) -> WeakMarket {
+        WeakMarket(Arc::downgrade(&self.0))
+    }
+
+    /// The Opportunities list as an `opportunities.snapshot` frame.
+    pub fn opportunities_snapshot(&self) -> String {
+        self.0.opportunities.snapshot_frame(self.clock_ns())
+    }
+
+    pub fn opportunities_subscribe(&self) -> OpportunitiesGuard {
+        self.0.opportunities.subs.fetch_add(1, Ordering::Relaxed);
+        OpportunitiesGuard(self.0.clone())
+    }
+
+    pub(crate) fn opportunities_publish(&self, frame: String) {
+        let _ = self.0.tx.send(Arc::new(Outbound {
+            seq: 0,
+            kind: OutKind::Opportunities(frame),
+        }));
+    }
+
+    /// This market's own time, epoch ns; 0 before any clock.
+    pub(crate) fn clock_ns(&self) -> i64 {
+        self.clock().map_or(0, |c| c.now.0)
+    }
+
+    pub(crate) fn is_fund(&self, symbol: &str) -> bool {
+        self.assets()
+            .get(symbol)
+            .is_some_and(|a| market_events::universe::is_fund_name(&a.name))
+    }
+
+    /// What `crate::opportunity` asks of the tape at `at_ns`: the dollars traded in the five
+    /// minutes before, and the lowest print of the ten.
+    pub(crate) fn dip_facts(&self, symbol: &str, at_ns: i64) -> (f64, Option<f64>) {
+        use market_providers::dip::{BASE_NS, VOLUME_NS};
+        let core = self.0.core();
+        let window = |ns: i64| {
+            core.engine
+                .trade_window(symbol, UnixNanos(at_ns - ns), UnixNanos(at_ns))
+        };
+        (
+            window(VOLUME_NS).map_or(0.0, |w| w.dollars),
+            window(BASE_NS).and_then(|w| w.low).map(|p| p.to_f64()),
+        )
+    }
+
+    /// `GET /api/trade-check`: the spread and the last five minutes' trading of `symbol` at this
+    /// market's own clock, and what they say ([`market_providers::dip::tradable`]).
+    pub async fn trade_check(&self, symbol: &str) -> Value {
+        use market_providers::dip;
+        let at = self.clock_ns();
+        let (shares, dollars) = {
+            let core = self.0.core();
+            core.engine
+                .trade_window(symbol, UnixNanos(at - dip::VOLUME_NS), UnixNanos(at))
+                .map_or((0, 0.0), |w| (w.shares, w.dollars))
+        };
+        let bp = match self.0.paper_quotes.get() {
+            Some(q) => q.spread_at(symbol, at).await.bp(),
+            None => None,
+        };
+        json!({
+            "symbol": symbol, "tradable": dip::tradable(bp, dollars), "spreadBp": bp,
+            "shares5m": shares, "dollars5m": dollars.round(),
+            "maxSpreadBp": dip::MAX_SPREAD_BP, "minDollars5m": dip::MIN_DOLLARS_5M,
+        })
     }
 
     /// The News pending cards as a `pending.snapshot` frame.
@@ -4046,7 +4125,7 @@ impl Market {
             .collect()
     }
 
-    fn apply(&self, item: FeedItem) {
+    pub(crate) fn apply(&self, item: FeedItem) {
         // An exchange's test issue is no stock: it never reaches a board, chart or alert (the
         // archiver, a process of its own, still records it).
         if let FeedItem::Event(e) = &item
@@ -4779,6 +4858,7 @@ impl Market {
                 if std::mem::take(&mut self.0.scope.lock().expect("scope lock").keep_paper) {
                     return;
                 }
+                self.0.opportunities.clear();
                 // Time travel resets the account (contract). Announced now rather than at the
                 // rebuild's end: the flat account is already the truth, and a command arriving
                 // mid-rebuild then works on it.
@@ -4794,6 +4874,7 @@ impl Market {
             FeedItem::FastForward(target) => {
                 self.announce_loading(&target);
                 self.0.core().rebuilding = true;
+                self.0.opportunities.clear();
                 // Time travel resets the account, forward too (the same contract as a seek).
                 let mut paper = self.0.paper.lock().expect("paper lock");
                 paper.reset();
@@ -5041,6 +5122,9 @@ impl Market {
     /// One price-qualifying print for the simulated broker. A big order fills over many prints:
     /// its progress goes out at most every [`PAPER_PROGRESS`], anything else at once.
     fn paper_print(&self, symbol: &str, price: Price, size: u64, t: i64) {
+        self.0
+            .opportunities
+            .print(symbol, price.to_f64(), t.saturating_mul(1_000_000));
         let mut paper = self.0.paper.lock().expect("paper lock");
         let mut out = paper.on_trade(symbol, price, size, t);
         // Before the state goes out: it names the newest trade, and clients then ask for it.
@@ -5259,6 +5343,14 @@ impl Market {
     pub fn set_paper_starting_cash(&self, micros: i128) {
         let mut paper = self.0.paper.lock().expect("paper lock");
         if paper.set_starting_cash(micros) {
+            self.publish_paper(&paper, &[]);
+        }
+    }
+
+    /// The simulator's daily loss limit (crate::trading, `dailyLossPct`), from the next order.
+    pub fn set_paper_daily_loss(&self, pct: f64) {
+        let mut paper = self.0.paper.lock().expect("paper lock");
+        if paper.set_daily_loss_limit(pct) {
             self.publish_paper(&paper, &[]);
         }
     }
@@ -6383,6 +6475,7 @@ impl Market {
             self.offer_practice(&notices);
             return;
         }
+        self.0.opportunities.offer(&notices);
         let notices = self.lstack_observe(notices);
         // research v2 b-good reads every notice offered (all sources): its alert context and
         // b-good-1's tags (crate::bgood). A brief core lock, as set_runner_spread's.
@@ -6436,6 +6529,7 @@ impl Market {
         if rebuilding {
             return;
         }
+        self.0.opportunities.offer(notices);
         let day = self.clock().and_then(|c| c.day);
         let assets = self.assets();
         for n in notices {
@@ -6462,8 +6556,10 @@ impl Market {
     /// A Runners row's fire-time spread (`crate::spread`'s stage, after its notice was priced):
     /// the row shows it from the next `rocket.update` (the body changed, so one goes out).
     /// Display only. Takes the core lock briefly, from the stage's task, never from ingest.
-    pub fn set_runner_spread(&self, alert_id: &str, bp: i32) {
-        self.0.core().rocket.set_spread(alert_id, bp);
+    pub fn set_runner_spread(&self, alert_id: &str, symbol: &str, at_ns: i64, bp: i32) {
+        use market_providers::dip::{Tradable, tradable};
+        let thin = tradable(Some(0), self.dip_facts(symbol, at_ns).0) == Tradable::Thin;
+        self.0.core().rocket.set_spread(alert_id, bp, thin);
     }
 
     /// A Runners row whose notice had no live quote at fire time (`crate::spread::Priced`): the
@@ -7053,6 +7149,7 @@ impl Market {
             if rebuilding {
                 return;
             }
+            self.0.opportunities.offer(&notices);
             let day = self.clock().and_then(|c| c.day);
             for n in &notices {
                 let _ = self.0.tx.send(Arc::new(Outbound {
@@ -7062,6 +7159,7 @@ impl Market {
             }
             return;
         }
+        self.0.opportunities.offer(&notices);
         // l-stack-1 reads them exactly as [`Market::offer_notices`] does (same verdict, same
         // place in the offer order): the board lane applies cue notices in `seq` order, so its
         // picks land where the single-threaded ingest would put them.
@@ -7849,6 +7947,24 @@ impl Drop for AiGuard {
 
 /// Decrements the News pending subscriber count when dropped.
 pub struct PendingGuard(Arc<Inner>);
+
+/// A [`Market`] that does not keep it alive, for its own tasks.
+pub(crate) struct WeakMarket(std::sync::Weak<Inner>);
+
+impl WeakMarket {
+    pub(crate) fn upgrade(&self) -> Option<Market> {
+        self.0.upgrade().map(Market)
+    }
+}
+
+/// One `opportunities.subscribe` connection; dropping it unsubscribes.
+pub struct OpportunitiesGuard(Arc<Inner>);
+
+impl Drop for OpportunitiesGuard {
+    fn drop(&mut self) {
+        self.0.opportunities.subs.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 /// One `prewatch.subscribe` connection; dropping it unsubscribes.
 pub struct PrewatchGuard(Arc<Inner>);

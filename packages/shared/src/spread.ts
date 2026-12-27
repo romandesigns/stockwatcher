@@ -59,6 +59,8 @@ export interface SpreadView {
   label: string;
   /** "0.42%": the bare figure, for a tight layout. */
   value: string;
+  /** Little traded when it fired: the way out may not be there (server dip.rs `MIN_DOLLARS_5M`). */
+  thin: boolean;
   /** "Spread 1.6%, costly to trade": the screen reader's and the tooltip's sentence. */
   aria: string;
 }
@@ -68,10 +70,13 @@ export interface SpreadView {
  * replay, a row restored after a restart), `null` (no market quote qualified) or not a sane
  * number. Null shows nothing: a missing cost is never drawn as a cost.
  */
-export function spreadView(bp: number | null | undefined): SpreadView | null {
+export function spreadView(bp: number | null | undefined, thin = false): SpreadView | null {
   if (typeof bp !== "number" || !Number.isFinite(bp) || bp < 0) return null;
   const n = Math.round(bp);
   const band = spreadBand(n);
-  const value = spreadPct(n);
-  return { bp: n, band, tone: TONE[band], label: `Spread ${value}`, value, aria: `Spread ${value}, ${COST[band]}` };
+  const pct = spreadPct(n);
+  // A tight spread on a stock nobody trades is no bargain, so it is never the quiet chip.
+  const value = thin ? `${pct} thin` : pct;
+  const tone = thin && band === "normal" ? "warning" : TONE[band];
+  return { bp: n, band, tone, thin, label: `Spread ${value}`, value, aria: `Spread ${pct}, ${COST[band]}${thin ? ". Little traded in the 5 minutes before: selling may be hard" : ""}` };
 }

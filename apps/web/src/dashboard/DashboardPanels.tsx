@@ -23,6 +23,8 @@ import {
   type HodChannel,
   type PendingChannel,
   type PrewatchChannel,
+  type OpportunitiesChannel,
+  opportunityItemCount,
   type PressureChannel,
   type MoversChannel,
   type RocketChannel,
@@ -52,6 +54,7 @@ import { useFavorites } from "../feed/useFavorites.ts";
 import { useHod } from "../feed/useHod.ts";
 import { usePending } from "../feed/usePending.ts";
 import { usePrewatch } from "../feed/usePrewatch.ts";
+import { useOpportunities } from "../feed/useOpportunities.ts";
 import {
   usePressureBoard,
   usePressureStatus,
@@ -68,6 +71,7 @@ import { HodPanelView as HodPanelViewRaw } from "./HodPanel.tsx";
 import { PanelMemoryContext, PanelMoveContext, placeOf, swapSentence, useMovingOrder, usePanelDrag, type PanelMove } from "./panelMove.ts";
 import { PendingPanelView as PendingPanelViewRaw } from "./PendingPanel.tsx";
 import { WatchPanelView as WatchPanelViewRaw } from "./WatchPanel.tsx";
+import { OpportunitiesPanelView } from "./OpportunitiesPanel.tsx";
 import { MoversPanelView as MoversPanelViewRaw } from "./MoversPanel.tsx";
 import { RocketPanelView as RocketPanelViewRaw } from "./RocketPanel.tsx";
 import { RossPanelView as RossPanelViewRaw } from "./RossPanel.tsx";
@@ -98,6 +102,7 @@ const MoversPanelM = memo(MoversPanelView);
 const RossPanelM = memo(RossPanelView);
 const PendingPanelM = memo(PendingPanelView);
 const WatchPanelM = memo(WatchPanelView);
+const OpportunitiesPanelM = memo(OpportunitiesPanelView);
 const HodPanelM = memo(HodPanelView);
 const RocketPanelM = memo(RocketPanelView);
 const HaltWatcherM = memo(HaltWatcherView);
@@ -186,6 +191,8 @@ export interface DashboardPanelsProps {
   pending?: PendingChannel;
   /** The pre-open Watch card (bottom row, after News pending; only 04:00–09:45 ET with a match). */
   prewatch?: PrewatchChannel;
+  /** The Opportunities list (right column, first). */
+  opportunities?: OpportunitiesChannel;
   /** The past practice trades (bottom row, last): the practice page only. */
   trades?: PastTrades;
   /** The panels the owner switched off on this page (Settings → Panels, app-state `hiddenPanels`). */
@@ -256,6 +263,7 @@ export function DashboardPanels({
   ai,
   pending,
   prewatch,
+  opportunities,
   trades,
   hidden,
   order: wantedOrder = DEFAULT_PANEL_ORDER,
@@ -279,11 +287,13 @@ export function DashboardPanels({
   const aiState = useAi(ai);
   const pendingState = usePending(pending);
   const prewatchState = usePrewatch(prewatch);
+  const opportunitiesState = useOpportunities(opportunities);
   // No wall-clock tick: the ages are market ages, and useRocket re-renders on each of the
   // server's clock frames (clock.v1, rocket.ts CLOCK_RENDER_STEP_MS), which the panels read.
   const runners = rocket ? rocketState : undefined;
 
   const counts: Record<DashboardPanel, number> = {
+    opportunities: opportunities ? opportunityItemCount(opportunitiesState) : 0,
     ai: ai ? aiItemCount(aiState) : 0,
     favorites: favorites ? favoriteList.length : 0,
     signals: detection ? detectionItemCount(detected) : 0,
@@ -311,6 +321,7 @@ export function DashboardPanels({
     ai && (!aiState.available ? true : aiState.panel ? true : null),
     pending && (!pendingState.available ? true : pendingState.snapshot ? true : null),
     prewatch && (!prewatchState.available ? true : prewatchState.snapshot ? true : null),
+    opportunities && (!opportunitiesState.available || opportunitiesState.snapshot ? true : null),
     trades && (trades.ready ? true : null),
   ]);
   const timedOut = useSettleTimeout(settled);
@@ -329,7 +340,9 @@ export function DashboardPanels({
   const bottomOpen = bottom.length > 0;
 
   const content = (p: DashboardPanel): ReactNode =>
-    p === "ai" ? (
+    p === "opportunities" ? (
+      <OpportunitiesPanelM state={opportunitiesState} onPick={onPick} />
+    ) : p === "ai" ? (
       <AiPicksPanelM state={aiState} onPick={onPick} />
     ) : p === "favorites" ? (
       <FavoritesPanelM

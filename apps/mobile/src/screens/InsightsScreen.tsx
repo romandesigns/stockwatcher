@@ -196,6 +196,7 @@ function NotificationLog() {
               {/* b-good-1's tag (30 s after the notice): quiet, before the path marks. */}
               <ConfidenceChip confidence={r.confidence} reducedMotion={reducedMotion} compact />
               <NoQuoteChip warning={r.noQuote} reducedMotion={reducedMotion} compact />
+              {r.late && <Text style={[styles.status, styles.statusHeld]}>{r.late}</Text>}
               {r.desk && <Icon name="screen" color={r.desk.sent ? colors.textDim : colors.warning} size={14} />}
               {r.phone && <Icon name="phone" color={r.phone.sent ? colors.textDim : colors.warning} size={14} />}
               <Text style={[styles.status, r.sent ? styles.statusSent : styles.statusHeld]}>{r.status}</Text>

@@ -246,6 +246,18 @@ impl QuoteSource {
         )
     }
 
+    /// A source at `base`, for tests with a server of their own.
+    #[cfg(test)]
+    pub(crate) fn for_test(base: String) -> Self {
+        QuoteSource {
+            http: crate::alerts::push::https_client(FETCH_TIMEOUT).unwrap(),
+            base,
+            key_id: "k".into(),
+            secret: "s".into(),
+            feed: "sip",
+        }
+    }
+
     /// `symbol`'s fire-time spread ([`Priced`]): a request that failed is
     /// [`Priced::Unknown`] (logged at debug: a missing spread is shown as missing, it is not an
     /// incident), an answered one with no qualifying quote is [`Priced::NoQuote`].
@@ -552,7 +564,7 @@ pub fn spawn_stage(
             for n in batch {
                 if is_row_entry(n.kind) {
                     if let Some(bp) = n.spread_bp {
-                        market.set_runner_spread(&n.alert_id, bp);
+                        market.set_runner_spread(&n.alert_id, &n.symbol, n.at_ns, bp);
                     } else if n.no_quote {
                         market.set_runner_no_quote(&n.alert_id);
                     }
@@ -900,13 +912,7 @@ mod stage_tests {
     #[tokio::test]
     async fn the_stage_prices_each_notice_in_order_and_never_guesses() {
         let base = alpaca().await;
-        let src = QuoteSource {
-            http: crate::alerts::push::https_client(FETCH_TIMEOUT).unwrap(),
-            base,
-            key_id: "k".into(),
-            secret: "s".into(),
-            feed: "sip",
-        };
+        let src = QuoteSource::for_test(base);
         let market = Market::idle(market_providers::ClockMode::Live, "idle", None);
         let (in_tx, in_rx) = mpsc::channel(8);
         let (out_tx, mut out_rx) = mpsc::channel(8);

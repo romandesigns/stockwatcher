@@ -22,7 +22,7 @@ export function InsightsPage() {
   return <ConnectionGate source="live">{(c) => (
         <>
           <Insights notices={c.feed.notices} ticker={c.feed.ticker} />
-          <OpportunityHost feed={c.feed} />
+          <OpportunityHost feed={c.feed} source="live" />
         </>
       )}</ConnectionGate>;
 }

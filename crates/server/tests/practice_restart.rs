@@ -58,7 +58,7 @@ async fn start(cfg: &MarketConfig) -> Market {
 }
 
 async fn control(m: &Market, action: &str) {
-    m.queue_control(action, None).await.unwrap();
+    m.queue_control(action, None).await.unwrap().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

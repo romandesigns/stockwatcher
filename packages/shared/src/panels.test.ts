@@ -108,9 +108,9 @@ describe("the arrangement: two panels swap places (owner, 2026-12-26)", () => {
 
   test("within a group and across the two: only those two move, and swapping again undoes it", () => {
     const within = swapPanels(DEFAULT_PANEL_ORDER, "favorites", "gainers");
-    expect(within).toEqual({ side: ["ai", "gainers", "signals", "favorites"], bottom: BOTTOM_PANELS });
+    expect(within).toEqual({ side: ["opportunities", "ai", "gainers", "signals", "favorites"], bottom: BOTTOM_PANELS });
     const across = swapPanels(DEFAULT_PANEL_ORDER, "signals", "hot");
-    expect(across.side).toEqual(["ai", "favorites", "hot", "gainers"]);
+    expect(across.side).toEqual(["opportunities", "ai", "favorites", "hot", "gainers"]);
     expect(across.bottom).toEqual(["pending", "watch", "ross", "hod", "rocket", "halt", "signals", "trades"]);
     expect(samePanelOrder(swapPanels(across, "signals", "hot"), DEFAULT_PANEL_ORDER)).toBe(true);
   });
@@ -135,7 +135,8 @@ describe("the arrangement: two panels swap places (owner, 2026-12-26)", () => {
       const o = parsePanelOrder(raw);
       expect(knownPanels(flat(o)).sort()).toEqual(all as never);
     }
-    expect(parsePanelOrder({ side: ["hot", "ai"], bottom: ["ai", "hot"] }).side.slice(0, 2)).toEqual(["hot", "ai"]);
+    // Opportunities is new to it, and first by default.
+    expect(parsePanelOrder({ side: ["hot", "ai"], bottom: ["ai", "hot"] }).side.slice(0, 3)).toEqual(["opportunities", "hot", "ai"]);
   });
 
   test("a panel added after the document was saved appears after its default neighbour", () => {

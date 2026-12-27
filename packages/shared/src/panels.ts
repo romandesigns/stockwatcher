@@ -68,14 +68,15 @@ export function detectionView(pickedRecent: boolean, c: { active: number; recent
  * arrangement (the owner can swap panels, {@link PanelOrder}); a panel shows only while it has items,
  * and a group with none closes.
  */
-export type SidePanel = "ai" | "favorites" | "signals" | "gainers";
+export type SidePanel = "opportunities" | "ai" | "favorites" | "signals" | "gainers";
 export type BottomPanel = "pending" | "watch" | "ross" | "hod" | "rocket" | "halt" | "hot" | "trades";
 export type DashboardPanel = SidePanel | BottomPanel;
-export const SIDE_PANELS: readonly SidePanel[] = ["ai", "favorites", "signals", "gainers"];
+export const SIDE_PANELS: readonly SidePanel[] = ["opportunities", "ai", "favorites", "signals", "gainers"];
 export const BOTTOM_PANELS: readonly BottomPanel[] = ["pending", "watch", "ross", "hod", "rocket", "halt", "hot", "trades"];
 
 /** Each panel's name, wherever one is written out (its boundary, Settings → Panels). */
 export const PANEL_LABEL: Readonly<Record<DashboardPanel, string>> = {
+  opportunities: "Opportunities",
   ai: "AI picks",
   favorites: "Favorites",
   signals: "Signals",

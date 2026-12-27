@@ -185,6 +185,24 @@ impl Ledger {
         );
     }
 
+    /// An entry on the Opportunities list (`crate::opportunity`), which told nobody: held as
+    /// `list` on both paths, so the nightly scorecard keeps its record like any alert's. In the
+    /// file only: the notification log is of notifications.
+    pub fn listed(&self, kind: &str, symbol: &str, at_ns: i64, price: f64, spread_bp: Option<i32>) {
+        let Some(log) = &self.log else { return };
+        let day = oplog::et_date_ms(at_ns.div_euclid(1_000_000));
+        for path in ["desk", "phone"] {
+            let line = json!({
+                "kind": "decision", "v": 1, "decided_at": oplog::now_ms(),
+                "event_id": format!("{kind}-{symbol}-{}", at_ns.div_euclid(1_000_000)),
+                "notice": kind, "symbol": symbol, "price": price, "at_ns": at_ns, "path": path,
+                "decision": "held", "held": "list", "devices": 0, "spread_bp": spread_bp,
+                "session": session_of(at_ns),
+            });
+            log.send(day, move || line.to_string());
+        }
+    }
+
     /// Expo took a Runners push (module docs, `pushed`).
     #[allow(clippy::too_many_arguments)]
     pub fn pushed(
@@ -198,6 +216,9 @@ impl Ledger {
         expo_ns: i64,
     ) {
         let ms = |a: i64, b: i64| (b - a) as f64 / 1e6;
+        if let Some(e) = exec_ns {
+            super::delay::record(expo_ns.div_euclid(1_000_000), ms(e, expo_ns));
+        }
         self.put(
             expo_ns.div_euclid(1_000_000),
             json!({

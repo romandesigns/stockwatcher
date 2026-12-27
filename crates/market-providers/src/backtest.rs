@@ -125,6 +125,88 @@ pub fn simulate(prints: &[(i64, f64)], t0: i64, plan: &Plan) -> Option<Fill> {
     })
 }
 
+/// [`simulate`] one print at a time, for a trade that is still running (`crate::dip`'s list).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Running {
+    t0: i64,
+    plan: Plan,
+    /// The entry and the newest print since, once there is one.
+    open: Option<((i64, f64), (i64, f64))>,
+}
+
+/// Where a [`Running`] trade stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mark {
+    /// Not bought yet.
+    Waiting,
+    Open {
+        entry: f64,
+        price: f64,
+    },
+    Done(Fill),
+    /// Nothing traded in time to get in.
+    NoEntry,
+}
+
+impl Running {
+    pub fn new(t0: i64, plan: Plan) -> Self {
+        Running {
+            t0,
+            plan,
+            open: None,
+        }
+    }
+
+    fn fill(&self, (exit_ns, exit): (i64, f64), how: Exit) -> Mark {
+        let ((entry_ns, entry), _) = self.open.expect("only an open trade fills");
+        Mark::Done(Fill {
+            entry_ns,
+            entry,
+            exit_ns,
+            exit,
+            how,
+            gross_pct: (exit / entry - 1.0) * 100.0,
+        })
+    }
+
+    /// The clock moved to `now`: what ends without a print.
+    pub fn at(&self, now: i64) -> Mark {
+        match self.open {
+            None if now > self.t0 + ENTRY_MAX_WAIT_S * S => Mark::NoEntry,
+            None => Mark::Waiting,
+            Some((e, last)) if now > e.0 + self.plan.window_min * 60 * S => {
+                self.fill(last, Exit::Time)
+            }
+            Some((e, last)) => Mark::Open {
+                entry: e.1,
+                price: last.1,
+            },
+        }
+    }
+
+    /// The next print that moves the price, in time order.
+    pub fn print(&mut self, ns: i64, price: f64) -> Mark {
+        let before = self.at(ns);
+        if matches!(before, Mark::NoEntry | Mark::Done(_))
+            || ns <= self.t0 + self.plan.delay_s * S
+            || price.is_nan()
+            || price <= 0.0
+        {
+            return before;
+        }
+        let (e, _) = *self.open.get_or_insert(((ns, price), (ns, price)));
+        self.open = Some((e, (ns, price)));
+        let up = e.1 * (1.0 + self.plan.target_pct / 100.0);
+        if price >= up {
+            self.fill((ns, up), Exit::Target)
+        } else if price <= e.1 * (1.0 - self.plan.stop_pct / 100.0) {
+            self.fill((ns, price), Exit::Stop)
+        } else {
+            Mark::Open { entry: e.1, price }
+        }
+    }
+}
+
 /// The result after the spread, in percent of the entry.
 pub fn net_pct(gross_pct: f64, spread_bp: f64) -> f64 {
     gross_pct - spread_bp / 100.0
@@ -307,6 +389,44 @@ mod tests {
         let time = fill(&[(6, 1.0), (1800, 1.03), (1807, 2.0)]).unwrap();
         assert_eq!(time.how, Exit::Time);
         assert!((time.gross_pct - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_running_trade_ends_exactly_as_the_simulated_one() {
+        let plan = Plan::default();
+        // A walk with gaps in time and price, from many starts: every way out, and no way in.
+        let mut x = 7u64;
+        let (mut ns, mut price, mut prints) = (0, 1.0f64, Vec::new());
+        for _ in 0..6_000 {
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ns += S * (1 + (x >> 60) as i64 * if x % 97 == 0 { 20 } else { 1 });
+            price *= 1.0 + ((x >> 32) % 1000) as f64 / 20_000.0 - 0.02475;
+            prints.push((ns, price));
+        }
+        let mut seen = std::collections::BTreeMap::new();
+        for t0 in (0..ns).step_by(37 * S as usize) {
+            let mut r = Running::new(t0, plan);
+            let mut got = Mark::Waiting;
+            for &(ns, p) in prints.iter().filter(|p| p.0 > t0) {
+                got = r.print(ns, p);
+                if matches!(got, Mark::Done(_) | Mark::NoEntry) {
+                    break;
+                }
+            }
+            if matches!(got, Mark::Waiting | Mark::Open { .. }) {
+                got = r.at(i64::MAX / 2);
+            }
+            let want = simulate(&prints, t0, &plan).map_or(Mark::NoEntry, Mark::Done);
+            assert_eq!(got, want, "from {t0}");
+            let how = match got {
+                Mark::Done(f) => format!("{:?}", f.how),
+                other => format!("{other:?}"),
+            };
+            *seen.entry(how).or_insert(0) += 1;
+        }
+        assert_eq!(seen.len(), 4, "every ending met: {seen:?}");
     }
 
     #[test]

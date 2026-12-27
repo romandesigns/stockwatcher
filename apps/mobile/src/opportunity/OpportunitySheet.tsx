@@ -1,6 +1,6 @@
 import { brokerOf, formatPrice, formatSize } from "@stockwatcher/chart-core";
 import { AccountBadge, playHaptic, Sheet, themed, UI, useThemeVersion } from "@stockwatcher/chart-native";
-import { accountBalance, lateNote, opportunityLabel, opportunityOrder, orderBlocked, planFor, spreadView, TESTED_PLAN, type OpportunityAlert, type OpportunityPlan } from "@stockwatcher/shared";
+import { accountBalance, lateNote, opportunityOrder, orderBlocked, planFor, planPrice, recordTitle, spreadView, tradeWarnings, TESTED_PLAN, type OpportunityAlert, type OpportunityPlan } from "@stockwatcher/shared";
 import { useMemo, useRef, useSyncExternalStore } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
@@ -8,9 +8,10 @@ import { usePaperTrading, useQuoteSearch } from "../feed/hooks";
 import type { MobileFeed } from "../feed/serverFeed";
 import { SetupRecord } from "../insights/ScorecardView";
 import { useReducedMotion } from "../motion/useReducedMotion";
-import { fonts } from "../theme";
+import { colors, fonts } from "../theme";
 import { showToast } from "../ui/toast";
 import { useEvidence } from "./useEvidence";
+import { useTradeCheck } from "./useTradeCheck";
 
 // The opportunity card on the phone (the web's apps/web/src/opportunity/OpportunityCard.tsx): one
 // alert as one sized practice trade, its record after costs first. Opened from a Runners row's
@@ -49,10 +50,13 @@ export function OpportunitySheet() {
   );
 }
 
-function Body({ alert, feed }: { alert: OpportunityAlert; feed: MobileFeed }) {
+function Body({ alert: fired, feed }: { alert: OpportunityAlert; feed: MobileFeed }) {
   useThemeVersion();
   const trading = usePaperTrading(feed);
   const account = trading.state;
+  const check = useTradeCheck(fired.symbol, feed.source, fired.past);
+  // The spread now, not the one it fired with, is what the order pays.
+  const alert = useMemo(() => (check?.spreadBp == null ? fired : { ...fired, spreadBp: check.spreadBp }), [fired, check]);
   const query = useMemo(() => ({ filters: [], sort: "activity" as const, limit: 1, pins: [alert.symbol] }), [alert.symbol]);
   const quotes = useQuoteSearch(feed.quoteSearch, true, "opportunity", query);
   const last = quotes.rows.get(alert.symbol)?.price;
@@ -62,6 +66,8 @@ function Body({ alert, feed }: { alert: OpportunityAlert; feed: MobileFeed }) {
   const at = price ?? (alert.past ? alert.price : null);
   const plan = useMemo(() => planFor(alert, at, account), [alert, at, account]);
   const blocked = orderBlocked(alert, price, account);
+  const waits = price !== null && planPrice(alert, price) !== price;
+  const warnings = tradeWarnings(check, plan?.qty ?? null);
   const late = alert.past ? null : lateNote(alert, quotes.t, price);
   // One press, one order: the button stays off while the sheet slides out.
   const sent = useRef(false);
@@ -69,7 +75,7 @@ function Body({ alert, feed }: { alert: OpportunityAlert; feed: MobileFeed }) {
     if (!plan || blocked || sent.current) return;
     sent.current = true;
     playHaptic("medium");
-    trading.onPlace({ clientOrderId: `opp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`, ...opportunityOrder(alert.symbol, plan, brokerOf(account) === "alpaca_paper") });
+    trading.onPlace({ clientOrderId: `opp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`, ...opportunityOrder(alert.symbol, plan, brokerOf(account) === "alpaca_paper", waits) });
     showToast(`Practice order sent: ${formatSize(plan.qty)} ${alert.symbol}`);
     close();
   };
@@ -78,10 +84,19 @@ function Body({ alert, feed }: { alert: OpportunityAlert; feed: MobileFeed }) {
     <ScrollView style={styles.scroll} contentContainerStyle={styles.body} showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false}>
       <Text style={styles.price}>{at === null ? "—" : `$${formatPrice(at)}`}</Text>
       <View style={styles.record}>
-        <Text style={styles.dim}>{opportunityLabel(alert.kind)} alerts so far</Text>
+        <Text style={styles.dim}>{recordTitle(alert.kind)}</Text>
         {evidence === null ? <Text style={styles.faint}>Loading the record…</Text> : record ? <SetupRecord e={record} /> : <Text style={styles.faint}>No record yet for this alert, so nothing says it works.</Text>}
       </View>
       {late && <Text style={[styles.dim, { color: UI.warning }]}>{late}</Text>}
+      {warnings.length > 0 && (
+        <View style={styles.warnings} accessibilityLabel="Before you trade">
+          {warnings.map((w) => (
+            <Text key={w} style={[styles.dim, { color: UI.warning }]}>
+              {w}
+            </Text>
+          ))}
+        </View>
+      )}
       {plan && account && <Plan plan={plan} balance={accountBalance(account.account)} spreadBp={alert.spreadBp} />}
       <Pressable accessibilityRole="button" accessibilityState={{ disabled: blocked !== null }} disabled={blocked !== null} onPress={place} style={({ pressed }) => [styles.action, styles.primary, blocked !== null && { opacity: 0.5 }, pressed && { opacity: 0.85 }]} testID="opportunity-place">
         <Text style={styles.primaryText}>Place practice order</Text>
@@ -157,6 +172,7 @@ const styles = themed(() =>
     body: { gap: 14, paddingHorizontal: 4 },
     price: { color: UI.textDim, fontSize: 15, fontVariant: ["tabular-nums"], marginTop: -6 },
     record: { gap: 8, padding: 12, borderRadius: 12, backgroundColor: UI.row },
+    warnings: { gap: 4, padding: 12, borderRadius: 12, backgroundColor: colors.warningBg },
     dim: { color: UI.textDim, fontFamily: fonts.regular, fontSize: 12, lineHeight: 17 },
     faint: { color: UI.textFaint, fontFamily: fonts.regular, fontSize: 12, lineHeight: 17, fontVariant: ["tabular-nums"] },
     grow: { flex: 1 },

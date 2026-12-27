@@ -5,7 +5,8 @@
 //   Anything else reads as the simulator, as on the server. Replay is always the simulator.
 // - `simulatorAccount` (synced, written by clients): `{ startingCash: 200 }`, what the simulator
 //   starts with on both markets, whole dollars; the server applies it (an account with a trade in
-//   it takes it at its next reset).
+//   it takes it at its next reset). `dailyLossPct` beside it: the day's loss, in percent of its
+//   opening balance, after which nothing new is opened; 0 = never.
 // - `broker.status` (written by the server only): the Alpaca paper route's health, so Settings
 //   can say "not configured" and why.
 
@@ -35,6 +36,20 @@ export const SIM_CASH = { min: 50, max: 10_000_000, default: 100_000 } as const;
 export function parseStartingCash(raw: unknown): number {
   const v = typeof raw === "object" && raw !== null ? (raw as { startingCash?: unknown }).startingCash : undefined;
   return typeof v === "number" && v >= SIM_CASH.min && v <= SIM_CASH.max ? Math.round(v) : SIM_CASH.default;
+}
+
+/** The server's default (crates/server/src/trading.rs `DAILY_LOSS_PCT`): three full losses at 2%. */
+export const DAILY_LOSS_PCT = 6;
+
+export function parseDailyLoss(raw: unknown): number {
+  const v = typeof raw === "object" && raw !== null ? (raw as { dailyLossPct?: unknown }).dailyLossPct : undefined;
+  return typeof v === "number" && v >= 0 && v <= 100 ? v : DAILY_LOSS_PCT;
+}
+
+/** A typed percentage ("6%"), or null when it is not one. */
+export function readDailyLoss(text: string): number | null {
+  const v = Number(text.replace(/[%\s]/g, ""));
+  return text.trim() !== "" && Number.isFinite(v) && v >= 0 && v <= 100 ? Math.round(v * 10) / 10 : null;
 }
 
 /** A typed amount ("$1,500") as whole dollars, or null when it is not an account size. */

@@ -240,6 +240,8 @@ export interface RocketRowWire {
    * otherwise. Shown as quoteWarning.ts's "No live quote" chip.
    */
   no_quote?: boolean;
+  /** `true` when too little traded in the five minutes before it fired; comes with `spread_bp`. */
+  thin?: boolean;
   /**
    * Layer 2's tape mark of the 30 s before the row's alert (crates/server/src/tape.rs): volume at
    * the ask, top-of-book size and speed. Arrives a moment after the row; absent when there was no
@@ -867,7 +869,7 @@ export function rocketRowView(r: RocketRowWire, nowMs: number, strategyId?: stri
     also: rocketAlsoView(r, nowMs),
     setup: rocketSetupView(lv),
     fromWhat: b ? "alert" : isEntryRow(r) ? "entry" : "flag",
-    spread: spreadView(r.spread_bp),
+    spread: spreadView(r.spread_bp, r.thin === true),
     noQuote: quoteWarningView(r.no_quote),
     confidence: confidenceView(r.confidence),
     spike: spikeWarningView(r.spike),

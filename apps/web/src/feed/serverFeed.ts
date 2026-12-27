@@ -1,5 +1,5 @@
 import { createChartRouter, createSnapshotWatch, dueControls, queueControl, type QueuedControl, parseChartMessage, parsePaperMessage, createServerIndicators, type ChartIndicatorsSet, type ChartSubscribe, type ChartTapeSet, type ChartUnsubscribe, type PaperMessage, type PaperState, type ReplayControl } from "@stockwatcher/chart-core";
-import { createAiChannel, AI_FEATURE, createDetectionChannel, createFavoritesChannel, createHodChannel, HOD_FEATURE, createPendingChannel, PENDING_FEATURE, createPrewatchChannel, PREWATCH_FEATURE, createMoversChannel, createPressureChannel, createQuoteSearchChannel, createRocketChannel, createRossChannel, createNoticesChannel, createSymbolsChannel, createTickerChannel, createWsClient, hasFeature, isPracticeNoticeFrame, parsePracticeNotice, type PracticeNoticeMessage, type RunnersNoticeMessage, CLOCK_FEATURE, INDICATORS_FEATURE, INSIGHTS_TICKER_FEATURE, INSIGHTS_TICKER_INDICATORS_FEATURE, INDICATORS_LIMIT_FEATURE, LEVELS_FEATURE, MACD_STYLES_FEATURE, NOTICES_FEATURE, QUOTE_SEARCH_FEATURE, serverWsUrl, SYMBOLS_FEATURE, ZONES_FEATURE, type AlertsServerMessage, type ConnectionStatus, type MarketSource, type SettingsSync, type WebSocketLike } from "@stockwatcher/shared";
+import { createAiChannel, AI_FEATURE, createDetectionChannel, createFavoritesChannel, createHodChannel, HOD_FEATURE, createPendingChannel, PENDING_FEATURE, createPrewatchChannel, createOpportunitiesChannel, OPPORTUNITIES_FEATURE, PREWATCH_FEATURE, createMoversChannel, createPressureChannel, createQuoteSearchChannel, createRocketChannel, createRossChannel, createNoticesChannel, createSymbolsChannel, createTickerChannel, createWsClient, hasFeature, isPracticeNoticeFrame, parsePracticeNotice, type PracticeNoticeMessage, type RunnersNoticeMessage, CLOCK_FEATURE, INDICATORS_FEATURE, INSIGHTS_TICKER_FEATURE, INSIGHTS_TICKER_INDICATORS_FEATURE, INDICATORS_LIMIT_FEATURE, LEVELS_FEATURE, MACD_STYLES_FEATURE, NOTICES_FEATURE, QUOTE_SEARCH_FEATURE, serverWsUrl, SYMBOLS_FEATURE, ZONES_FEATURE, type AlertsServerMessage, type ConnectionStatus, type MarketSource, type SettingsSync, type WebSocketLike } from "@stockwatcher/shared";
 import { webNoticeCards } from "../notify/noticeCards.ts";
 import type { RunnersNotifier } from "../notify/runnersNotify.ts";
 import type { ChartFeed, PaperCommand, ReplayCommand } from "./types.ts";
@@ -79,6 +79,8 @@ export function createServerFeed(opts: ServerFeedOptions = {}): ChartFeed {
   // The News pending card (pending.*), opted in while its panel is mounted.
   const pending = createPendingChannel({ subscribe: () => client.subscribePending(), unsubscribe: () => client.unsubscribePending() });
   // The pre-open Watch card (prewatch.*), opted in while its panel is mounted.
+  // The Opportunities list, opted in while its panel is mounted.
+  const opportunities = createOpportunitiesChannel({ subscribe: () => client.subscribeOpportunities(), unsubscribe: () => client.unsubscribeOpportunities() });
   const prewatch = createPrewatchChannel({ subscribe: () => client.subscribePrewatch(), unsubscribe: () => client.unsubscribePrewatch() });
   const detection = createDetectionChannel({ source: opts.source, subscribe: () => client.subscribeDetection(), unsubscribe: () => client.unsubscribeDetection(), resync: () => client.subscribeDetection() });
 
@@ -129,6 +131,7 @@ export function createServerFeed(opts: ServerFeedOptions = {}): ChartFeed {
       ai.setAvailable(hasFeature(w, AI_FEATURE));
       pending.setAvailable(hasFeature(w, PENDING_FEATURE));
       prewatch.setAvailable(hasFeature(w, PREWATCH_FEATURE));
+      opportunities.setAvailable(hasFeature(w, OPPORTUNITIES_FEATURE));
       // The server decides time (clock.v1): the Runners panel's ages follow its clock frames and
       // its toasts come as `runners.event`.
       rocket.setServerClock(hasFeature(w, CLOCK_FEATURE));
@@ -153,6 +156,7 @@ export function createServerFeed(opts: ServerFeedOptions = {}): ChartFeed {
       ai.setConnected(s === "open");
       pending.setConnected(s === "open");
       prewatch.setConnected(s === "open");
+      opportunities.setConnected(s === "open");
       if (s === "open") {
         resubscribe(); // subscriptions do not survive a reconnect
         quoteSearch.resend();
@@ -179,6 +183,7 @@ export function createServerFeed(opts: ServerFeedOptions = {}): ChartFeed {
     onAi: (m) => ai.apply(m),
     onPending: (m) => pending.apply(m),
     onPrewatch: (m) => prewatch.apply(m),
+    onOpportunities: (m) => opportunities.apply(m),
     onDetectionError: (reason) => detection.reject(reason),
     onAlerts: opts.onAlerts,
     runnersNotify: () => opts.notifier?.notifyMessage() ?? null,
@@ -220,7 +225,7 @@ export function createServerFeed(opts: ServerFeedOptions = {}): ChartFeed {
         // A quotes.snapshot is hundreds of KB: hand it to shared's parser without first
         // parsing it twice as a chart or paper frame. The server writes `type` first. The
         // settings.*, pressure.* and alert frames (shared's own too) take the same shortcut.
-        if (typeof ev.data === "string" && (ev.data.startsWith('{"type":"quotes.') || ev.data.startsWith('{"type":"settings.') || ev.data.startsWith('{"type":"pressure.') || ev.data.startsWith('{"type":"ross.') || ev.data.startsWith('{"type":"favorites.') || ev.data.startsWith('{"type":"movers.') || ev.data.startsWith('{"type":"symbols.') || ev.data.startsWith('{"type":"notices.') || ev.data.startsWith('{"type":"insights.') || ev.data.startsWith('{"type":"rocket.') || ev.data.startsWith('{"type":"hod.') || ev.data.startsWith('{"type":"ai.') || ev.data.startsWith('{"type":"pending.') || ev.data.startsWith('{"type":"prewatch.') || ev.data.startsWith('{"type":"alert') || ev.data.startsWith('{"type":"runners.') || /"type"\s*:\s*"detection\.(snapshot|update)"/.test(ev.data))) {
+        if (typeof ev.data === "string" && (ev.data.startsWith('{"type":"quotes.') || ev.data.startsWith('{"type":"settings.') || ev.data.startsWith('{"type":"pressure.') || ev.data.startsWith('{"type":"ross.') || ev.data.startsWith('{"type":"favorites.') || ev.data.startsWith('{"type":"movers.') || ev.data.startsWith('{"type":"symbols.') || ev.data.startsWith('{"type":"notices.') || ev.data.startsWith('{"type":"insights.') || ev.data.startsWith('{"type":"rocket.') || ev.data.startsWith('{"type":"hod.') || ev.data.startsWith('{"type":"ai.') || ev.data.startsWith('{"type":"pending.') || ev.data.startsWith('{"type":"prewatch.') || ev.data.startsWith('{"type":"opportunities.') || ev.data.startsWith('{"type":"alert') || ev.data.startsWith('{"type":"runners.') || /"type"\s*:\s*"detection\.(snapshot|update)"/.test(ev.data))) {
           inner?.({ data: ev.data });
           return;
         }
@@ -314,6 +319,7 @@ export function createServerFeed(opts: ServerFeedOptions = {}): ChartFeed {
     ai,
     pending,
     prewatch,
+    opportunities,
     indicators: serverIndicators.channel,
     practiceNotices: stream(practiceListeners),
     liveNotices: stream(liveListeners),

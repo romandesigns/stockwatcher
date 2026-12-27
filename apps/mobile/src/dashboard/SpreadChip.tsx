@@ -18,8 +18,8 @@ const LOOK: Record<SpreadTone, { bg: string; fg: string }> = themed(() => ({
   critical: { bg: colors.criticalBg, fg: UI.critical },
 }));
 
-/** The widest the chip gets ("Spread 12.3%" at 10 dp): the open width's animation target. */
-const MAX_W = 96;
+/** The widest the chip gets ("Spread 12.3% thin" at 10 dp): the open width's animation target. */
+const MAX_W = 124;
 
 /**
  * "Spread 0.42%" (owner, 2026-11-19): what the alert cost to trade at fire time, from the server's

@@ -303,14 +303,22 @@ async fn serve(config: Config) -> std::io::Result<()> {
         markets.live.set_paper_quotes(q.clone());
         markets.replay.set_paper_quotes(q.clone());
     }
+    // Every decided notice, beside rocket-watch on the archive (alerts::ledger).
+    let ledger =
+        stockwatcher_server::alerts::ledger::Ledger::start(&config.market.provider.archive.root)
+            .with_feed(notice_feed.clone());
+    // The Opportunities list on both markets; only the live one's entries are kept for the record.
+    if let Some(q) = &quotes {
+        use stockwatcher_server::opportunity;
+        opportunity::spawn(&markets.live, q.clone(), Some(ledger.clone()));
+        opportunity::spawn(&markets.replay, q.clone(), None);
+    }
     let alerts = stockwatcher_server::alerts::Alerts::start(
         settings.clone(),
         markets.live.clone(),
         Some(config.data_dir.join("alerts")),
         stockwatcher_server::alerts::push::PushConfig::from_lookup(|k| std::env::var(k).ok()),
-        // Every decided notice, beside rocket-watch on the archive (alerts::ledger).
-        stockwatcher_server::alerts::ledger::Ledger::start(&config.market.provider.archive.root)
-            .with_feed(notice_feed.clone()),
+        ledger,
         quotes,
     );
     // The Favorites panel's list is a synced setting the server also reads (crate::favorites).
