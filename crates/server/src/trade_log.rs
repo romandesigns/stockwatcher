@@ -4,7 +4,7 @@
 //! The simulated account itself is flat again after every seek, day switch and restart, on purpose
 //! (docs/architecture/chart-trading-sim.md): its orders cannot outlive the tape they were matched
 //! on. Its *results* can, so they are kept here, outside the broker: nothing that resets the account
-//! touches this log. A position still open at a reset never became a result and is not a trade.
+//! touches this log, only the owner's own `paper.trades.clear` empties it. A position still open at a reset never became a result and is not a trade.
 //!
 //! One log and one file per market (`DATA_DIR/paper-trades/replay.json`, `live.json`), so practice
 //! on a recorded day never mixes with the live simulator. Alpaca paper trades are Alpaca's and are
@@ -162,6 +162,22 @@ impl TradeLog {
                 log.trades.pop_front();
             }
         }
+        self.save_soon();
+    }
+
+    /// Forgets every past trade (`paper.trades.clear`, owner, 2026-12-27: "reset these values").
+    /// Takes an id of its own, so `lastTradeId` moves and every client reads the empty list, and
+    /// no later trade reuses one a client has seen.
+    pub fn clear(&self) {
+        {
+            let mut log = self.0.log.lock().expect("trade log lock");
+            log.trades.clear();
+            log.last_id += 1;
+        }
+        self.save_soon();
+    }
+
+    fn save_soon(&self) {
         if let Some(tx) = &*self.0.writer.lock().expect("trade log writer") {
             let _ = tx.send(());
         }
@@ -259,6 +275,28 @@ mod tests {
         assert_eq!(again.json(), log.json());
         again.record(vec![trip("B", Side::Buy, 200, 250)]);
         assert_eq!(again.last_id(), 2);
+    }
+
+    #[test]
+    fn a_cleared_log_is_empty_moves_the_id_and_stays_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("replay.json");
+        let log = TradeLog::default();
+        log.keep_in(file.clone()).unwrap();
+        log.record(vec![trip("A", Side::Buy, 200, 250)]);
+        log.clear();
+        let j = log.json();
+        assert_eq!(
+            (&j["lastId"], &j["trades"]),
+            (&2.into(), &serde_json::json!([]))
+        );
+        assert_eq!(j["totals"]["result"], 0.0);
+        log.save(&file).unwrap();
+        let again = TradeLog::default();
+        again.keep_in(file).unwrap();
+        assert_eq!(again.json(), j);
+        again.record(vec![trip("B", Side::Buy, 200, 250)]);
+        assert_eq!(again.last_id(), 3);
     }
 
     #[test]

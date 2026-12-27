@@ -1161,6 +1161,12 @@ impl Broker {
         }
     }
 
+    /// The next state is a new one although the account is the same (something the caller adds to
+    /// it changed): clients drop a state whose `seq` they have already seen.
+    pub fn touch(&mut self) {
+        self.seq += 1;
+    }
+
     /// Flat account, no orders. Used by `paper.reset` and by every replay rebuild (seek): orders
     /// cannot survive the tape being rewritten under them.
     pub fn reset(&mut self) {

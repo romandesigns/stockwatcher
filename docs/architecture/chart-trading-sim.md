@@ -51,6 +51,7 @@ PAPER account instead (Settings → Trading). Frames then carry `simulated: fals
 { "type": "order.modify", "id": "o-7", "limitPrice": 3.36 }   // any of qty, limitPrice, stopPrice
 { "type": "order.cancel", "id": "o-7" }
 { "type": "paper.reset" }                                      // flat account, all orders gone
+{ "type": "paper.trades.clear" }                               // the past trades list emptied, the account as it was
 ```
 
 Prices are dollars as JSON numbers. The server converts them to micro-dollars and **rejects** any price
@@ -159,7 +160,8 @@ fill or trigger anything.
   `GET /api/paper/trades?source=` returns them newest first with totals over exactly those;
   `paper.state.lastTradeId` moves when one closes, so clients read again then and never poll. The
   practice page's Trades panel shows the replay's; the live log is written but not shown yet.
-  `paper.reset` leaves the log alone too.
+  `paper.reset` leaves the log alone too; `paper.trades.clear` (the Trades panel's options) empties it
+  and moves `lastTradeId`.
 - The account starts with $100,000 and has no margin ("Realism").
 
 ## Bracket orders (position tool, 2026-10-17)

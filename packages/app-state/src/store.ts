@@ -763,6 +763,14 @@ export function createAppStore({ sync, device, legacy }: AppStoreOptions): AppSt
         return store.setState({ themePref: parseThemePref(sync.get(ns)) });
       case APP_NS.panels:
         return store.setState({ hiddenPanels: parseHiddenPanels(sync.get(ns)), panelOrders: parsePanelOrders(sync.get(ns)) });
+      // These three were read at start-up only until 2026-12-27, so a page kept the values it had
+      // loaded with (a fresh browser: the defaults) whatever was saved, here or elsewhere.
+      case TRADING_NS.simulator:
+        return store.setState({ simulatorCash: parseStartingCash(sync.get(ns)), dailyLoss: parseDailyLoss(sync.get(ns)) });
+      case TRADING_NS.account:
+        return store.setState({ tradingAccount: parseTradingAccount(sync.get(ns)) });
+      case TRADING_NS.status:
+        return store.setState({ brokerStatus: parseBrokerStatus(sync.get(ns)) });
       case APP_NS.assistant:
         return store.setState({ assistant: parseAssistant(sync.get(ns)) });
       case APP_NS.searchRecents:

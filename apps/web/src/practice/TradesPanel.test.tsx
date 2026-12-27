@@ -24,6 +24,12 @@ describe("the past trades panel", () => {
     expect(html).toContain("Total +$1,158.50");
   });
 
+  test("its options sit in the header, after the total", () => {
+    const html = renderToStaticMarkup(<TradesPanelView data={parsePaperTrades(body)} onPick={() => {}} options={<b>options</b>} />);
+    expect(html.indexOf("<b>options</b>")).toBeGreaterThan(html.indexOf("Total +$1,158.50"));
+    expect(html.indexOf("<b>options</b>")).toBeLessThan(html.indexOf("data-trade"));
+  });
+
   test("a body that is not one is refused, and a broken row is dropped", () => {
     for (const bad of [null, {}, { lastId: 1, trades: [] }, { ...body, totals: { ...body.totals, wins: "1" } }]) expect(parsePaperTrades(bad)).toBeNull();
     expect(parsePaperTrades({ ...body, trades: [{ id: 3 }, ...body.trades] })?.trades).toHaveLength(2);

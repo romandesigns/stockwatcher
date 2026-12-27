@@ -1,7 +1,7 @@
 import { formatSize, formatEtDate, formatEtTime, formatPrice, type PaperTrade, type PaperTrades } from "@stockwatcher/chart-core";
 import { Icon } from "@stockwatcher/chart-web";
 import { cn, ScrollArea } from "@stockwatcher/chart-web/ui";
-import { memo } from "react";
+import { memo, type ReactNode } from "react";
 import { useTickerPress } from "../lib/useTickerPress.ts";
 import { money } from "./money.ts";
 import { PanelGrip } from "../dashboard/PanelGrip.tsx";
@@ -14,6 +14,9 @@ const FIRST_FIGURE = 3;
 
 const tone = (v: number) => (v > 0 ? "text-good" : v < 0 ? "text-critical" : "text-muted-foreground");
 
+/** Nothing traded yet, or everything cleared. */
+const NONE: Pick<PaperTrades, "totals" | "trades"> = { totals: { trades: 0, wins: 0, losses: 0, result: 0 }, trades: [] };
+
 /**
  * The past practice trades, newest first, with their totals (owner, 2026-12-26: "a table of the
  * different trades placed in the past"). They are the server's (crates/server/src/trade_log.rs,
@@ -22,9 +25,9 @@ const tone = (v: number) => (v > 0 ? "text-good" : v < 0 ? "text-critical" : "te
  * it does not. Rows off screen are not laid out (`content-visibility`). Pressing one loads its
  * ticker into the selected chart.
  */
-export function TradesPanelView({ data, onPick }: { data: PaperTrades | null; onPick: (symbol: string) => void }) {
-  if (!data) return null;
-  const { totals, trades } = data;
+export function TradesPanelView({ data, onPick, options }: { data: PaperTrades | null; onPick: (symbol: string) => void; options?: ReactNode }) {
+  if (!data && !options) return null;
+  const { totals, trades } = data ?? NONE;
   const decided = totals.wins + totals.losses;
   const won = decided > 0 ? Math.round((totals.wins / decided) * 100) : null;
   return (
@@ -42,8 +45,10 @@ export function TradesPanelView({ data, onPick }: { data: PaperTrades | null; on
         <span className={cn("ml-auto shrink-0 font-mono text-[13px] tabular-nums", tone(totals.result))} aria-label={`Total ${money(totals.result)}`}>
           {money(totals.result)}
         </span>
+        {options}
       </div>
-      <div aria-hidden className={cn("hidden px-2 text-[11px] text-text-faint @[34rem]/trades:grid", COLUMNS)}>
+      {trades.length === 0 && <p className="m-0 px-2 py-1 text-xs text-text-faint">No trades yet</p>}
+      <div aria-hidden className={cn(trades.length === 0 && "@[34rem]/trades:hidden!", "hidden px-2 text-[11px] text-text-faint @[34rem]/trades:grid", COLUMNS)}>
         {HEADS.map((h, i) => (
           <span key={h} className={cn("truncate", i >= FIRST_FIGURE && "text-right")}>
             {h}

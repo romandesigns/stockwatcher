@@ -95,7 +95,7 @@ export function TradingAccountPanel({ account, status, onChange, cash, onCash, d
 }
 
 /** One number of the simulator's, typed and saved: its size (owner, 2026-12-26: practice with the money there really is), its daily limit. */
-function Amount({ id, label, before, after, value, read, onSave, note, wrong }: { id: string; label: string; before?: string; after?: string; value: number; read: (text: string) => number | null; onSave: (v: number) => void; note: string; wrong: string }) {
+export function Amount({ id, label, before, after, value, read, onSave, note, wrong, again = false }: { id: string; label: string; before?: string; after?: string; value: number; read: (text: string) => number | null; onSave: (v: number) => void; note: string; wrong: string; /** The saved number can be saved again (it starts something over). */ again?: boolean }) {
   const [text, setText] = useState(value.toLocaleString("en-US"));
   const next = read(text);
   return (
@@ -103,7 +103,7 @@ function Amount({ id, label, before, after, value, read, onSave, note, wrong }: 
       className="flex flex-col gap-1.5 px-3"
       onSubmit={(e) => {
         e.preventDefault();
-        if (next !== null && next !== value) onSave(next);
+        if (next !== null && (again || next !== value)) onSave(next);
       }}
     >
       <label htmlFor={id} className="text-sm font-medium text-foreground">
@@ -121,7 +121,7 @@ function Amount({ id, label, before, after, value, read, onSave, note, wrong }: 
             {after}
           </span>
         )}
-        <Button type="submit" variant="secondary" size="sm" disabled={next === null || next === value} className="pointer-coarse:h-11">
+        <Button type="submit" variant="secondary" size="sm" disabled={next === null || (!again && next === value)} className="pointer-coarse:h-11">
           Save
         </Button>
       </div>

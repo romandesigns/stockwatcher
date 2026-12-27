@@ -49,7 +49,7 @@ export interface ChartSubscription {
   indicators?: IndicatorDemand;
 }
 
-export type PaperCommand = OrderPlace | OrderModify | OrderCancel | { type: "paper.reset" };
+export type PaperCommand = OrderPlace | OrderModify | OrderCancel | { type: "paper.reset" } | { type: "paper.trades.clear" };
 
 export interface MobileFeed {
   subscribe(sub: ChartSubscription, emit: (m: ChartMessage) => void): () => void;

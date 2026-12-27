@@ -53,6 +53,21 @@ describe("namespaces", () => {
 });
 
 describe("app store: synced state", () => {
+  test("the trading settings follow a saved value, another device's and this one's", () => {
+    const r = rig();
+    expect([r.s().simulatorCash, r.s().dailyLoss]).toEqual([100_000, 6]);
+    r.connect([{ ns: "simulatorAccount", value: { startingCash: 200, dailyLossPct: 4 } }]);
+    expect([r.s().simulatorCash, r.s().dailyLoss]).toEqual([200, 4]);
+    r.remote("simulatorAccount", { startingCash: 750 });
+    expect(r.s().simulatorCash).toBe(750);
+    r.s().setSimulatorCash(500);
+    expect(r.s().simulatorCash).toBe(500);
+    r.remote("tradingAccount", { live: "alpaca_paper" });
+    expect(r.s().tradingAccount.live).toBe("alpaca_paper");
+    r.remote("broker.status", { alpacaPaper: { configured: true, state: "live", message: "" } });
+    expect(r.s().brokerStatus.state).toBe("live");
+  });
+
   test("starts from the engine's (cached) values, defaults when nothing is stored", () => {
     const r = rig();
     expect(r.s().symbol).toBeNull();

@@ -536,6 +536,8 @@ enum ClientMessage {
     OrderCancel(CancelCommand),
     #[serde(rename = "paper.reset")]
     PaperReset,
+    #[serde(rename = "paper.trades.clear")]
+    PaperTradesClear,
     #[serde(rename = "quotes.subscribe")]
     QuotesSubscribe,
     #[serde(rename = "quotes.unsubscribe")]
@@ -2653,6 +2655,11 @@ async fn session(mut socket: WebSocket, state: AppState) {
                             market.paper_reset();
                             None
                         }
+                    }
+                    // The simulator's list on either market; Alpaca's trades are never in it.
+                    Ok(ClientMessage::PaperTradesClear) => {
+                        market.paper_trades_clear();
+                        None
                     }
                     Ok(ClientMessage::QuotesSubscribe) => {
                         let q = quotes.get_or_insert_with(|| QuotesSub {

@@ -5480,6 +5480,15 @@ impl Market {
         self.publish_paper(&paper, &[]);
     }
 
+    /// `paper.trades.clear`: forgets the past trades, not the account. The state goes out again for
+    /// its new `lastTradeId`, which is what makes clients read the list.
+    pub fn paper_trades_clear(&self) {
+        let mut paper = self.0.paper.lock().expect("paper lock");
+        self.0.trades.clear();
+        paper.touch();
+        self.publish_paper(&paper, &[]);
+    }
+
     /// A `chart.snapshot` (with the clock) plus recent tape rows, consistent with `seq`.
     pub fn snapshot(
         &self,

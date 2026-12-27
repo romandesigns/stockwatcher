@@ -9,13 +9,16 @@ import { AppSettingsDialog } from "../nav/settings.tsx";
 import { TickerSearch } from "../search/TickerSearch.tsx";
 import { getAppStore, useApp } from "../state/store.ts";
 import { useAppliedTheme } from "../theme/useAppliedTheme.ts";
-import { ChartCell } from "./ChartCell.tsx";
+import { ChartCell, type CellLook } from "./ChartCell.tsx";
 import { browserChannel, type WindowChannel } from "./chartWindows.ts";
 import type { PopoutTarget } from "./chartWindowOpen.ts";
 import { usePanel } from "./usePanel.ts";
 
+/** The practice page marks its last bar the same way (App.tsx `look`). */
+const PRACTICE_LOOK: CellLook = { formingLabel: "Forming" };
+
 /**
- * A dashboard chart in its own window (owner, 2026-12-21: "detachable so I drag them into a
+ * A dashboard (or practice page) chart in its own window (owner, 2026-12-21: "detachable so I drag them into a
  * separate monitor"). main.tsx renders this instead of the app when the page was opened as one
  * (`?popout=chart…`, or the desktop shell's injected values). The whole window is the one chart,
  * at any size: the same ChartCell as on the dashboard, on the same slot of the synced panel, so a
@@ -125,6 +128,7 @@ function ChartWindow({ target, choice, feed }: { target: PopoutTarget } & Connec
         showSelection={false}
         multi={false}
         fixture={current.fixtureData}
+        look={target.kind === "practice" ? PRACTICE_LOOK : undefined}
         onSelect={noop}
         onFocusSelect={noop}
         onPickTicker={openSearch}

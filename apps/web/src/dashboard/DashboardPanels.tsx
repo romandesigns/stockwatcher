@@ -195,6 +195,8 @@ export interface DashboardPanelsProps {
   opportunities?: OpportunitiesChannel;
   /** The past practice trades (bottom row, last): the practice page only. */
   trades?: PastTrades;
+  /** The Trades panel's own options, at the end of its header (memoize it: the panel is memoized). */
+  tradesOptions?: ReactNode;
   /** The panels the owner switched off on this page (Settings → Panels, app-state `hiddenPanels`). */
   hidden?: readonly string[];
   /** Where the panels sit on this page (app-state `panelOrders`); the default arrangement without it. */
@@ -265,6 +267,7 @@ export function DashboardPanels({
   prewatch,
   opportunities,
   trades,
+  tradesOptions,
   hidden,
   order: wantedOrder = DEFAULT_PANEL_ORDER,
   onSwap,
@@ -305,7 +308,9 @@ export function DashboardPanels({
     hod: hod ? hodItemCount(hodState) : 0,
     pending: pending ? pendingItemCount(pendingState) : 0,
     watch: prewatch ? prewatchItemCount(prewatchState) : 0,
-    trades: trades?.data?.trades.length ?? 0,
+    // With its options the panel shows empty too: they are where the buying power is set, so they
+    // cannot leave with the last trade.
+    trades: trades?.data?.trades.length || (tradesOptions && trades?.ready ? 1 : 0),
   };
   // The movers and the Halt watcher have no on/off: they have answered once their first frame
   // landed (the movers hold rows; the pressure status records a frame).
@@ -378,7 +383,7 @@ export function DashboardPanels({
     ) : p === "watch" ? (
       <WatchPanelM state={prewatchState} onPick={onPick} />
     ) : p === "trades" ? (
-      <TradesPanelM data={trades?.data ?? null} onPick={onPick} />
+      <TradesPanelM data={trades?.data ?? null} onPick={onPick} options={tradesOptions} />
     ) : p === "hod" ? (
       <HodPanelM state={hodState} onPick={onPick} />
     ) : p === "rocket" ? (

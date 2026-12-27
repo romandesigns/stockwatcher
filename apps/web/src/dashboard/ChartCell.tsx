@@ -1,5 +1,5 @@
 import type { DashboardSlot, PanelKind } from "@stockwatcher/app-state";
-import { buildSlots, changeReference, formatChange, formatEtDateKey, formatPrice, indicatorDemand, lastCandle, tradingDayOf, type ChartLayers, type ChartOptions, type IndicatorSpec, type SelectedChartData } from "@stockwatcher/chart-core";
+import { buildSlots, changeReference, formatChange, formatEtDateKey, formatPrice, indicatorDemand, lastCandle, tradingDayOf, type ChartLayers, type ChartOptions, type IndicatorSpec, type SelectedChartData, type Timeframe } from "@stockwatcher/chart-core";
 import { CandleChart, Icon, type ChartTrading } from "@stockwatcher/chart-web";
 import { cn, Tip, TOUCH_HIT } from "@stockwatcher/chart-web/ui";
 import { TickerLabel } from "../lib/TickerLabel.tsx";
@@ -68,7 +68,7 @@ export interface ChartCellProps {
   /**
    * The header's window control (owner, 2026-12-21: charts detachable to another monitor). `out` on
    * the dashboard: the pop-out button, and dragging the header out of the window; `in` in a
-   * chart's own window: back to the dashboard. Absent: neither (the practice page).
+   * chart's own window: back to its page. Absent: neither.
    */
   windowControl?: { mode: "out"; onPopOut: (index: number, rect: WindowRect) => void } | { mode: "in"; onReturn: () => void };
   /** Extra classes for the cell (a chart in its own window fills it edge to edge). */
@@ -330,4 +330,22 @@ export function ChartCell({ kind = "dashboard", index, slot, symbol, feed, tradi
       />
     </section>
   );
+}
+
+/**
+ * What the selected chart shows while it is out in its own window: the practice page's replay bar
+ * and Time & sales read the selected cell, and with that cell gone their clock and price would
+ * stop at the moment it left. Same slot subscription as the cell, no indicators, nothing drawn.
+ */
+export function DetachedData({ index, symbol, timeframe, feed, onData, onDay }: { index: number; symbol: string; timeframe: Timeframe; feed: ChartFeed; onData: (data: CellData) => void; onDay: (day: string | null) => void }) {
+  const bin = useApp((s) => s.bin);
+  const { series, tape, clock } = useChartFeed(feed, symbol, timeframe, bin, `d${index}`);
+  const dayKey = clock ? formatEtDateKey(tradingDayOf(clock.now)) : "";
+  useEffect(() => {
+    onDay(dayKey || null);
+  }, [dayKey, onDay]);
+  useLayoutEffect(() => {
+    onData({ symbol, series, tape, clock });
+  }, [onData, symbol, series, tape, clock]);
+  return null;
 }

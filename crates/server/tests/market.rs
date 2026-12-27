@@ -1189,6 +1189,13 @@ async fn a_bracket_fills_its_entry_then_one_exit_and_cancels_the_other() {
     let (_, live) = get(&s.app, "/api/paper/trades?source=live").await;
     assert_eq!(live["trades"], json!([]));
 
+    // Only the owner's own clear empties the list; the account is not touched by it.
+    send(&mut ws, json!({"type":"paper.trades.clear"})).await;
+    let cleared = paper_state(&mut ws, |m| m["lastTradeId"] == 2).await;
+    assert_eq!(cleared["account"], flat["account"]);
+    let (_, past) = get(&s.app, "/api/paper/trades?source=replay").await;
+    assert_eq!((&past["lastId"], &past["trades"]), (&json!(2), &json!([])));
+
     // A bracket out of order is refused when modified, and the order stays as it was.
     send(&mut ws, json!({"type":"paper.reset"})).await;
     paper_state(&mut ws, |m| m["orders"].as_array().unwrap().is_empty()).await;

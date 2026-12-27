@@ -4,7 +4,7 @@ import { cn } from "@stockwatcher/chart-web/ui";
 import { useCallback, useEffect, useState } from "react";
 import type { ChartFeed } from "../feed/types.ts";
 import { getAppStore } from "../state/store.ts";
-import { ChartCell, type CellData, type CellLook } from "./ChartCell.tsx";
+import { ChartCell, DetachedData, type CellData, type CellLook } from "./ChartCell.tsx";
 import type { WindowRect } from "./chartWindowOpen.ts";
 import { DetachedCell } from "./DetachedCell.tsx";
 import { useChartWindows } from "./useChartWindows.ts";
@@ -45,7 +45,7 @@ export interface ChartGridProps {
   /** Practice: what the selected chart shows, for the replay bar and the tape. */
   onSelectedData?: (data: CellData) => void;
   /**
-   * Charts can move to their own windows (owner, 2026-12-21; the live dashboard): each header gets
+   * Charts can move to their own windows (owner, 2026-12-21; the practice page too since 2026-12-27): each header gets
    * the pop-out control and its drag-out, and a chart that is out leaves a placeholder in its cell.
    */
   detachable?: boolean;
@@ -119,7 +119,10 @@ export function ChartGrid({ kind, shown, feed, trading, fixture, onSearch, onDay
         <div key={i} className={cn("flex min-h-0 min-w-0 flex-col", panel.count === 3 && i === 2 && SPAN_THIRD)}>
           {windows.detached.includes(i) ? (
             // Out in its own window: the cell keeps its place (no reflow, no orphan) and waits.
-            <DetachedCell index={i} symbol={symbol} onShow={() => void windows.focus(i)} onBringBack={() => windows.bringBack(i)} />
+            <>
+              <DetachedCell index={i} symbol={symbol} onShow={() => void windows.focus(i)} onBringBack={() => windows.bringBack(i)} />
+              {onSelectedData && i === selected && <DetachedData index={i} timeframe={panel.slots[i]!.timeframe} symbol={symbol} feed={feed} onData={onSelectedData} onDay={onDay} />}
+            </>
           ) : (
           <ChartCell
             kind={kind}
