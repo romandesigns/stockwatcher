@@ -383,6 +383,10 @@ async fn serve(config: Config) -> std::io::Result<()> {
         );
     }
     let state = AppState::with_alerts(config.api_token.clone(), markets, settings, alerts);
+    state.set_sign_in(stockwatcher_server::signin::SignIn::new(
+        config.clerk_frontend_api.clone(),
+        Some(config.data_dir.join("auth")),
+    ));
     // The Insights page reads the same ledger back (GET /api/notices, crate::notices).
     state.set_notices_dir(notices_dir);
     // The Insights ticker page (crate::insights): the archive, the logs, its cache under DATA_DIR.

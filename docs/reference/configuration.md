@@ -16,6 +16,7 @@ Production (`~/apps/stockwatcher/.env` on the VPS, shared by the `server`, `arch
 | Variable | Default | Meaning |
 |---|---|---|
 | `STOCKWATCHER_API_TOKEN` | unset (auth off, logged as a warning) | ≥ 32 chars. Guards `/api/*` (not `/api/health`) and `/ws` (token in `hello`) |
+| `CLERK_FRONTEND_API` | unset (access token only) | Clerk's Frontend API origin (`https://…`, not a secret). Turns on email sign-in: `/api/auth/start` emails a code, `/api/auth/verify` trades it for a session token accepted wherever the access token is. Sessions: `DATA_DIR/auth/sessions.json` (hashes only), 90 days unused. Who may sign in is the user list in Clerk, whose sign-ups are restricted (`crates/server/src/signin.rs`) |
 | `PORT` | `8790` | HTTP port |
 | `HOST` | `127.0.0.1` | bind address; the image sets `0.0.0.0` |
 | `STATIC_DIR` | `./apps/web/dist` | the built web app the server serves |

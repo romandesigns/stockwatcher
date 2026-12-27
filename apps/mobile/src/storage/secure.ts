@@ -1,6 +1,7 @@
 import * as SecureStore from "expo-secure-store";
 
-// The server access token (STOCKWATCHER_API_TOKEN) lives only in the
+// What this phone signs in with (the session token from an email sign-in, or the
+// server access token STOCKWATCHER_API_TOKEN) lives only in the
 // platform keystore: Keychain on iOS, Keystore-backed storage on Android.
 // Never AsyncStorage, never a public build variable (docs/CONVENTIONS.md).
 

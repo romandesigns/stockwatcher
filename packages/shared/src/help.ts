@@ -940,6 +940,7 @@ const NAV: HelpItem[] = [
   { id: "nav-chevrons", section: "nav", name: "Arrows (chevrons)", meaning: "Open, close, go back or go on.", visual: icon("chevronDown", "dim"), states: [{ name: "Down / up", meaning: "Expand or collapse a list or panel.", visual: icon("chevronUp", "dim") }, { name: "Right", meaning: "Open the next level.", visual: icon("chevronRight", "dim") }, { name: "Left", meaning: "Back.", visual: icon("chevronLeft", "dim") }], where: "Panel headings, Settings and Insights.", action: "Tap it." },
   { id: "nav-check", section: "nav", name: "Check", meaning: "Selected, or sent.", visual: icon("check", "dim"), where: "Menus, filters and the notification log's Sent filter.", action: "Tap the item to select it." },
   { id: "nav-menu", section: "nav", name: "Menu / filter", meaning: "Opens a list's options or filter. Turns accent when a filter is changed.", visual: icon("menu", "dim"), where: "Panel headings (Highs), the Chart page, and the log's All filter.", action: "Tap to open." },
+  { id: "nav-sign-out", section: "nav", name: "Sign out", meaning: "Ends this browser's access to StockWatcher. Other devices stay signed in.", visual: icon("signOut", "dim"), where: "Settings → Sign-in on the web and desktop.", action: "Tap Sign out; your email and a code sign you back in." },
   { id: "nav-more", section: "nav", name: "More", meaning: "More actions for this item.", visual: icon("more", "dim"), where: "Alert rows, Ross rows and the replay controls.", action: "Tap for edit, pause, delete or more controls." },
 ];
 

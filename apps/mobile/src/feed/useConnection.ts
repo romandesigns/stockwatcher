@@ -16,6 +16,9 @@ export interface MobileConnection {
   signIn(token: string): void;
 }
 
+/** Every mounted connection: a sign-in on one tab reconnects the others too. */
+const mounted = new Set<() => void>();
+
 /**
  * A screen's connection to the server: the token from the keystore, the app store (the synced
  * cache and this phone's layout, so the screen opens with the last known state before the socket
@@ -30,6 +33,16 @@ export function useConnection(client: string, source: MarketSource, notices?: Ph
   const [status, setStatus] = useState<ConnectionStatus>("connecting");
   // Each sign-in restarts the connection with the new token.
   const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const again = () => {
+      setStatus("connecting");
+      setAttempt((n) => n + 1);
+    };
+    mounted.add(again);
+    return () => {
+      mounted.delete(again);
+    };
+  }, []);
   useEffect(() => {
     let feed: MobileFeed | null = null;
     let alive = true;
@@ -58,8 +71,7 @@ export function useConnection(client: string, source: MarketSource, notices?: Ph
     status,
     signIn: (t) => {
       void setAccessToken(t).then(() => {
-        setStatus("connecting");
-        setAttempt((n) => n + 1);
+        for (const again of mounted) again();
       });
     },
   };

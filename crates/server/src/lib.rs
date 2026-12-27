@@ -63,6 +63,7 @@ mod ross_audit;
 pub mod rw2_live;
 pub mod settings;
 pub mod shadow;
+pub mod signin;
 pub mod spread;
 pub mod symbols;
 pub mod tape;
@@ -85,7 +86,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::json;
 use tokio::sync::watch;
@@ -122,6 +123,7 @@ struct Inner {
     /// with the ledger that feeds it; idle (empty, silent) when never set.
     notice_feed: std::sync::OnceLock<notices::NoticeFeed>,
     insights: std::sync::OnceLock<insights::Insights>,
+    sign_in: std::sync::OnceLock<signin::SignIn>,
 }
 
 impl AppState {
@@ -165,6 +167,7 @@ impl AppState {
             notices_dir: std::sync::OnceLock::new(),
             notice_feed: std::sync::OnceLock::new(),
             insights: std::sync::OnceLock::new(),
+            sign_in: std::sync::OnceLock::new(),
         }))
     }
 
@@ -222,6 +225,24 @@ impl AppState {
 
     pub fn api_token(&self) -> Option<&str> {
         self.0.api_token.as_deref()
+    }
+
+    /// Email sign-in (crate::signin), set once at start. Without it only the access token works.
+    pub fn set_sign_in(&self, s: signin::SignIn) {
+        let _ = self.0.sign_in.set(s);
+    }
+
+    pub fn sign_in(&self) -> &signin::SignIn {
+        self.0.sign_in.get_or_init(signin::SignIn::off)
+    }
+
+    /// Whether a client come in with this token: the access token or a signed-in session.
+    /// Everyone may when the server has no access token (local dev).
+    pub fn authorized(&self, token: Option<&str>) -> bool {
+        let Some(expected) = self.api_token() else {
+            return true;
+        };
+        token.is_some_and(|t| auth::token_matches(expected, t) || self.sign_in().accepts(t))
     }
 
     pub fn shutdown_signal(&self) -> watch::Receiver<bool> {
@@ -344,8 +365,8 @@ fn desktop_cors() -> CorsLayer {
         .allow_origin(AllowOrigin::list(
             DESKTOP_ORIGINS.map(HeaderValue::from_static),
         ))
-        .allow_methods([axum::http::Method::GET])
-        .allow_headers([header::AUTHORIZATION])
+        .allow_methods([axum::http::Method::GET, axum::http::Method::POST])
+        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
 }
 
 /// The file whose exclusive lock marks a `DATA_DIR` as in use by a running server.
@@ -403,6 +424,12 @@ pub fn router(state: AppState, static_dir: &Path, data_dir: &Path) -> Router {
         ));
     let api = Router::new()
         .route("/health", get(health))
+        // Before anyone is signed in, so public; each limits itself (crate::signin).
+        .route("/auth", get(signin::methods))
+        .route("/auth/start", post(signin::start))
+        .route("/auth/verify", post(signin::verify))
+        .route("/auth/sign-out", post(signin::sign_out))
+        .layer(axum::extract::DefaultBodyLimit::max(4 * 1024))
         .merge(protected)
         .fallback(api_not_found)
         // Outside the auth layer, so a preflight (which carries no token) is answered here.

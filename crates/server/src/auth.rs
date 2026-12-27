@@ -1,5 +1,5 @@
 use axum::extract::{Request, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use subtle::ConstantTimeEq;
@@ -13,24 +13,24 @@ pub fn token_matches(expected: &str, provided: &str) -> bool {
     expected.as_bytes().ct_eq(provided.as_bytes()).into()
 }
 
-/// Guards `/api/*` routes other than `/api/health`. Pass-through when the
-/// server runs without a token.
-pub async fn require_bearer(State(state): State<AppState>, req: Request, next: Next) -> Response {
-    let Some(expected) = state.api_token() else {
-        return next.run(req).await;
-    };
-    let provided = req
-        .headers()
+pub fn bearer(headers: &HeaderMap) -> Option<&str> {
+    headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "));
-    match provided {
-        Some(p) if token_matches(expected, p) => next.run(req).await,
-        _ => (
-            StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Bearer")],
-            axum::Json(serde_json::json!({ "error": "unauthorized" })),
-        )
-            .into_response(),
+        .and_then(|v| v.strip_prefix("Bearer "))
+}
+
+/// Guards `/api/*` routes other than `/api/health` and `/api/auth`: the access token, or a session
+/// from an email sign-in (`crate::signin`). Pass-through when the
+/// server runs without a token.
+pub async fn require_bearer(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    if state.authorized(bearer(req.headers())) {
+        return next.run(req).await;
     }
+    (
+        StatusCode::UNAUTHORIZED,
+        [(header::WWW_AUTHENTICATE, "Bearer")],
+        axum::Json(serde_json::json!({ "error": "unauthorized" })),
+    )
+        .into_response()
 }

@@ -6,6 +6,7 @@ import { runnersNotifySection } from "../notify/runnersSection.tsx";
 import { tradingAccountSection } from "./tradingAccount.tsx";
 import { panelsSection } from "../dashboard/panelsSection.tsx";
 import { appearanceSection } from "../theme/appearanceSection.tsx";
+import { signedInSection } from "./signedIn.tsx";
 import { helpSection } from "../help/helpSection.tsx";
 
 /**
@@ -27,7 +28,7 @@ export function AppSettingsDialog() {
   const themePref = useApp((s) => s.themePref);
   const hiddenPanels = useApp((s) => s.hiddenPanels);
   const panelOrders = useApp((s) => s.panelOrders);
-  return <SettingsDialog open={open} onOpenChange={app.setSettingsOpen} persistKey="sw-settings" sections={[tradingAccountSection(liveAccount, brokerStatus, app.setLiveAccount, simulatorCash, app.setSimulatorCash, dailyLoss, app.setDailyLoss), runnersNotifySection(), panelsSection(hiddenPanels, app.setPanelShown, panelOrders, app.resetPanelOrder), chartSettingsSection(chartSettings, app.setChartSettings, indicators), drawingSettingsSection(drawingSettings, app.setDrawingSettings), appearanceSection(themePref, app.setThemePref), helpSection(() => app.setSettingsOpen(false))]} />;
+  return <SettingsDialog open={open} onOpenChange={app.setSettingsOpen} persistKey="sw-settings" sections={[tradingAccountSection(liveAccount, brokerStatus, app.setLiveAccount, simulatorCash, app.setSimulatorCash, dailyLoss, app.setDailyLoss), runnersNotifySection(), panelsSection(hiddenPanels, app.setPanelShown, panelOrders, app.resetPanelOrder), chartSettingsSection(chartSettings, app.setChartSettings, indicators), drawingSettingsSection(drawingSettings, app.setDrawingSettings), appearanceSection(themePref, app.setThemePref), signedInSection(), helpSection(() => app.setSettingsOpen(false))]} />;
 }
 
 /**

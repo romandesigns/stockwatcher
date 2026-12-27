@@ -410,7 +410,7 @@ use crate::market::{
     SnapshotError, SymbolsGuard,
 };
 use crate::settings::{SettingsError, SettingsOp, rejected_frame as settings_rejected};
-use crate::{AppState, COMMIT, Settings, VERSION, api, auth};
+use crate::{AppState, COMMIT, Settings, VERSION, api};
 use chart_engine::Timeframe;
 use market_events::Price;
 use paper_broker::wire::{CancelCommand, ModifyCommand, PlaceCommand};
@@ -1731,11 +1731,7 @@ async fn session(mut socket: WebSocket, state: AppState) {
         )
         .await;
     };
-    if let Some(expected) = state.api_token()
-        && !token
-            .as_deref()
-            .is_some_and(|t| auth::token_matches(expected, t))
-    {
+    if !state.authorized(token.as_deref()) {
         tracing::info!(client = client.as_deref(), "ws hello rejected: bad token");
         // 4401 mirrors HTTP 401 in the application close-code range.
         return fail(socket, "unauthorized", "invalid access token", 4401).await;

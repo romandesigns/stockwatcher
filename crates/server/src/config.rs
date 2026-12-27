@@ -13,6 +13,8 @@ pub struct Config {
     pub data_dir: PathBuf,
     /// None = auth off (local dev only; logged loudly at startup).
     pub api_token: Option<String>,
+    /// Clerk's Frontend API origin, for email sign-in (crate::signin). None = access token only.
+    pub clerk_frontend_api: Option<String>,
     /// Market data: provider mode, archive, replay and simulator settings.
     pub market: MarketConfig,
 }
@@ -51,6 +53,14 @@ impl Config {
             ));
         }
 
+        let clerk_frontend_api = var("CLERK_FRONTEND_API").map(|u| u.trim().to_owned());
+        if clerk_frontend_api
+            .as_ref()
+            .is_some_and(|u| !u.starts_with("https://"))
+        {
+            return Err("CLERK_FRONTEND_API must be an https:// origin".into());
+        }
+
         Ok(Self {
             host,
             port,
@@ -59,6 +69,7 @@ impl Config {
                 .into(),
             data_dir: var("DATA_DIR").unwrap_or_else(|| "./data".into()).into(),
             api_token,
+            clerk_frontend_api,
             market: MarketConfig::from_lookup(&get)?,
         })
     }

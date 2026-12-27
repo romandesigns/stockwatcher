@@ -1,5 +1,6 @@
 export * from "./protocol.ts";
 export * from "./http.ts";
+export * from "./signIn.ts";
 export * from "./ws.ts";
 export * from "./settingsSync.ts";
 export * from "./tickers/fuzzy.ts";

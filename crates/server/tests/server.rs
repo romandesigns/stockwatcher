@@ -185,6 +185,30 @@ async fn api_allows_the_desktop_origin_only() {
 }
 
 #[tokio::test]
+async fn sign_in_is_public_and_off_until_configured() {
+    let dir = site();
+    let a = app(dir.path(), Some(TOKEN));
+    let (status, body, _) = get(a.clone(), "/api/auth", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, r#"{"email":false}"#);
+    let post = |uri: &'static str, body: &'static str| {
+        Request::post(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let start = post("/api/auth/start", r#"{"email":"me@example.com"}"#);
+    let res = a.clone().oneshot(start).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let verify = post("/api/auth/verify", r#"{"flow":"x","code":"123456"}"#);
+    let res = a.clone().oneshot(verify).await.unwrap();
+    assert_eq!(res.status(), StatusCode::GONE);
+    // Something shaped like a session is not one.
+    let (status, _, _) = get(a, "/api/version", Some("sws_0123456789abcdef")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn unknown_api_route_is_json_404_not_the_spa() {
     let dir = site();
     let (status, body, _) = get(app(dir.path(), None), "/api/nope", None).await;
