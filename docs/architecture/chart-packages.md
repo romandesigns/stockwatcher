@@ -13,7 +13,9 @@ The reference for a screen with several charts. Web `apps/web/src/dashboard/`, p
   (app-state `panels.practice`, the dashboard's actions), never the dashboard's. Every chart reads
   the page's replay connection, so the one replay clock drives them all and a seek resnapshots
   every slot (`crates/server/tests/market.rs` `a_seek_resyncs_every_chart_slot_on_the_replay_clock`).
-  The replay bar, the header quote and Time & sales follow the selected chart through
+  The replay controls (web: `ReplayPlayer` in the header, a "Practice" button while stopped and the
+  player while running, both opening the dialog that holds everything; phone: its compact bar), the
+  header quote and Time & sales follow the selected chart through
   chart-core `selectedChart.ts` (the page holds no chart slot of its own). The phone shows the
   selected chart (cover screen) or it and a neighbour (unfolded; app-state `visibleSlots`), with a
   switcher of the panel's tickers when more are in it.
@@ -382,7 +384,7 @@ the packages (both renderers) rather than to the screen.
 | Chart types | candles, hollow, bars, Heikin-Ashi (display only: price label, readout and orders use real prices), line, area, baseline | `chartTypes.ts` |
 | Price scale | linear (price), linear (%), logarithmic; manual price range by dragging the axis | `scale.ts`, `PriceAxisMenu` |
 | Zoom | auto stretch, presets 25 / 50 / 100 % of the trading day, pinch/wheel/drag pan with momentum | `chartSettings.ts`, `gestures.ts` |
-| Show | extended hours, volume, grid, extended-hours shading, session breaks, high/low labels; visibility of indicators, drawings, orders | `chartSettings.ts` |
+| Show | extended hours, volume, grid, market session colours, session breaks, high/low labels; visibility of indicators, drawings, orders | `chartSettings.ts` |
 | Indicators | SMA, EMA, session VWAP, Bollinger, RSI (Wilder), MACD; at most 3 overlays + 2 panes (colour-validated slots). Computed by the server when it advertises `indicators.v1` (2026-10-31): the host sends the chart's `indicatorDemand` on `chart.subscribe` / `chart.indicators.set`, `ChartStore` keeps the pushed values (`getIndicators`) and `serverIndicators.ts`' `serverIndicatorResults` joins them onto the shown slots. The client computes none: the TS math (`computeIndicators` and the six formulas) is in `indicatorMath.ts`, outside the package's exports, only for the Rust parity fixtures and tests; a server without the feature gets no lines and a "needs a server update" note. The phone asks for the newest 1500 bars (`limit`, `indicators.limit.v1`) until zoomed out past them | `indicators.ts`, `serverIndicators.ts`, `store.ts` |
 | Drawings | trend, ray, horizontal, vertical, rectangle, Long and Short position plans; a measure tool (not stored; also Shift+drag on the web); per-symbol undo/redo; colours | `drawings.ts`, `position.ts`, `toolbox.ts` |
 | Levels (layers) | session volume profile, halts, LULD bands, premarket high/low, day range, open, opening range, previous close, supply/demand zones, fills. The key levels, opening ranges and zones are computed by the server when it advertises `levels.v1` / `zones.v1` (2026-10-31): the host asks with `levels` / `zones` (the zones layer on, in `indicatorDemand`), `ChartStore` keeps the pushed `chart.levels` / `chart.zones` and the chart draws them (`serverKeyLevels`); `keyLevels`, `openingRanges` and `autoZones` are only the fallback for an older server and the fixture feed | `levels.ts`, `autoZones.ts`, `store.ts` |

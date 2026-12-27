@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { computeChartModel, type ChartState } from "./layout.ts";
 import { levelTagAt, levelTags, layoutContext, type KeyLevel } from "./levels.ts";
-import { oddsCard, scaleAlpha, sideOf } from "./levelOdds.ts";
+import { LEVEL_TAG_ALPHA, oddsCard, scaleAlpha, sideOf } from "./levelOdds.ts";
 import { buildSlots, defaultViewport } from "./scale.ts";
-import { DEFAULT_CHART_THEME } from "./theme.ts";
+import { DEFAULT_CHART_THEME, withAlpha } from "./theme.ts";
 import { fixtureSnapshot } from "./testFixture.ts";
 import type { LevelOddsTable, LuldPoint, VolumeWall } from "./types.ts";
 
@@ -41,6 +41,16 @@ describe("level odds on the chart", () => {
   ];
   const ctx = { levels, luld, walls, halts: [], fills: [], now: null };
 
+  test("tags: one hue per family, see-through so the forming candles show (owner, 2026-12-27)", () => {
+    const list = layoutContext(model, { ...ctx, odds: ODDS }, DEFAULT_CHART_THEME);
+    const hue = (tag: string) => list.find((p) => p.kind === "text" && p.text.includes(tag)) as { fill?: string } | undefined;
+    expect(hue("HOD")?.fill).toBe(DEFAULT_CHART_THEME.text);
+    expect(hue("PDC")?.fill).toBe(scaleAlpha(DEFAULT_CHART_THEME.levelPrev, 0.7));
+    const solid = list.filter((p) => p.kind === "rect" && p.layer === "axes" && p.fill === DEFAULT_CHART_THEME.crosshairLabelBg);
+    expect(solid).toEqual([]);
+    expect(list.some((p) => p.kind === "rect" && p.layer === "axes" && p.fill === withAlpha(DEFAULT_CHART_THEME.crosshairLabelBg, LEVEL_TAG_ALPHA))).toBe(true);
+  });
+
   test("without odds every line draws exactly as before", () => {
     const plain = layoutContext(model, { ...ctx, walls: [] }, DEFAULT_CHART_THEME);
     const withNull = layoutContext(model, { ...ctx, walls: [], odds: null }, DEFAULT_CHART_THEME);
@@ -54,9 +64,10 @@ describe("level odds on the chart", () => {
     const lineAt = (l: typeof list, stroke: string) => l.filter((p) => p.kind === "line" && p.stroke === stroke);
     // The previous close is weak: its line moves to a fainter stroke; the high of day (never
     // measured) keeps its own.
-    expect(lineAt(plain, DEFAULT_CHART_THEME.level).length).toBe(1);
-    expect(lineAt(list, DEFAULT_CHART_THEME.level).length).toBe(0);
-    expect(lineAt(list, scaleAlpha(DEFAULT_CHART_THEME.level, 0.5)).length).toBe(1);
+    const prev = withAlpha(DEFAULT_CHART_THEME.levelPrev, 0.45);
+    expect(lineAt(plain, prev).length).toBe(1);
+    expect(lineAt(list, prev).length).toBe(0);
+    expect(lineAt(list, scaleAlpha(prev, 0.5)).length).toBe(1);
     expect(lineAt(list, DEFAULT_CHART_THEME.levelStrong).length).toBe(1);
     // LULD: the band in force is heavier, and each tag carries a glyph (paths on the axes layer).
     expect(list.some((p) => p.kind === "line" && p.stroke === DEFAULT_CHART_THEME.luld && p.lineWidth === 2)).toBe(true);

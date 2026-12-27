@@ -13,7 +13,7 @@ export { QuickAlertCard, type QuickAlertCardProps, type QuickAlertDraft } from "
 export { HoldRing, type HoldRingProps } from "./HoldRing.tsx";
 export { PriceAxisMenu, PRICE_SCALE_LABELS, type PriceAxisMenuProps } from "./PriceAxisMenu.tsx";
 export { CandleInspector, type CandleInspectorProps } from "./CandleInspector.tsx";
-export { ReplayBar, type ReplayBarProps } from "./ReplayBar.tsx";
+export { ReplayPlayer, useReplayStopped, type ReplayPlayerProps } from "./ReplayPlayer.tsx";
 export { ReplayScrubber, type ReplayScrubberProps } from "./ReplayScrubber.tsx";
 export { Tape, type TapeProps } from "./Tape.tsx";
 export { TimeframeSelector, type TimeframeSelectorProps } from "./TimeframeSelector.tsx";

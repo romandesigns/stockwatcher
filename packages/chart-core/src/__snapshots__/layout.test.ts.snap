@@ -3,6 +3,15 @@
 exports[`layout display list snapshot for the fixture 1`] = `
 [
   {
+    "fill": "shadeRegular",
+    "h": 278,
+    "kind": "rect",
+    "layer": "background",
+    "w": 347,
+    "x": 0,
+    "y": 0,
+  },
+  {
     "kind": "line",
     "layer": "grid",
     "lineWidth": 1,
@@ -1093,4 +1102,3 @@ exports[`profile layout standalone profile marks POC and value area 1`] = `
   },
 ]
 `;
-

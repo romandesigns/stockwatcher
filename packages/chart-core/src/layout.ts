@@ -510,23 +510,25 @@ export function layoutChart(model: ChartModel, state: ChartState, theme: ChartTh
   // 1d / 1w: no extended sessions to shade, a "day break" before every bar, nor a countdown.
   const daily = isDailyTimeframe(state.timeframe);
 
-  // Session shading: one faint band per run of consecutive slots outside regular hours, over the
-  // price and volume panes, behind everything (gaps take their session from their start).
-  // The settings' "Highlight extended hours" switch turns it off.
+  // Session shading: one faint band per run of consecutive slots of one session, over the price and
+  // volume panes, behind everything (gaps take their session from their start). Each session has its
+  // own colour, regular hours included (owner, 2026-12-27), the replay timeline's three much dimmer.
+  // A chart of regular hours only has nothing to tell apart and stays plain. The settings' "Market
+  // session colours" switch turns it off.
   if (style.sessionShading !== false && !daily) {
     const bottom = (g.volume ?? g.plot).y + (g.volume ?? g.plot).h;
-    const shade = { pre: theme.shadePre, after: theme.shadeAfter, overnight: theme.shadeOvernight } as const;
+    const shade = { pre: theme.shadePre, regular: state.extendedHours === false ? null : theme.shadeRegular, after: theme.shadeAfter, overnight: theme.shadeOvernight } as const;
     let runStart = -1;
     let runKind: keyof typeof shade | null = null;
     const flush = (end: number) => {
       if (runKind === null || runStart < 0) return;
       const x0 = Math.max(g.plot.x, slotX(ix, runStart) - ix.barSpacing / 2);
       const x1 = Math.min(g.plot.x + g.plot.w, slotX(ix, end) + ix.barSpacing / 2);
-      if (x1 > x0) out.push({ kind: "rect", x: x0, y: g.plot.y, w: x1 - x0, h: bottom - g.plot.y, fill: shade[runKind], layer: "background" });
+      const fill = shade[runKind];
+      if (fill && x1 > x0) out.push({ kind: "rect", x: x0, y: g.plot.y, w: x1 - x0, h: bottom - g.plot.y, fill, layer: "background" });
     };
     for (let i = ix.from; i <= ix.to; i++) {
-      const s = sessionAt(slots[i]!.t, state.sessions);
-      const kind = s === "regular" ? null : s;
+      const kind = sessionAt(slots[i]!.t, state.sessions);
       if (kind !== runKind) {
         flush(i - 1);
         runKind = kind;

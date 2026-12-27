@@ -81,6 +81,16 @@
   --chart-session-overnight: var(--bg-row);
   --chart-session-text: var(--text-dim);
   --chart-session-text-strong: var(--text);
+
+  /* The three market sessions (owner, 2026-12-27): a band behind the replay timeline, and its
+     line or dot. The charts' own much fainter ones are chart-core theme.ts shade*. Orange is left
+     out on purpose: on a timeline it means an alert. */
+  --session-pre: #173746;
+  --session-regular: #1f4033;
+  --session-after: #3a2a52;
+  --session-pre-line: #3f8199;
+  --session-regular-line: #4a9474;
+  --session-after-line: #8460b5;
 }
 
 /* Light (the visual-rows canvas's proposal, approved 2026-12-06): the page a soft grey, panels
@@ -110,6 +120,13 @@
   --flame: #e0661a;
   --critical: #d1453b;
   --critical-bg: rgb(209 69 59 / 0.12);
+
+  --session-pre: #c5e0ec;
+  --session-regular: #c9e6d8;
+  --session-after: #ddd0f0;
+  --session-pre-line: #3a86a3;
+  --session-regular-line: #3b8f6b;
+  --session-after-line: #8059b8;
 }
 
 /* A theme switch crossfades surfaces and text for a moment (src/theme/theme.ts adds the class),
@@ -158,6 +175,12 @@
   --color-critical: var(--critical);
   --color-critical-bg: var(--critical-bg);
   --color-text-faint: var(--text-faint);
+  --color-session-pre: var(--session-pre);
+  --color-session-regular: var(--session-regular);
+  --color-session-after: var(--session-after);
+  --color-session-pre-line: var(--session-pre-line);
+  --color-session-regular-line: var(--session-regular-line);
+  --color-session-after-line: var(--session-after-line);
   --color-bg-row: var(--bg-row);
   --color-bg-panel: var(--bg-panel);
   --color-bg-raised: var(--bg-raised);

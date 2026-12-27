@@ -1,37 +1,21 @@
 import type { PaperState } from "@stockwatcher/chart-core";
 import { Icon } from "@stockwatcher/chart-web";
-import { cn, Popover, PopoverContent, PopoverTrigger, Tip, TOUCH_HIT } from "@stockwatcher/chart-web/ui";
+import { Button, cn, Popover, PopoverContent, PopoverTrigger, Tip } from "@stockwatcher/chart-web/ui";
 import type { OffPanel } from "./offPanels.ts";
 import { money } from "./money.ts";
 
 /**
- * The practice page's marker (owner, 2026-11-23: it must never be mistaken for live): the replay
- * mark and "Practice · <day>", in the quiet neutral chip the source chips use for replay. Never
- * the accent, which stays for the page's one primary action (60/30/10). It opens a short note on
- * what practice is and which live panels it does not have yet. "Practice" always reads in full;
- * the day joins it short from 1100 px and long from 1440 px (the replay bar always shows it).
+ * What practice is and which live panels it does not have yet, behind a small button in the replay
+ * dialog. The header's own marker is the replay player (chart-web ReplayPlayer): it says Practice
+ * and the day, and never looks like live.
  */
-export function PracticeBadge({ day, dayShort, off, className }: { day: string | null; dayShort: string | null; off: readonly OffPanel[]; className?: string }) {
+export function AboutPractice({ day, off }: { day: string | null; off: readonly OffPanel[] }) {
   return (
     <Popover>
-      <PopoverTrigger
-        aria-label={`Practice${day ? `, ${day}` : ""}: replay, not live. About practice`}
-        className={cn(
-          "relative inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-card px-2.5 text-xs font-semibold text-muted-foreground outline-none transition-colors hover:bg-bg-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-popup-open:bg-bg-row pointer-coarse:h-9 [&_svg]:size-3.5 [&_svg]:shrink-0",
-          TOUCH_HIT,
-          className,
-        )}
-      >
-        <Icon name="replay" />
-        <span className="shrink-0">Practice</span>
-        {day && (
-          <>
-            <span className="hidden min-[1100px]:max-[1439px]:inline">· {dayShort ?? day}</span>
-            <span className="hidden min-[1440px]:inline">· {day}</span>
-          </>
-        )}
+      <PopoverTrigger render={<Button variant="ghost" size="icon" aria-label="About practice" className="text-muted-foreground" />}>
+        <Icon name="help" />
       </PopoverTrigger>
-      <PopoverContent side="bottom" align="start" className="w-72">
+      <PopoverContent side="bottom" align="end" className="w-72">
         <div className="flex flex-col gap-2 text-xs">
           <p className="m-0 text-sm font-semibold text-foreground">Practice{day ? ` · ${day}` : ""}</p>
           <p className="m-0 text-muted-foreground">A recorded day on the replay clock, with a simulated account that starts flat on every seek or day switch. Nothing on this page is live market data.</p>

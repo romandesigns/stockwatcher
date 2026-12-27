@@ -108,6 +108,7 @@ export type IconName =
   | "alertPrev"
   | "alertNext"
   | "toLatest"
+  | "stop"
   | "chevronDown"
   | "chevronUp"
   | "chevronRight"
@@ -222,6 +223,7 @@ export const ICONS: Readonly<Record<IconName, IconDef>> = {
   toLatest: icon([S("M2.5 8h9"), P("M8 4.5 11.5 8 8 11.5M13.5 3.5v9")], 1.6),
 
   // Affordances: a caret with a soft wedge inside it; the check's long stroke primary, its short leg secondary.
+  stop: icon([S("M4.5 4.5h7v7h-7z", { paint: "fill" }), P("M4.5 4.5h7v7h-7z")], 1.4),
   chevronDown: icon([S("M3.2 5.6 8 10.4 12.8 5.6z", { paint: "fill" }), P("M3.2 5.6 8 10.4 12.8 5.6")], 2.4),
   // chevronDown turned over: the Favorites panel's move-up.
   chevronUp: icon([S("M3.2 10.4 8 5.6 12.8 10.4z", { paint: "fill" }), P("M3.2 10.4 8 5.6 12.8 10.4")], 2.4),

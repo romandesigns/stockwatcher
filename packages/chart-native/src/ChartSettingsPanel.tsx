@@ -36,7 +36,7 @@ const SHOW: readonly { key: Switch; name: string; description: string }[] = [
   { key: "extendedHours", name: "Extended hours", description: "Pre-market, after-hours and overnight candles" },
   { key: "volume", name: "Volume", description: "Volume bars under the price" },
   { key: "grid", name: "Grid lines", description: "Horizontal lines at the price labels" },
-  { key: "sessionShading", name: "Highlight extended hours", description: "Shade candles outside 09:30–16:00" },
+  { key: "sessionShading", name: "Market session colours", description: "Pre-market blue, regular green, after hours purple" },
   { key: "sessionBreaks", name: "Session breaks", description: "A dashed line where each day starts" },
   { key: "highLow", name: "High / low labels", description: "Mark the highest and lowest price on screen" },
   { key: "indicatorLegend", name: "Indicator values", description: "The line of indicator names and values at the top left" },

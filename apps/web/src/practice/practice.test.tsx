@@ -6,7 +6,7 @@ import type { PaperState } from "@stockwatcher/chart-core";
 import { renderToStaticMarkup } from "react-dom/server";
 import { DASHBOARD_SOURCE } from "../pages/DashboardPage.tsx";
 import { offPanels } from "./offPanels.ts";
-import { PaperSummary, PracticeBadge } from "./PracticeMarker.tsx";
+import { AboutPractice, PaperSummary } from "./PracticeMarker.tsx";
 import { showPracticeToast } from "./practiceToasts.ts";
 
 // The practice page (replay parity plan Phase 1, owner 2026-11-23) and the rule beside it: the
@@ -44,12 +44,11 @@ describe("the practice page's charts (owner, 2026-12-05)", () => {
   });
 });
 
-describe("the practice marker", () => {
-  test("says Practice and the day, and what is not in practice yet", () => {
-    const html = renderToStaticMarkup(<PracticeBadge day="Thu, Oct 15" dayShort="Oct 15" off={[{ id: "hod", label: "HOD Momentum" }]} />);
-    expect(html).toContain("Practice");
-    expect(html).toContain("Thu, Oct 15");
-    expect(html).toContain("replay, not live");
+describe("the practice note", () => {
+  // The marker itself (Practice, the day, "replay, not live") is the header's ReplayPlayer.
+  test("explains practice behind a named button", () => {
+    const html = renderToStaticMarkup(<AboutPractice day="Thu, Oct 15" off={[{ id: "hod", label: "HOD Momentum" }]} />);
+    expect(html).toContain('aria-label="About practice"');
   });
 
   test("HOD Momentum and News pending are listed only once their replay snapshot says they are off", () => {

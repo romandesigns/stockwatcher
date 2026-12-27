@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createAppStore } from "@stockwatcher/app-state";
 import { currentReplayDay, parseReplayDayState, replayDayOptions, sessionBands, type ChartMessage, type Clock } from "@stockwatcher/chart-core";
-import { ReplayBar } from "@stockwatcher/chart-web";
+import { ReplayPlayer } from "@stockwatcher/chart-web";
 import { createSettingsSync } from "@stockwatcher/shared";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServerFeed } from "./serverFeed.ts";
@@ -80,11 +80,14 @@ function openFeed() {
   return { feed, socket };
 }
 
-/** The replay bar as App.tsx renders it (days from /api/replay/state, the clock from the socket). */
+/** The replay player as App.tsx renders it (days from /api/replay/state, the clock from the socket). */
 function replayBar(clock: Clock | null, pendingDay: string | null = null, state = parseReplayDayState(dayState)) {
   return renderToStaticMarkup(
-    <ReplayBar
-      layout="desktop"
+    <ReplayPlayer
+      stopped={false}
+      onStop={() => {}}
+      open={false}
+      onOpenChange={() => {}}
       clock={clock}
       onPlayPause={() => {}}
       onSpeedChange={() => {}}
@@ -112,9 +115,8 @@ describe("replay practice: a page opened while the replay builds (owner, 2026-10
   });
 
   test("date: the day menu appears when the rebuild's clock arrives, and a pick goes to the server", () => {
-    // Before the clock: the bar says so, and there is nothing to pick yet.
-    expect(replayBar(null)).toContain("Clock not started");
-    expect(replayBar(null)).not.toContain("Replay day");
+    // Before the clock: the player says so.
+    expect(replayBar(null)).toContain("--:--:--");
 
     const { feed, socket } = openFeed();
     let clock = null as Clock | null;
@@ -125,7 +127,6 @@ describe("replay practice: a page opened while the replay builds (owner, 2026-10
     socket.receive({ type: "replay.clock", clock: CLOCK });
     expect(clock).toEqual(CLOCK);
     const html = replayBar(clock);
-    expect(html).toContain('aria-label="Replay day Friday, October 23, 2026, change"');
     expect(html).toContain("Oct 23");
 
     // Picking Thursday sends exactly the server's day control.
@@ -136,11 +137,10 @@ describe("replay practice: a page opened while the replay builds (owner, 2026-10
     // showing the old day as if the pick had been ignored.
     const loading = replayBar(clock, "2026-10-22");
     expect(loading).toContain("Loading Oct 22…");
-    expect(loading).toContain("loading Oct 22");
     // Done: the server names the new day and the label is the menu again.
     const after = replayBar({ ...CLOCK, now: CLOCK.now - 86_400_000 }, "2026-10-22", parseReplayDayState({ ...dayState, day: "2026-10-22" }));
     expect(after).not.toContain("Loading");
-    expect(after).toContain('aria-label="Replay day Thursday, October 22, 2026, change"');
+    expect(after).toContain("Oct 22");
     off();
   });
 

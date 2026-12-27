@@ -10,7 +10,7 @@ import { lowerBound } from "./store.ts";
 import { formatEtDateKey, formatEtTime, sessionBands, sessionOf, tradingDayOf, type EtDate } from "./time.ts";
 import type { FillAudit, OrderRole, OrderSide } from "./trading.ts";
 import type { ChartLevels, Halt, LevelOddsTable, LuldPoint, OddsLevelId, SessionRef, VolumeWall } from "./types.ts";
-import { GLYPH_TAG_PX, WEAK_LEVEL_ALPHA, layoutGlyph, layoutVolumeWalls, luldTags, oddsOf, reservedRects, scaleAlpha, sideOf, stepLeft, wallTags, type LevelTag, type LuldTag, type TagRect } from "./levelOdds.ts";
+import { LEVEL_TAG_ALPHA, GLYPH_TAG_PX, WEAK_LEVEL_ALPHA, layoutGlyph, layoutVolumeWalls, luldTags, oddsOf, reservedRects, scaleAlpha, sideOf, stepLeft, wallTags, type LevelTag, type LuldTag, type TagRect } from "./levelOdds.ts";
 import { LEVEL_LABELS } from "./levelLabels.ts";
 
 // Context layers for small-cap day trading (owner, 2026-10-17): the levels
@@ -595,7 +595,7 @@ export function layoutLuld(model: ChartModel, luld: readonly LuldPoint[], theme:
   const fs = model.options.fontSize;
   for (const t of luldTags(model, luld, !!odds)) {
     const glyph = oddsOf(odds, t.id)?.glyph;
-    out.push({ kind: "rect", x: t.x, y: t.y, w: t.w, h: t.h, radius: 3, fill: theme.crosshairLabelBg, layer: "axes" });
+    out.push({ kind: "rect", x: t.x, y: t.y, w: t.w, h: t.h, radius: 3, fill: withAlpha(theme.crosshairLabelBg, LEVEL_TAG_ALPHA), layer: "axes" });
     if (glyph) out.push(...layoutGlyph(glyph, t.id === "luldDown", t.x + 5, t.y + t.h / 2, theme.luldText));
     const tx = glyph ? t.x + GLYPH_TAG_PX + (t.w - GLYPH_TAG_PX) / 2 : t.x + t.w / 2;
     out.push({ kind: "text", x: tx, y: t.y + t.h / 2, text: t.text, fill: theme.luldText, fontSize: fs, fontFamily: theme.fontMono, fontWeight: 600, align: "center", baseline: "middle", layer: "axes" });
@@ -725,6 +725,25 @@ const lastCandleClose = (model: ChartModel): number | null => {
   return null;
 };
 
+/** A key level's own colour: one hue per family (displayList.ts levelPre). */
+function levelHue(id: KeyLevelId, theme: ChartTheme): string {
+  switch (id) {
+    case "pmHigh":
+    case "pmLow":
+      return theme.levelPre;
+    case "open":
+      return theme.levelOpen;
+    case "prevHigh":
+    case "prevClose":
+      return theme.levelPrev;
+    case "hod":
+    case "lod":
+      return theme.text;
+    case "round":
+      return theme.textDim;
+  }
+}
+
 /**
  * Key levels as quiet dashed lines with a tag at the right end (placeKeyLevels: tags never
  * overlap each other, the LULD tags or the host's controls). `luld` is the LULD series drawn
@@ -746,16 +765,17 @@ export function layoutKeyLevels(model: ChartModel, levels: readonly KeyLevel[], 
   for (const { level: l, y, tag } of placed) {
     const strong = l.id === "hod" || l.id === "lod";
     const k = weak(l) || l.id === "round" ? WEAK_LEVEL_ALPHA : 1;
-    const stroke = strong ? theme.levelStrong : theme.level;
+    const hue = levelHue(l.id, theme);
+    const stroke = strong ? theme.levelStrong : l.id === "round" ? theme.level : withAlpha(hue, 0.45);
     out.push({ kind: "line", x1: plot.x, y1: y, x2: plot.x + plot.w, y2: y, stroke: k === 1 ? stroke : scaleAlpha(stroke, k), lineWidth: 1, dash: strong ? [6, 3] : [2, 3], layer: "grid" });
     if (!tag) continue;
-    const fill = strong ? theme.text : theme.textDim;
-    out.push({ kind: "rect", x: tag.x, y: tag.y, w: tag.w, h: tag.h, radius: 3, fill: withAlpha(theme.crosshairLabelBg, 0.92), layer: "axes" });
+    const fill = hue;
+    out.push({ kind: "rect", x: tag.x, y: tag.y, w: tag.w, h: tag.h, radius: 3, fill: withAlpha(theme.crosshairLabelBg, LEVEL_TAG_ALPHA), layer: "axes" });
     out.push({ kind: "text", x: tag.x + 5, y: tag.y + tag.h / 2, text: tag.text, fill: k === 1 ? fill : scaleAlpha(fill, 0.7), fontSize: fs, fontFamily: theme.fontMono, fontWeight: 500, align: "left", baseline: "middle", layer: "axes" });
   }
   for (const e of edges) {
-    out.push({ kind: "rect", x: e.x, y: e.y, w: e.w, h: e.h, radius: 3, fill: withAlpha(theme.crosshairLabelBg, 0.92), layer: "axes" });
-    out.push({ kind: "text", x: e.x + 5, y: e.y + e.h / 2, text: e.text, fill: theme.textDim, fontSize: fs, fontFamily: theme.fontMono, fontWeight: 500, align: "left", baseline: "middle", layer: "axes" });
+    out.push({ kind: "rect", x: e.x, y: e.y, w: e.w, h: e.h, radius: 3, fill: withAlpha(theme.crosshairLabelBg, LEVEL_TAG_ALPHA), layer: "axes" });
+    out.push({ kind: "text", x: e.x + 5, y: e.y + e.h / 2, text: e.text, fill: levelHue(e.level.id, theme), fontSize: fs, fontFamily: theme.fontMono, fontWeight: 500, align: "left", baseline: "middle", layer: "axes" });
   }
   return out;
 }

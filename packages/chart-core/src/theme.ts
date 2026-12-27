@@ -68,6 +68,10 @@ export const DEFAULT_CHART_THEME: ChartTheme = {
   luldText: "#e0a63a",
   level: "rgba(152, 162, 174, 0.45)",
   levelStrong: "rgba(228, 232, 237, 0.55)",
+  // Premarket is the premarket session's blue; none of them is a candle colour or LULD's amber.
+  levelPre: "#6cc0e5",
+  levelOpen: "#5fd0bd",
+  levelPrev: "#e08fc4",
   // --text-dim at 8 %: on --bg (#0f1216) a lift of about 9 RGB steps, the same order as the
   // overnight shading, so it reads as a region and never as a candle-coloured block.
   openingRange: "rgba(152, 162, 174, 0.08)",
@@ -79,8 +83,12 @@ export const DEFAULT_CHART_THEME: ChartTheme = {
   volumeWall: "rgba(152, 162, 174, 0.13)",
   // Barely there: enough to see where the session changes, never enough to compete with candles.
   // Halved again (owner, 2026-12-25: "reduce their opacity"): was 0.045 / 0.07.
-  shadePre: "rgba(139, 156, 255, 0.025)",
-  shadeAfter: "rgba(139, 156, 255, 0.025)",
+  // One colour per session since 2026-12-27 (owner: the replay timeline's colours on the charts,
+  // "dim them a whole bunch so they don't become distracting"): blue, green, purple. Regular hours
+  // are most of a chart and share the up candles' hue, so theirs is the faintest.
+  shadePre: "rgba(72, 168, 208, 0.07)",
+  shadeRegular: "rgba(74, 190, 140, 0.035)",
+  shadeAfter: "rgba(160, 110, 230, 0.075)",
   shadeOvernight: "rgba(152, 162, 174, 0.035)",
   fontSans: '"Geist Variable", ui-sans-serif, system-ui, sans-serif',
   fontMono: '"Geist Mono Variable", ui-monospace, "Cascadia Code", "SF Mono", monospace',
@@ -150,12 +158,16 @@ export const LIGHT_CHART_THEME: ChartTheme = {
   luldText: "#b7791f",
   level: "rgba(85, 96, 108, 0.45)",
   levelStrong: "rgba(21, 26, 32, 0.55)",
+  levelPre: "#1a6d92",
+  levelOpen: "#0f6f62",
+  levelPrev: "#a03a7d",
   openingRange: "rgba(85, 96, 108, 0.08)",
   volumeShelf: "rgba(85, 96, 108, 0.07)",
   volumeWall: "rgba(85, 96, 108, 0.12)",
   // Halved with the dark theme (owner, 2026-12-25): was 0.05 / 0.07.
-  shadePre: "rgba(79, 95, 214, 0.025)",
-  shadeAfter: "rgba(79, 95, 214, 0.025)",
+  shadePre: "rgba(20, 120, 170, 0.07)",
+  shadeRegular: "rgba(20, 140, 90, 0.04)",
+  shadeAfter: "rgba(120, 70, 190, 0.07)",
   shadeOvernight: "rgba(85, 96, 108, 0.035)",
 };
 

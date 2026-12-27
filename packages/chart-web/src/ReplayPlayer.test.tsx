@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { etToUtc, sessionBands, type Clock, type ReplayAlert, type ReplayBarLayout } from "@stockwatcher/chart-core";
+import { alertDots, alertsForSymbol, etToUtc, scrubberSegments, scrubberSpan, sessionBands, type Clock, type ReplayAlert } from "@stockwatcher/chart-core";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ReplayBar, type ReplayBarProps } from "./ReplayBar.tsx";
+import { Dialog } from "./ui/dialog.tsx";
+import { ReplayControls, ReplayPlayer, type ReplayPlayerProps } from "./ReplayPlayer.tsx";
 
-// The replay bar, "B · Two-tier scrubber" (owner-approved 2026-10-24). The maths is tested in
-// chart-core replayBar.test.ts; these check what the markup exposes: the three arrangements, the
-// speed segments, the jumps' enabled state and names, the alert dots and the slider.
+// The replay's controls in the page header (owner, 2026-12-27). The maths is tested in chart-core
+// replayBar.test.ts; these check what the markup exposes: the one spot that is a button while
+// stopped and the player while running, and everything the dialog holds.
 
 const bands = sessionBands({ year: 2026, month: 10, day: 23 });
 const at = (h: number, m = 0, s = 0) => etToUtc(2026, 10, 23, h, m, s);
@@ -16,77 +17,88 @@ const alerts: ReplayAlert[] = [
   { t: at(10, 0), kind: "r2", symbol: "XXII" },
 ];
 
-function render(p: Partial<ReplayBarProps> = {}, layout: ReplayBarLayout = "desktop") {
+const base: ReplayPlayerProps = { clock, onPlayPause: () => {}, onSpeedChange: () => {}, onSeek: () => {}, bands, candles: [{ t: at(9, 31), v: 1000 }], symbol: "LABT", price: "0.9100", onTickerClick: () => {}, alerts, day: "2026-10-23", stopped: false, onStop: () => {}, open: false, onOpenChange: () => {} };
+
+/** The header's spot. */
+const header = (p: Partial<ReplayPlayerProps> = {}) => renderToStaticMarkup(<ReplayPlayer {...base} {...p} />);
+
+/** The dialog's contents, as ReplayPlayer passes them (a portal does not render to a string). */
+function render(p: Partial<ReplayPlayerProps> = {}) {
+  const all = { ...base, ...p };
+  const span = scrubberSpan(all.bands);
   return renderToStaticMarkup(
-    <ReplayBar layout={layout} clock={clock} onPlayPause={() => {}} onSpeedChange={() => {}} onSeek={() => {}} bands={bands} candles={[{ t: at(9, 31), v: 1000 }]} symbol="LABT" price="0.9100" onTickerClick={() => {}} alerts={alerts} {...p} />,
+    <Dialog open>
+      <ReplayControls {...all} span={span} segments={scrubberSegments(all.bands)} dots={span ? alertDots(alertsForSymbol(all.alerts ?? [], all.symbol), span) : []} controllable={!!all.clock && all.clock.mode !== "live"} loading={all.pendingDay ?? null} playButton={<button type="button">play</button>} />
+    </Dialog>,
   );
 }
 
 const count = (html: string, s: string) => html.split(s).length - 1;
 
-describe("ReplayBar", () => {
-  test("layouts: the artboard is named on the root, ticks hourly / 2-hourly / 4-hourly", () => {
-    const desktop = render();
-    expect(desktop).toContain('data-layout="desktop"');
-    expect(desktop).toContain("Jump to");
-    expect(desktop).toContain(">Pre-market<");
-    expect(desktop).toContain(">05:00<");
-    expect(desktop).not.toContain(">20:00<");
-    // Under 1100 px the bar rests compact (owner, 2026-10-24: the two-tier bar took half a phone).
-    for (const layout of ["fold", "cover"] as const) {
-      const html = render({}, layout);
-      expect(html).toContain(`data-layout="${layout}"`);
-      expect(html).not.toContain("Jump to");
-      expect(html).not.toContain(">Pre<");
-      expect(html).not.toContain(">06:00<");
-    }
+describe("the header's spot", () => {
+  test("stopped: only the button that opens the dialog, and it says this is practice", () => {
+    const html = header({ stopped: true });
+    expect(count(html, "<button")).toBe(1);
+    expect(html).toContain('aria-haspopup="dialog"');
+    expect(html).toContain("Practice");
+    expect(html).toContain("replay, not live. Set up practice");
+    expect(html).not.toContain("11:11:35");
   });
 
-  test("compact: one row of play, Prev/Next alert, the clock, a thin scrubber, a speed chip and more", () => {
-    for (const layout of ["fold", "cover"] as const) {
-      const html = render({}, layout);
-      expect(html).toContain('aria-label="Play replay"');
-      expect(html).toContain('aria-label="Previous alert: LABT Fast move at 09:41:15, $0.8877"');
-      expect(html).toContain('aria-label="Next alert: LABT Run +20% at 13:00:00, $1.10"');
-      expect(html).toContain("11:11:35");
-      expect(html).toContain("Regular · 1h 41m in");
-      expect(html).toContain('role="slider"');
-      expect(html).toContain('aria-valuetext="11:11:35 Eastern, regular session"');
-      // The speed chip cycles from 5× to 10×; the segments are in "more".
-      expect(html).toContain('aria-label="Speed 5×, change to 10×"');
-      expect(html).not.toContain('aria-label="Replay speed"');
-      expect(html).toMatch(/aria-label="More replay controls"[^>]*aria-expanded="false"|aria-expanded="false"[^>]*aria-label="More replay controls"/);
-      // The thin scrubber's dots are drawn, not buttons (a release near one snaps onto it).
-      expect(html).not.toContain("jump there");
-    }
-    // The day and the ticker sit in "more" on the compact layouts' forced (unmeasured) render.
-    expect(render({}, "fold")).not.toContain("search tickers");
-  });
-
-  test("compact: a quiet ticker's Prev/Next cross to every ticker, marked any", () => {
-    const html = render({ symbol: "QUIET" }, "cover");
-    expect(html).toContain('aria-label="Previous alert: XXII R2 flag at 10:00:00"');
-    expect(count(html, ">any<")).toBe(2);
-    expect(render({}, "cover")).not.toContain(">any<");
-  });
-
-  test("top row: play as the accent button, the clock with its session and time in, the ticker", () => {
-    const html = render();
+  test("running: play or pause, stop, the day, the clock and the progress; never mistaken for live", () => {
+    const html = header();
+    expect(html).toContain('aria-label="Practice replay, not live"');
     expect(html).toContain('aria-label="Play replay"');
     expect(html).toContain("bg-primary");
+    expect(html).toContain('aria-label="Stop practice"');
     expect(html).toContain("11:11:35");
-    expect(html).toContain("Regular · 1h 41m in");
-    expect(html).toContain('aria-label="LABT, 0.9100: search tickers"');
-    expect(render({ clock: { ...clock, playing: true } })).toContain('aria-label="Pause replay"');
+    expect(html).toContain("Oct 23");
+    expect(html).toContain("bg-session-pre-line");
+    expect(header({ clock: { ...clock, playing: true } })).toContain('aria-label="Pause replay"');
   });
 
   test("play: a press the server has not confirmed shows at once, marked busy (chart-core shownPlay)", () => {
-    const pending = render({ clock: { ...clock, playing: false }, play: { playing: true, pending: true } });
+    const pending = header({ play: { playing: true, pending: true } });
     expect(pending).toContain('aria-label="Pause replay"');
     expect(pending).toContain('aria-busy="true"');
-    const confirmed = render({ clock: { ...clock, playing: true }, play: { playing: true, pending: false } });
+    const confirmed = header({ clock: { ...clock, playing: true }, play: { playing: true, pending: false } });
     expect(confirmed).toContain('aria-label="Pause replay"');
     expect(confirmed).not.toContain("aria-busy");
+  });
+
+  test("a day that is loading says so, stopped or running", () => {
+    expect(header({ stopped: true, pendingDay: "2026-10-22" })).toContain("loading Oct 22");
+    expect(header({ pendingDay: "2026-10-22" })).toContain("Loading Oct 22");
+  });
+
+  test("before the clock there is nothing to control", () => {
+    const html = header({ clock: null });
+    expect(html).toContain("--:--:--");
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*aria-label="Play replay"|<button[^>]*aria-label="Play replay"[^>]*disabled=""/);
+  });
+});
+
+describe("the dialog", () => {
+  test("stopped it ends in Start at the chosen time; running it has play instead", () => {
+    const stopped = render({ stopped: true });
+    expect(stopped).toContain("Set up practice");
+    expect(stopped).toContain("Start at 11:11");
+    expect(stopped).not.toContain(">play<");
+    const running = render();
+    expect(running).toContain(">Replay<");
+    expect(running).toContain(">play<");
+    expect(running).not.toContain("Start at");
+    // A day still loading has nothing to play yet.
+    expect(render({ stopped: true, pendingDay: "2026-10-22" })).not.toContain("Start at");
+  });
+
+  test("the clock with its session and time in, the ticker, the three sessions in their colours", () => {
+    const html = render();
+    expect(html).toContain("11:11:35");
+    expect(html).toContain("Regular · 1h 41m in");
+    expect(html).toContain('aria-label="LABT, 0.9100: search tickers"');
+    for (const k of ["pre", "regular", "after"]) expect(html).toMatch(new RegExp(`bg-session-${k}[ "]`));
+    expect(html).toContain(">Pre-market<");
   });
 
   test("speed: five segments 1× 2× 5× 10× 30×, the current one pressed", () => {
@@ -150,8 +162,7 @@ describe("ReplayBar", () => {
   });
 
   test("no native controls, no borders", () => {
-    for (const layout of ["desktop", "fold", "cover"] as const) {
-      const html = render({}, layout);
+    for (const html of [render(), render({ narrow: true }), header(), header({ stopped: true })]) {
       expect(html).not.toMatch(/<(select|input|option|progress|meter)[\s>]/);
       expect(html).not.toMatch(/\bborder(-[a-z])?\b(?!-)/);
     }

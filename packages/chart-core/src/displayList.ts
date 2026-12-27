@@ -203,6 +203,15 @@ export interface ChartTheme {
   level: string;
   levelStrong: string;
   /**
+   * The key levels' tags (and, fainter, their lines), one hue per family so several on one chart
+   * tell themselves apart (owner, 2026-12-27): premarket high / low, the regular open, and the
+   * previous day's high / close. The day's high / low are the plain text colour, the strongest;
+   * LULD keeps its amber and round numbers stay neutral. #rrggbb.
+   */
+  levelPre: string;
+  levelOpen: string;
+  levelPrev: string;
+  /**
    * The opening-range box: a dimmed neutral wash, never the accent and never
    * a stroke (no borders), quiet enough that the candles it frames stay the
    * brightest thing in it.
@@ -220,11 +229,11 @@ export interface ChartTheme {
    */
   volumeWall: string;
   /**
-   * Faint backgrounds behind candles outside the regular session, so the
-   * session a candle belongs to is visible in the chart itself. Regular
-   * hours stay the plain background: it is the normal state.
+   * Faint backgrounds behind the candles, one colour per session, so the
+   * session a candle belongs to is visible in the chart itself.
    */
   shadePre: string;
+  shadeRegular: string;
   shadeAfter: string;
   shadeOvernight: string;
   fontSans: string;

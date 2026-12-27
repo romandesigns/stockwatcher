@@ -162,14 +162,15 @@ describe("candle countdown", () => {
   });
 });
 
-test("session shading: candles outside regular hours sit on a faint band; regular hours stay plain", () => {
+test("session shading: each session sits on its own faint band; regular hours alone stay plain", () => {
   const mk = (h: number, m: number) => ({ t: etToUtc(2026, 10, 15, h, m), o: 3, h: 3.1, l: 2.9, c: 3, v: 100, n: 1, final: true });
   const candles = [mk(9, 27), mk(9, 28), mk(9, 29), mk(9, 30), mk(9, 31), mk(9, 32)];
   const theme = DEFAULT_CHART_THEME;
   const list = layout({ timeframe: "1m", candles, gaps: [], profile: null, inspectT: null, pointer: null }, defaultViewport(20), theme, { width: 400, height: 300 });
   const bands = list.filter((p) => p.layer === "background" && p.kind === "rect");
-  expect(bands.length).toBe(1);
-  expect((bands[0] as { fill?: string }).fill).toBe(theme.shadePre);
+  expect(bands.map((b) => (b as { fill?: string }).fill)).toEqual([theme.shadePre, theme.shadeRegular]);
+  const rth = layout({ timeframe: "1m", candles, gaps: [], profile: null, inspectT: null, pointer: null, extendedHours: false }, defaultViewport(20), theme, { width: 400, height: 300 });
+  expect(rth.filter((p) => p.layer === "background" && p.kind === "rect")).toEqual([]);
 });
 
 describe("auto scale leaves the overlay legend room", () => {

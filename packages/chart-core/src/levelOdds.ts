@@ -223,7 +223,7 @@ export function layoutVolumeWalls(model: ChartModel, walls: readonly VolumeWall[
     out.push({ kind: "rect", x: plot.x, y: yTop, w: plot.w, h: Math.max(2, yBottom - yTop), fill: theme.volumeWall, layer: "background" });
   }
   for (const t of tags) {
-    out.push({ kind: "rect", x: t.x, y: t.y, w: t.w, h: t.h, radius: 3, fill: scaleAlpha(theme.crosshairLabelBg, 0.92), layer: "axes" });
+    out.push({ kind: "rect", x: t.x, y: t.y, w: t.w, h: t.h, radius: 3, fill: scaleAlpha(theme.crosshairLabelBg, LEVEL_TAG_ALPHA), layer: "axes" });
     out.push(...layoutGlyph("wall", false, t.x + 5, t.y + t.h / 2, theme.text));
     out.push({ kind: "text", x: t.x + 5 + GLYPH_TAG_PX, y: t.y + t.h / 2, text: t.text, fill: theme.textDim, fontSize: fs, fontFamily: theme.fontSans, fontWeight: 500, align: "left", baseline: "middle", layer: "axes" });
   }
@@ -232,6 +232,13 @@ export function layoutVolumeWalls(model: ChartModel, walls: readonly VolumeWall[
 
 // ---------------------------------------------------------------------------------------------
 // LULD tags (levels.ts layoutLuld draws them; placed here so hit-testing uses the same rects).
+
+/**
+ * How solid a level tag's background is. The tags sit at the right edge, on top of the candles
+ * that are forming (owner, 2026-12-27: "I don't want them to clutter my vision of the forming
+ * candles"), so the candles show through; the text alone carries the label.
+ */
+export const LEVEL_TAG_ALPHA = 0.35;
 
 export interface LuldTag extends LevelTag {
   text: string;
