@@ -73,6 +73,9 @@ export const RUNNERS_NOTICE_KINDS = [
   // research v2 b-good-2 "model picks" (owner, 2026-11-22; crates/server/src/bgood): stocks a frozen
   // model scored above its threshold at a minute end, at most 30 a day. Its own switch, on by default.
   "model.pick",
+  // ec-1 "early climb" (owner, 2026-12-27; crates/server/src/early_climb): a model's pick as well, so
+  // it shares that switch.
+  "v2.early",
 ] as const;
 export type RunnersNoticeKind = (typeof RUNNERS_NOTICE_KINDS)[number];
 
@@ -256,6 +259,7 @@ export const RUNNERS_NOTIFY_KEY: Readonly<Record<RunnersNoticeKind, keyof Runner
   "v2.xgap": "xGap",
   "v2.xctx": "xCtx",
   "model.pick": "modelPick",
+  "v2.early": "modelPick",
   "v2.vwapr": "vwapReclaim",
   "v2.level": "levelBreak",
 });
@@ -533,7 +537,7 @@ export const ALERT_SWITCH_SECTIONS: readonly { id: "runners" | "ross" | "signals
         key: "modelPick",
         icon: ALERT_SWITCH_ICON.modelPick,
         name: "Model picks",
-        description: "A research model scores every stock each minute and picks the strongest, at most 2 a stock and 30 a day, none right after another alert on it. About 1 in 7 reached +10% before −5% in testing. On by default.",
+        description: "A research model scores every stock each minute and picks the strongest, at most 2 a stock and 30 a day, none right after another alert on it. Also “Early climb”: a stock 5–20% above its hour low that a second model expects to keep going. About 1 in 6 reached +10% before −5% in testing. On by default.",
       },
       {
         key: "vwapReclaim",

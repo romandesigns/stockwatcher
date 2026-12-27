@@ -439,6 +439,8 @@ impl DeskKinds {
             K::LevelBreak => self.level_break,
             // l-stack-1 (`crate::lstack`) is a model pick too: the same device switch.
             K::LStack => self.model_pick,
+            // So is ec-1 (`crate::early_climb`).
+            K::EarlyClimb => self.model_pick,
         }
     }
 }

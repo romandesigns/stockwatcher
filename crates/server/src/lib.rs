@@ -22,6 +22,7 @@ pub mod daily_chart;
 pub mod day_line;
 pub mod days;
 pub mod detection;
+pub mod early_climb;
 pub mod evidence;
 pub mod favorites;
 pub mod gap_ctx;

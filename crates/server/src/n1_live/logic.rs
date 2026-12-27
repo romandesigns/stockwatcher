@@ -198,6 +198,8 @@ pub struct Facts {
     pub c1: Option<f64>,
     /// Mean of `volume × vwap` over the symbol's last 20 daily bars, at least 10 of them.
     pub dadv20: Option<f64>,
+    /// Mean share volume of the same bars, however few (ec-1's relative volume).
+    pub adv20: Option<f64>,
 }
 
 /// One daily bar as the reference reads it (`refdata::DailyBars::load`: h, l and c required;
@@ -228,7 +230,8 @@ pub fn facts_of(prior: &[DailyIn]) -> Facts {
     let w = &usable[usable.len().saturating_sub(DADV_SESSIONS)..];
     let dadv20 = (w.len() >= DADV_MIN_SESSIONS)
         .then(|| w.iter().map(|(v, vw)| v * vw).sum::<f64>() / w.len() as f64);
-    Facts { c1, dadv20 }
+    let adv20 = (!w.is_empty()).then(|| w.iter().map(|(v, _)| v).sum::<f64>() / w.len() as f64);
+    Facts { c1, dadv20, adv20 }
 }
 
 /// Micro-dollars as the store keeps them (`store::px32`).
@@ -564,6 +567,7 @@ mod tests {
         Facts {
             c1: Some(2.0),
             dadv20: None,
+            adv20: None,
         }
     }
 
@@ -613,6 +617,7 @@ mod tests {
                 Some(Facts {
                     c1: None,
                     dadv20: None,
+                    adv20: None,
                 }),
                 SecType::Common,
                 c.t0 + 331 * MIN,
@@ -650,6 +655,7 @@ mod tests {
         let big = Facts {
             c1: Some(2.0),
             dadv20: Some(1e12),
+            adv20: None,
         };
         assert!(
             s.decide_due(end + SETTLE, &c, Some(&big), SecType::Common)
@@ -671,7 +677,9 @@ mod tests {
             facts_of(&nine),
             Facts {
                 c1: Some(2.0),
-                dadv20: None
+                dadv20: None,
+                // ec-1's (its training needs 5 bars, not N1's 10).
+                adv20: Some(1000.0),
             }
         );
         let mut many: Vec<_> = (0..25).map(|i| b(1.0 + i as f64, 100.0)).collect();

@@ -398,6 +398,7 @@ pub fn kind_label(notice: &str) -> &str {
         "v2.xctx" => "Day 2 · above yesterday's high",
         "v2.vwapr" => "VWAP reclaim",
         "v2.level" => "20-day high break",
+        "v2.early" => "Early climb",
         "price.alert" => "Price alert",
         other => other,
     }

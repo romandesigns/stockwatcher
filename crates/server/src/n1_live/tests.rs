@@ -35,6 +35,7 @@ fn table(syms: &[&str]) -> FactsTable {
                     Facts {
                         c1: Some(2.0),
                         dadv20: None,
+                        adv20: None,
                     },
                 )
             })

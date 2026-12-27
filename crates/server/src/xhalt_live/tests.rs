@@ -37,6 +37,7 @@ fn table() -> FactsTable {
                     Facts {
                         c1: Some(1.5),
                         dadv20: None,
+                        adv20: None,
                     },
                 )
             })

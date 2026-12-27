@@ -356,6 +356,15 @@ fn decision_line(
         line["margin"] = json!(b.margin);
         line["nth"] = json!(b.nth);
     }
+    if let Some(crate::rocket::NoticeDetail::EarlyClimb(x)) = &n.detail {
+        line["detector"] = json!(crate::early_climb::ID);
+        line["detector_version"] = json!(crate::early_climb::VERSION);
+        line["score"] = json!(x.prob);
+        line["early_climb"] = json!({
+            "gain": x.gain, "minutes": x.minutes, "dollars5": x.dollars5,
+            "emitted_ns": x.emitted_ns,
+        });
+    }
     if let Some(crate::rocket::NoticeDetail::Pullback(p)) = &n.detail {
         // Persist the frozen observation even when delivery was held. None remains unknown.
         line["mp5_wick"] = json!(p.wick);

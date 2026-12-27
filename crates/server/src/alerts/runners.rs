@@ -677,6 +677,8 @@ pub fn data_kind(kind: NoticeKind) -> &'static str {
         // contest round 2's l-stack-1 (`crate::lstack`): a model's pick too, so the same data
         // kind (clients show it as a model pick); `data.detector` tells the two apart.
         NoticeKind::LStack => "model.pick",
+        // ec-1 (`crate::early_climb`): its own label, under the model-picks switch.
+        NoticeKind::EarlyClimb => "v2.early",
     }
 }
 
@@ -1239,6 +1241,26 @@ fn panel_message(n: &Notice) -> (String, String, Value) {
                 "stack model".to_owned(),
             ];
             (format!("{s} · Model pick{p}"), parts.join(" · "))
+        }
+        // "YMAT · Early climb · $2.71" / "+11% in 14 min from its low · $62K in 5 min · model score
+        // 0.27": ec-1 (`crate::early_climb`). About 1 in 6 reach +10 % before -5 %, like the other
+        // alerts, so the text never calls it a trade.
+        (NoticeKind::EarlyClimb, Some(NoticeDetail::EarlyClimb(x))) => {
+            data["detector"] = json!(crate::early_climb::ID);
+            data["version"] = json!(crate::early_climb::VERSION);
+            data["score"] = json!((x.prob as f64 * 100.0).round() / 100.0);
+            data["gain"] = json!((x.gain * 1000.0).round() / 1000.0);
+            data["emitted_at"] = json!(x.emitted_ns / 1_000_000);
+            let parts = [
+                format!(
+                    "{:+.0}% in {:.0} min from its low",
+                    x.gain * 100.0,
+                    x.minutes.max(1.0)
+                ),
+                format!("{} in 5 min", money(x.dollars5)),
+                format!("model score {:.2}", x.prob),
+            ];
+            (format!("{s} · Early climb{p}"), parts.join(" · "))
         }
         // A notice without its facts (never expected): its name and price only.
         _ => (
@@ -2345,6 +2367,15 @@ Alert $2.41 · +5% = $2.53"
                 source: NoticeKind::SignalsTrigger,
                 version: "v".into(),
             })),
+            NoticeKind::EarlyClimb => Some(NoticeDetail::EarlyClimb(
+                crate::early_climb::EarlyClimbNotice {
+                    gain: 0.112,
+                    minutes: 14.25,
+                    dollars5: 62_400.0,
+                    prob: 0.27,
+                    emitted_ns: 1,
+                },
+            )),
             NoticeKind::N1 => Some(NoticeDetail::N1(crate::n1_live::N1Notice {
                 low: 2.55,
                 high: 2.74,
@@ -2577,6 +2608,13 @@ Alert $2.41 · +5% = $2.53"
             (
                 "YMAT · Model pick · $2.71".into(),
                 "Model score 0.31 · from a Signals trigger · pick 3 today · stack model".into()
+            )
+        );
+        assert_eq!(
+            t(NoticeKind::EarlyClimb),
+            (
+                "YMAT · Early climb · $2.71".into(),
+                "+11% in 14 min from its low · $62K in 5 min · model score 0.27".into()
             )
         );
         assert_eq!(

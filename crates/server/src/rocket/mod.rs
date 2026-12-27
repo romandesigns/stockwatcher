@@ -290,6 +290,11 @@ pub enum NoticeKind {
     /// [`NoticeDetail::LStack`]. Under the device's model-picks switch (`modelPick`), and the
     /// runtime detector switch `l-stack-1` (`crate::alerts::detectors`), ON by default.
     LStack,
+    /// ec-1 "early climb" (`crate::early_climb`, owner 2026-12-27): a stock 5-20 % above its
+    /// 60-minute low that a frozen model expects to keep climbing. Its facts in
+    /// [`NoticeDetail::EarlyClimb`]. Under the device's model-picks switch (`modelPick`) and the
+    /// runtime detector switch `ec-1`, both ON by default. Live and replay.
+    EarlyClimb,
 }
 
 impl NoticeKind {
@@ -323,10 +328,11 @@ impl NoticeKind {
             NoticeKind::VwapReclaim => "vwap_reclaim",
             NoticeKind::LevelBreak => "level_break",
             NoticeKind::LStack => "lstack",
+            NoticeKind::EarlyClimb => "early_climb",
         }
     }
 
-    pub const ALL: [NoticeKind; 28] = [
+    pub const ALL: [NoticeKind; 29] = [
         NoticeKind::New,
         NoticeKind::Breakout,
         NoticeKind::Burst,
@@ -355,6 +361,7 @@ impl NoticeKind {
         NoticeKind::VwapReclaim,
         NoticeKind::LevelBreak,
         NoticeKind::LStack,
+        NoticeKind::EarlyClimb,
     ];
 }
 
@@ -408,6 +415,8 @@ pub enum NoticeDetail {
     Rw2(crate::rw2_live::Rw2Notice),
     /// [`NoticeKind::LStack`]: the lane, score and source notice behind the pick (`crate::lstack`).
     LStack(crate::lstack::LStackNotice),
+    /// [`NoticeKind::EarlyClimb`]: the climb and the model's score (`crate::early_climb`).
+    EarlyClimb(crate::early_climb::EarlyClimbNotice),
 }
 
 /// An exchange halt's or resumption's facts, from the trading-status feed and the stock's own
@@ -1160,6 +1169,9 @@ pub struct RocketBoard {
     /// ([`RocketBoard::enable_n1`], `N1_LIVE`). It reads the board's prints and clock and only
     /// adds its own notices; nothing on the board depends on it.
     n1: Option<crate::n1_live::N1Live>,
+    /// ec-1 "early climb" (`crate::early_climb`): both markets ([`RocketBoard::enable_early_climb`],
+    /// `EARLY_CLIMB`). It reads the board's prints and clock and only adds its own notices.
+    early_climb: Option<crate::early_climb::EarlyClimb>,
     /// Engine A T2-c4's F1u detector, HALT add-on and POST<1 prune (`crate::c4_live`): live
     /// market only ([`RocketBoard::enable_c4`], `C4_LIVE`).
     c4: Option<crate::c4_live::F1uLive>,
@@ -1369,6 +1381,7 @@ impl RocketBoard {
             notices: Vec::new(),
             burst: None,
             n1: None,
+            early_climb: None,
             c4: None,
             xhalt: None,
             xfloat: None,
@@ -1634,6 +1647,17 @@ impl RocketBoard {
         self.rw2.as_mut()?.take_member()
     }
 
+    /// Turns on ec-1 ([`crate::early_climb`]); a no-op on a disabled board. Both markets.
+    pub fn enable_early_climb(&mut self) {
+        if self.enabled {
+            self.early_climb = Some(crate::early_climb::EarlyClimb::new());
+        }
+    }
+
+    pub fn early_climb_on(&self) -> bool {
+        self.early_climb.is_some()
+    }
+
     /// Turns on research v2's x-halt-1 ([`crate::xhalt_live`]); a no-op on a disabled board.
     /// Only the live market calls this (`XHALT_LIVE`, on by default).
     pub fn enable_xhalt(&mut self) {
@@ -1745,11 +1769,18 @@ impl RocketBoard {
         let b = self.c4.as_mut().and_then(|n| n.take_facts_request());
         let c = self.xhalt.as_mut().and_then(|n| n.take_facts_request());
         let d = self.xfloat.as_mut().and_then(|n| n.take_facts_request());
-        a.or(b).or(c).or(d)
+        let e = self
+            .early_climb
+            .as_mut()
+            .and_then(|n| n.take_facts_request());
+        a.or(b).or(c).or(d).or(e)
     }
 
     pub fn set_n1_facts(&mut self, table: crate::n1_live::FactsTable) {
         let table = Arc::new(table);
+        if let Some(n) = self.early_climb.as_mut() {
+            n.set_facts(table.clone());
+        }
         if let Some(n) = self.n1.as_mut() {
             n.set_facts_shared(table.clone());
         }
@@ -1873,6 +1904,9 @@ impl RocketBoard {
             if let Some(n) = self.n1.as_mut() {
                 n.apply_trade(t, counted);
             }
+            if let Some(n) = self.early_climb.as_mut() {
+                n.apply_trade(t, counted);
+            }
             if let Some(n) = self.c4.as_mut() {
                 n.apply_trade(t, counted);
             }
@@ -1967,6 +2001,9 @@ impl RocketBoard {
             self.fast_apply(t, counted);
             // N1 too (only after a restart, a day it never notifies: crate::n1_live).
             if let Some(n) = self.n1.as_mut() {
+                n.apply_trade(t, counted);
+            }
+            if let Some(n) = self.early_climb.as_mut() {
                 n.apply_trade(t, counted);
             }
             if let Some(n) = self.c4.as_mut() {
@@ -2398,6 +2435,15 @@ impl RocketBoard {
         // The N1 shadow decides on the clock itself (each bar 2 s after it ends) and only adds
         // its own notices: no row, no crossing line, nothing the paths above read.
         if let Some(n) = self.n1.as_mut() {
+            n.tick(clock);
+            for x in n.take_notices() {
+                if self.notices.len() < MAX_NOTICES {
+                    self.notices.push(x);
+                }
+            }
+        }
+        // ec-1, the same way (crate::early_climb).
+        if let Some(n) = self.early_climb.as_mut() {
             n.tick(clock);
             for x in n.take_notices() {
                 if self.notices.len() < MAX_NOTICES {

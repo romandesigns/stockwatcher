@@ -65,6 +65,8 @@
 //!   (`v2.vwapr`, `v2.level`), on by default.
 //! - **`l-stack-1`** ([`L_STACK_1`]): contest round 2's learned stacker (`crate::lstack`), model
 //!   picks from the stack's own unsent notices (`model.pick`, its own kind), on by default.
+//! - **`ec-1`** ([`EC_1`]): "early climb" (`crate::early_climb`, owner 2026-12-27), its own kind
+//!   (`v2.early`), on by default. Off holds it live; the replay's practice notices keep coming.
 
 use serde_json::Value;
 
@@ -194,7 +196,15 @@ pub const L_STACK_1: Detector = Detector {
     default_on: true,
 };
 
-pub const ALL: [Detector; 12] = [
+/// ec-1, a frozen model's early look at a climb ([`NoticeKind::EarlyClimb`], `crate::early_climb`).
+pub const EC_1: Detector = Detector {
+    id: crate::early_climb::ID,
+    version: crate::early_climb::VERSION,
+    kinds: &[NoticeKind::EarlyClimb],
+    default_on: true,
+};
+
+pub const ALL: [Detector; 13] = [
     RUN,
     F1U,
     X_HALT_1,
@@ -207,6 +217,7 @@ pub const ALL: [Detector; 12] = [
     RW2_VWAPR_1,
     RW2_LEVEL_1,
     L_STACK_1,
+    EC_1,
 ];
 
 /// The detector that sends `kind`, if it is switchable.
@@ -277,6 +288,7 @@ mod tests {
             NoticeKind::VwapReclaim,
             NoticeKind::LevelBreak,
             NoticeKind::LStack,
+            NoticeKind::EarlyClimb,
         ];
         // Only the listed kinds are switchable: the follow-up a Run path makes is not held, and
         // a Signals crossing is gated by rw-mp5-1 in the alerts task, not here.

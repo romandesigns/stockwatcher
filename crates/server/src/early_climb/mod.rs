@@ -1,0 +1,309 @@
+//! ec-1 "early climb" (owner, 2026-12-27: catch bullish momentum earlier, in live and replay): a
+//! stock 5-20 % above its 60-minute low, at a new 5-minute high on real volume, that a frozen
+//! model ranks among the few likely to keep going. It only ADDS notices
+//! ([`NoticeKind::EarlyClimb`], data kind `v2.early`); no other detector reads them.
+//!
+//! # Why it exists
+//!
+//! Counted over the FULL tape of 21 sessions (2026-11-25..12-24), the phone's rules caught 55.7 %
+//! of the 2,890 tradable +20 % runs before they were up 20 %, 17.4 % while still under +12 %. The
+//! gaps were the open (51 %) and climbs of 30 minutes and more (48 %), although the median run
+//! takes 21 minutes from +5 % to +20 %: the rules waited, the server was not slow. (An earlier
+//! "1 of 486 missed" counted only stocks that had alerted, so it could not see a miss.)
+//!
+//! With ec-1, fitted on 2021-10..2022-12, selected on 2023 and never shown those sessions: 62.1 %
+//! and 20.4 %, for about 44 more notices a day. What it newly catches had a median 16 % left to its
+//! top; rules as simple as "biggest 60-minute gain" caught more runs before +20 % but with 7 % left.
+//! **It is an earlier look, not a trade**: 16.8 % of its notices reach +10 % before -5 %, like the
+//! other alerts, and buying each one loses about 2.4 % after slippage. Method, controls and
+//! numbers: `docs/research/early-climb.md`.
+//!
+//! # Both markets
+//!
+//! The rule is [`logic`], which the offline evaluation compiles too. The replay market runs it on
+//! the replay clock; its notices are practice frames (`Market::offer_practice`) and can reach no
+//! phone. A seek rebuilds the day without ticking, so the first tick after it decides many old
+//! bars: a fire older than [`STALE_S`] only starts its stock's hour, it is not news.
+//!
+//! A live day not watched from 04:00 ET (a restart) sends nothing, like the other v2 detectors:
+//! the row holds the day's high, low and volume, which a restart loses.
+
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
+
+use chrono::NaiveDate;
+use market_events::session::{SessionKind, sessions_for, trading_date};
+use market_events::{Trade, UnixNanos};
+
+use crate::bgood::XgbModel;
+use crate::n1_live::{FactsTable, SecType};
+use crate::quotes::Counted;
+use crate::rocket::{Notice, NoticeDetail, NoticeKind};
+
+pub mod logic;
+#[cfg(test)]
+mod tests;
+
+pub const ID: &str = "ec-1";
+/// The model's sha256, first 12 hex digits (checked against the embedded file in `tests.rs`).
+pub const VERSION: &str = "ed5c607ad2ae";
+const SEC: i64 = 1_000_000_000;
+/// A bar is decided this long after it ends, seconds (its last prints are still arriving).
+const SETTLE_S: i64 = 1;
+/// A fire decided later than this after its bar is not sent, seconds.
+const STALE_S: i64 = 180;
+/// Grace after 04:00 ET for a day to count as watched whole, seconds.
+const START_GRACE_S: i64 = 60;
+/// A stock is not followed until it prints at or under this (candidates are at most $25): the
+/// dear, busy names would hold most of the memory for nothing.
+const MAX_FOLLOW: f64 = 60.0;
+const MAX_NOTICES: usize = 256;
+/// A stock that rang in the last hour gets no ec-1 notice: it is already on the trader's screen.
+pub const QUIET_NS: i64 = 3600 * SEC;
+
+pub fn model() -> &'static XgbModel {
+    static M: OnceLock<XgbModel> = OnceLock::new();
+    M.get_or_init(|| XgbModel::parse(include_str!("ec-1.xgb.txt")).expect("ec-1.xgb.txt"))
+}
+
+/// What the notice says ([`NoticeDetail::EarlyClimb`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EarlyClimbNotice {
+    /// Above the 60-minute low (0.11 = +11 %), and minutes since it.
+    pub gain: f64,
+    pub minutes: f64,
+    pub dollars5: f64,
+    pub prob: f32,
+    pub emitted_ns: i64,
+}
+
+#[derive(Default)]
+struct Entry {
+    sym: logic::Sym,
+    queued: bool,
+}
+
+#[derive(Default)]
+pub struct EarlyClimb {
+    day: Option<(NaiveDate, i64)>,
+    started_s: Option<i64>,
+    facts: Option<Arc<FactsTable>>,
+    facts_asked: Option<NaiveDate>,
+    facts_wanted: Option<NaiveDate>,
+    syms: HashMap<Arc<str>, Entry>,
+    /// Stocks with a bar not decided yet.
+    queue: Vec<Arc<str>>,
+    notices: Vec<Notice>,
+    fires: u32,
+}
+
+impl EarlyClimb {
+    pub fn new() -> Self {
+        // Parsed here, not at the first candidate under the core lock.
+        model();
+        Self::default()
+    }
+
+    /// Whether the day was watched from its 04:00 ET.
+    pub fn complete(&self) -> bool {
+        matches!((self.day, self.started_s), (Some((_, t4)), Some(s)) if s <= t4 + START_GRACE_S)
+    }
+
+    fn roll(&mut self, date: NaiveDate) -> Option<i64> {
+        match self.day {
+            Some((d, t4)) if d == date => return Some(t4),
+            Some((d, _)) if d > date => return None,
+            _ => {}
+        }
+        let t4 = sessions_for(date)
+            .iter()
+            .find(|(id, _, _)| id.kind == SessionKind::Pre)?
+            .1
+            .0
+            / SEC;
+        if let Some((d, _)) = self.day {
+            tracing::info!(day = %d, fires = self.fires, stocks = self.syms.len(), whole_day = self.complete(), "ec-1: day summary");
+        }
+        self.day = Some((date, t4));
+        self.syms.clear();
+        self.queue.clear();
+        self.fires = 0;
+        self.facts = self.facts.take().filter(|f| f.date == Some(date));
+        Some(t4)
+    }
+
+    /// One print with the chart engine's verdict. O(1).
+    pub fn apply_trade(&mut self, t: &Trade, counted: Counted) {
+        let ns = t.event_ts.0;
+        self.started_s.get_or_insert(ns / SEC);
+        let Some(s) = t.session else { return };
+        if s.kind == SessionKind::Overnight || !(counted.ohlc || counted.volume) {
+            return;
+        }
+        let Some(t4) = self.roll(s.date) else { return };
+        if !(t4..t4 + logic::DAY_LEN).contains(&(ns / SEC)) {
+            return;
+        }
+        if self
+            .facts
+            .as_ref()
+            .is_some_and(|f| f.sec_type(&t.symbol) == SecType::Excluded)
+        {
+            return;
+        }
+        let key: Arc<str> = match self.syms.get_key_value(t.symbol.as_str()) {
+            Some((k, _)) => k.clone(),
+            None if t.price.to_f64() > MAX_FOLLOW => return,
+            None => Arc::from(t.symbol.as_str()),
+        };
+        let e = self.syms.entry(key.clone()).or_default();
+        e.sym.apply(
+            ns,
+            t.price.to_f64(),
+            t.size as f64,
+            counted.ohlc,
+            counted.volume,
+        );
+        if !e.queued && e.sym.pending() {
+            e.queued = true;
+            self.queue.push(key);
+        }
+    }
+
+    /// The clock reached `now` (epoch ns): every bar over for [`SETTLE_S`] is decided.
+    pub fn tick(&mut self, now: i64) {
+        self.started_s.get_or_insert(now / SEC);
+        let date = trading_date(UnixNanos(now));
+        let Some(t4) = self.roll(date) else { return };
+        if self.facts.is_none() && self.facts_asked != Some(date) {
+            (self.facts_asked, self.facts_wanted) = (Some(date), Some(date));
+        }
+        let complete = self.complete();
+        let now_s = now / SEC;
+        let mut keep = Vec::with_capacity(self.queue.len());
+        for key in std::mem::take(&mut self.queue) {
+            let Some(e) = self.syms.get_mut(&key) else {
+                continue;
+            };
+            let table = self.facts.as_deref();
+            // The table can arrive after the stock's first prints.
+            if table.is_some_and(|f| f.sec_type(&key) == SecType::Excluded) {
+                self.syms.remove(&key);
+                continue;
+            }
+            let facts = table
+                .and_then(|f| f.facts.get(&*key))
+                .map(|f| logic::Facts {
+                    c1: f.c1.unwrap_or(0.0),
+                    adv: f.adv20.unwrap_or(0.0),
+                });
+            let (notices, fires) = (&mut self.notices, &mut self.fires);
+            e.sym.decide(now_s - SETTLE_S, t4, facts, |s, c| {
+                let m = model().margin(&c.x);
+                if !model().passes(m)
+                    || s.last_fire.is_some_and(|l| c.end - l < logic::REFRACTORY)
+                {
+                    return;
+                }
+                s.last_fire = Some(c.end);
+                *fires += 1;
+                let sent = complete && now_s - c.end <= STALE_S && notices.len() < MAX_NOTICES;
+                tracing::info!(symbol = %key, t = c.end, price = c.price, gain = c.gain, margin = m, sent, "ec-1: fire");
+                if !sent {
+                    return;
+                }
+                notices.push(Notice {
+                    spread_bp: None,
+                    no_quote: false,
+                    kind: NoticeKind::EarlyClimb,
+                    alert_id: format!("{date}-{key}-ec-{}", c.end),
+                    symbol: key.to_string(),
+                    at_ns: c.end * SEC,
+                    price: c.price,
+                    from_flag_pct: None,
+                    reasons: Vec::new(),
+                    since_start_min: None,
+                    exec_ns: None,
+                    detail: Some(NoticeDetail::EarlyClimb(EarlyClimbNotice {
+                        gain: c.gain,
+                        minutes: c.minutes,
+                        dollars5: c.dollars5,
+                        prob: XgbModel::prob(m),
+                        emitted_ns: now,
+                    })),
+                });
+            });
+            e.queued = e.sym.pending();
+            if e.queued {
+                keep.push(key);
+            }
+        }
+        self.queue = keep;
+    }
+
+    pub fn take_notices(&mut self) -> Vec<Notice> {
+        std::mem::take(&mut self.notices)
+    }
+
+    pub fn take_facts_request(&mut self) -> Option<NaiveDate> {
+        self.facts_wanted.take()
+    }
+
+    pub fn set_facts(&mut self, table: Arc<FactsTable>) {
+        if self.day.is_none_or(|(d, _)| table.date == Some(d)) {
+            self.facts = Some(table);
+        }
+    }
+}
+
+/// When each stock last rang, so that ec-1 stays silent on a stock that rang within [`QUIET_NS`].
+///
+/// ec-1's notices travel apart from the others ([`Quiet::take`] first, [`Quiet::admit`] once the
+/// others are complete): l-stack-1, b-good and Opportunities were trained or measured on a stream
+/// without them. Two kinds never count as a ring: a Signals crossing (`crate::mp5_gate` holds
+/// most of them after this point, and a held one must not silence an earlier look) and an
+/// exchange halt's status notices (the measurement did not count them either).
+#[derive(Debug, Default)]
+pub struct Quiet {
+    rang: HashMap<String, i64>,
+}
+
+impl Quiet {
+    /// Moves ec-1's notices out of `notices`, the rest kept in order.
+    pub fn take(notices: &mut Vec<Notice>) -> Vec<Notice> {
+        notices
+            .extract_if(.., |n| n.kind == NoticeKind::EarlyClimb)
+            .collect()
+    }
+
+    /// Records the `others` that ring, then returns the `early` ones that may go out.
+    pub fn admit(
+        &mut self,
+        others: &[Notice],
+        early: Vec<Notice>,
+        rings: impl Fn(&Notice) -> bool,
+    ) -> Vec<Notice> {
+        if self.rang.len() > 20_000 {
+            self.rang.clear();
+        }
+        for n in others {
+            let status = matches!(
+                n.kind,
+                NoticeKind::SignalsCrossing | NoticeKind::Halted | NoticeKind::Resumed
+            );
+            if !status && rings(n) {
+                self.rang.insert(n.symbol.clone(), n.at_ns);
+            }
+        }
+        early
+            .into_iter()
+            .filter(|n| {
+                // A replay sought backwards leaves later times behind: not "the last hour".
+                !self
+                    .rang
+                    .get(&n.symbol)
+                    .is_some_and(|&t| (0..=QUIET_NS).contains(&(n.at_ns - t)))
+            })
+            .collect()
+    }
+}

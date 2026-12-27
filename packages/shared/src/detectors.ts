@@ -38,6 +38,7 @@ export const DETECTOR_SWITCHES: readonly DetectorSwitch[] = [
   { id: "rw2-level-1", name: "20-day high break", description: `Research v2's rw2-level-1. ${KEEPS}`, defaultOn: true },
   { id: "b-good-2", name: "Model picks", description: `Research v2's b-good-2. ${KEEPS}`, defaultOn: true },
   { id: "l-stack-1", name: "Stack model picks", description: `Contest round 2's l-stack-1: a few of the stack's own unsent notices (Signals triggers, Halt watcher gauges, breakouts), picked by a frozen model. ${KEEPS}`, defaultOn: true },
+  { id: "ec-1", name: "Early climb", description: `A stock 5–20% above its hour low that a frozen model expects to keep climbing: an earlier look, not a trade. ${KEEPS}`, defaultOn: true },
   { id: "b-good-1", name: "High confidence tag", description: "Research v2's b-good-1. Off hides the tag on every device; it is still scored and logged.", defaultOn: true },
   // Not an alert: the Ross Panel's membership rule, followed by the server's context engine
   // (policies ross-panel-v1 = on, ross-panel-v2 = off). On is the original rule, all five pillars.

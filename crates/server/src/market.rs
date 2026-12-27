@@ -295,6 +295,7 @@ mod tick_phase_tests {
 /// | `VOLUME_SHELVES` | `1` | with `ROCKET_WATCH`: volume shelves (`crate::zones`, the zones bake-off's winner) for every symbol with a confirmed +20 % run today, in the Runners frame's `zones` and on the chart; the live market keeps its forward log under `ARCHIVE_ROOT/zones/`. Its run trigger also feeds the Runners "Run +20%" entry (`crate::rocket::run`), so `0` turns that off too |
 /// | `N1_LIVE` | `1` | live market with `ROCKET_WATCH`: the N1 "early leg" detector (`crate::n1_live`, Engine A T2-c6's entrant, X 8 % since T2-c4): its own notice kind `shadow.n1` beside production (push/desktop switch `n1`, on by default) and the Runners frame's `shadow` rows; `0` turns it off |
 /// | `C4_LIVE` | `1` | live market with `ROCKET_WATCH`: Engine A T2-c4's additions (`crate::c4_live`): the F1u detector (`shadow.f1u`, switch `f1u`), the HALT add-on (`halt.bull`, switch `haltBull`), both on by default, and the POST<1 prune of Runners notices; `0` turns all three off |
+/// | `EARLY_CLIMB` | `1` | both markets with `ROCKET_WATCH`: ec-1 "early climb" (`crate::early_climb`): its own notice kind `v2.early` (device switch `modelPick`; detectors switch `ec-1`), practice notices on the replay; `0` turns the detector off |
 /// | `XHALT_LIVE` | `1` | live market with `ROCKET_WATCH`: research v2's x-halt-1 "resumed up after a halt" (`crate::xhalt_live`): its own notice kind `halt.resumed_up` (device switch `resumedUp`, on by default; detectors switch `x-halt-1`, `crate::alerts::detectors`); `0` turns the detector off |
 /// | `XFLOAT_LIVE` | `1` | live market with `ROCKET_WATCH`: research v2's x-float-1 "rotation ignition" (`crate::xfloat_live`): its own notice kind `v2.xfloat` beside production (push/desktop switch `xFloat`, on by default; runtime switch `detectors."x-float-1"`, no restart). Needs `STOCK_CONTEXT` for the float; `0` turns it off |
 /// | `GAP_CTX_LIVE` | `1` | live market with `ROCKET_WATCH`: the v2 finalists x-gap-1 (`v2.xgap`, switch `xGap`) and x-ctx-1 (`v2.xctx`, switch `xCtx`), both on by default (`crate::gap_ctx`); they also write the per-session time-of-day baselines under `ARCHIVE_ROOT/tod/`. Held without a restart by the synced `detectors` settings (`{"x-gap-1": {"on": false}}`); `0` removes them |
@@ -342,6 +343,10 @@ pub struct MarketConfig {
     /// `N1_LIVE` (on by default, needs `ROCKET_WATCH`, live market only): the N1 shadow detector
     /// (`crate::n1_live`); `0` is its kill switch.
     pub n1_live: bool,
+    /// `EARLY_CLIMB` (on by default, needs `ROCKET_WATCH`, both markets): ec-1
+    /// (`crate::early_climb`); `0` is its kill switch at start, the detectors switch `ec-1` the
+    /// no-restart one.
+    pub early_climb: bool,
     /// `C4_LIVE` (on by default, needs `ROCKET_WATCH`, live market only): Engine A T2-c4's F1u,
     /// HALT add-on and POST<1 prune (`crate::c4_live`); `0` is their kill switch.
     pub c4_live: bool,
@@ -419,6 +424,7 @@ impl Default for MarketConfig {
             burst_policy: crate::rocket::burst::BurstPolicy::default(),
             volume_shelves: true,
             n1_live: true,
+            early_climb: true,
             c4_live: true,
             xhalt_live: true,
             xfloat_live: true,
@@ -475,6 +481,9 @@ impl MarketConfig {
         }
         if let Some(v) = var("N1_LIVE") {
             c.n1_live = on(&v);
+        }
+        if let Some(v) = var("EARLY_CLIMB") {
+            c.early_climb = on(&v);
         }
         if let Some(v) = var("C4_LIVE") {
             c.c4_live = on(&v);
@@ -1070,6 +1079,10 @@ pub(crate) struct Inner {
     burst_policy: std::sync::OnceLock<crate::rocket::burst::BurstPolicy>,
     /// The archive the N1 shadow reads its daily facts from (`crate::n1_live::load_facts`).
     n1_archive: std::sync::OnceLock<Archive>,
+    /// ec-1 on: every Runners board built later gets it ([`Market::new_rocket_board`]).
+    early_climb_on: AtomicBool,
+    /// Which stocks rang in the last hour (`crate::early_climb::Quiet`). A leaf lock.
+    early_quiet: Mutex<crate::early_climb::Quiet>,
     /// The archive x-gap-1 / x-ctx-1 read their facts and ToD files from and write the
     /// session's ToD file to (`crate::gap_ctx`).
     gap_ctx_archive: std::sync::OnceLock<Archive>,
@@ -1525,6 +1538,8 @@ impl Market {
             burst_archive: std::sync::OnceLock::new(),
             burst_policy: std::sync::OnceLock::new(),
             n1_archive: std::sync::OnceLock::new(),
+            early_climb_on: AtomicBool::new(false),
+            early_quiet: Mutex::default(),
             gap_ctx_archive: std::sync::OnceLock::new(),
             rw2_archive: std::sync::OnceLock::new(),
             hod_archive: std::sync::OnceLock::new(),
@@ -1607,6 +1622,9 @@ impl Market {
         if let Some(burst) = self.0.burst_policy.get() {
             board.enable_burst(burst.clone());
         }
+        if self.0.early_climb_on.load(Ordering::Relaxed) {
+            board.enable_early_climb();
+        }
         board
     }
 
@@ -1679,6 +1697,25 @@ impl Market {
             "n1 shadow: detector on (Engine A T2-c6 entrant N1, shadow beside production; N1_LIVE=0 turns it off)"
         );
         self.0.core().rocket.enable_n1();
+    }
+
+    /// Turns on ec-1 (`crate::early_climb`), live and replay, on this Runners board and on every
+    /// board built after it (a replay's seeks), with `archive` for the daily facts it shares with
+    /// N1. Call after `set_rocket_watch`. The replay's notices are practice frames.
+    pub fn enable_early_climb(&self, archive: Option<Archive>) {
+        if !self.0.rocket_on.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Some(a) = archive {
+            let _ = self.0.n1_archive.set(a);
+        }
+        self.0.early_climb_on.store(true, Ordering::Relaxed);
+        tracing::info!(
+            mode = self.0.mode.as_str(),
+            version = crate::early_climb::VERSION,
+            "ec-1: detector on (early climb; EARLY_CLIMB=0 turns it off, the detectors switch holds its notices)"
+        );
+        self.0.core().rocket.enable_early_climb();
     }
 
     /// Live: turns on Engine A T2-c4's additions (`crate::c4_live`) with `archive` for the daily
@@ -3309,6 +3346,12 @@ impl Market {
         if cfg.rocket_watch {
             // Both markets: the replay's bursts are practice notices (enable_burst's docs).
             market.enable_burst(cfg.burst_policy.clone(), Some(archive.clone()));
+        }
+        if cfg.rocket_watch && cfg.early_climb {
+            // Both markets, as the bursts: a practice notice on the replay.
+            market.enable_early_climb(Some(archive.clone()));
+        } else if !cfg.early_climb {
+            tracing::info!("ec-1: off (EARLY_CLIMB=0)");
         }
         if mode == ClockMode::Live && cfg.rocket_watch && cfg.n1_live {
             market.enable_n1(Some(archive.clone()));
@@ -6467,23 +6510,40 @@ impl Market {
     /// (`crate::alerts::runners`): on the LIVE market only, called after the core lock is
     /// released, never waited on. A replay's go to [`Market::offer_practice`] instead, which has
     /// no way to reach the alerts task.
-    fn offer_notices(&self, notices: Vec<crate::rocket::Notice>) {
+    fn offer_notices(&self, mut notices: Vec<crate::rocket::Notice>) {
         if notices.is_empty() {
             return;
         }
         if self.0.mode != ClockMode::Live {
-            self.offer_practice(&notices);
+            self.offer_practice(notices);
             return;
         }
+        let early = crate::early_climb::Quiet::take(&mut notices);
         self.0.opportunities.offer(&notices);
-        let notices = self.lstack_observe(notices);
+        let mut notices = self.lstack_observe(notices);
         // research v2 b-good reads every notice offered (all sources): its alert context and
         // b-good-1's tags (crate::bgood). A brief core lock, as set_runner_spread's.
         {
             let mut core = self.0.core();
             Self::bgood_observe(&mut core, &notices);
         }
+        let early = self.admit_early(&notices, early);
+        notices.extend(early);
         self.offer_to_sink(notices);
+    }
+
+    /// The ec-1 notices of one offer that may go out, given the `others` it goes with
+    /// (`crate::early_climb::Quiet`): "rang" is the fresh-install verdict, so what a device
+    /// switches off never changes another's alerts. Its own leaf lock.
+    fn admit_early(
+        &self,
+        others: &[crate::rocket::Notice],
+        early: Vec<crate::rocket::Notice>,
+    ) -> Vec<crate::rocket::Notice> {
+        let switches = crate::alerts::detectors::Switches::parse(None);
+        let desk = crate::alerts::DeskKinds::default();
+        let mut q = self.0.early_quiet.lock().expect("early quiet lock");
+        q.admit(others, early, |n| desk.wants(n) && !switches.holds(n.kind))
     }
 
     /// l-stack-1 (crate::lstack) reads every notice offered, in offer order, with the
@@ -6518,7 +6578,7 @@ impl Market {
     /// Insights row can come from here, whatever a later edit to the live branch does. Dropped
     /// while a seek rebuilds the day (the re-read's decisions are the past, not news). Tests:
     /// `replay_notices_are_practice_frames_and_never_reach_the_alert_sink`.
-    fn offer_practice(&self, notices: &[crate::rocket::Notice]) {
+    fn offer_practice(&self, mut notices: Vec<crate::rocket::Notice>) {
         if self.0.mode == ClockMode::Live || notices.is_empty() {
             return;
         }
@@ -6529,10 +6589,13 @@ impl Market {
         if rebuilding {
             return;
         }
-        self.0.opportunities.offer(notices);
+        let early = crate::early_climb::Quiet::take(&mut notices);
+        self.0.opportunities.offer(&notices);
+        let early = self.admit_early(&notices, early);
+        notices.extend(early);
         let day = self.clock().and_then(|c| c.day);
         let assets = self.assets();
-        for n in notices {
+        for n in &notices {
             // What live would hold for a fund is not news in practice either.
             let name = assets.get(&n.symbol).map(|a| a.name.as_str());
             if crate::alerts::runners::fund_held(n.kind, name) {
@@ -7101,7 +7164,11 @@ impl Market {
         };
         drop(core);
         match cue {
-            Ok(observed) => self.offer_to_sink(observed),
+            Ok(observed) => {
+                // A cue rings like any notice: ec-1 stays quiet on its stock.
+                self.admit_early(&observed, Vec::new());
+                self.offer_to_sink(observed);
+            }
             Err(cue) => self.offer_notices(cue),
         }
         self.deliver_detection(runtime, capture, watermark, rebuilding, gains);
@@ -7172,6 +7239,7 @@ impl Market {
         if rocket.bgood().is_some() {
             rocket.bgood_record(&notices);
         }
+        self.admit_early(&notices, Vec::new());
         if let Some(sink) = self.alert_sink() {
             for n in notices {
                 sink.offer_runner(n);
@@ -8988,6 +9056,50 @@ mod tests {
                 market.offer_notices(vec![notice("LATE")]);
                 assert!(rx.try_recv().is_err(), "a rebuild sends no practice frame");
                 assert!(offered.try_recv().is_err());
+            }
+        }
+    }
+
+    /// ec-1 on both markets: a practice frame on the replay, the alerts task live, silent on a
+    /// stock that just rang, and still there after a seek rebuilds the board.
+    #[test]
+    fn early_climb_reaches_both_markets_and_survives_a_seek() {
+        use crate::rocket::{Notice, NoticeKind};
+        for mode in [ClockMode::Live, ClockMode::Replay] {
+            let market = Market::idle(mode, "test", None);
+            market.set_rocket_watch(true, crate::rocket::Policy::default());
+            market.enable_early_climb(None);
+            assert!(market.0.core().rocket.early_climb_on());
+            assert!(market.new_rocket_board().early_climb_on());
+            market.bench_set_clock(UnixNanos(1_792_670_400_000_000_000));
+            let (sink, _inputs, mut offered) = crate::alerts::AlertSink::for_test();
+            market.attach_alerts(sink);
+            let mut rx = market.subscribe();
+            market.offer_notices(vec![
+                Notice::test(NoticeKind::EarlyClimb, "CLMB"),
+                Notice::test(NoticeKind::New, "RANG"),
+                Notice::test(NoticeKind::EarlyClimb, "RANG"),
+            ]);
+            let mut practice = Vec::new();
+            while let Ok(o) = rx.try_recv() {
+                if let OutKind::Practice(f) = &o.kind {
+                    practice.push(serde_json::from_str::<Value>(f).unwrap());
+                }
+            }
+            let mut pushed = 0;
+            while offered.try_recv().is_ok() {
+                pushed += 1;
+            }
+            // RANG's own alert and CLMB's climb; RANG's climb adds nothing.
+            let want = if mode == ClockMode::Live {
+                (2, 0)
+            } else {
+                (0, 2)
+            };
+            assert_eq!((pushed, practice.len()), want, "{mode:?}");
+            if let Some(f) = practice.last() {
+                assert_eq!(f["kind"], "v2.early", "{f}");
+                assert_eq!(f["symbol"], "CLMB");
             }
         }
     }

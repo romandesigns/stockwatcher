@@ -243,6 +243,8 @@ const KIND: Record<string, { group: NoticeGroup; label: string }> = {
   // The v2 rework-2 finalists (crates/server/src/rw2_live), grouped with the other v2 streams.
   "v2.vwapr": { group: "shadow", label: "VWAP reclaim" },
   "v2.level": { group: "shadow", label: "20-day high break" },
+  // ec-1 (crates/server/src/early_climb).
+  "v2.early": { group: "shadow", label: "Early climb" },
   "model.pick": { group: "shadow", label: "Model pick" },
   "price.alert": { group: "price", label: "Price alert" },
 };
