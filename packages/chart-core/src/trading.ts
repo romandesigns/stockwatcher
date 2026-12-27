@@ -138,6 +138,8 @@ export interface PaperTrade {
   entry: number;
   exit: number;
   result: number;
+  /** What the trade cost, already taken off `result` (absent on servers before 2026-12-27). */
+  fee?: number;
 }
 
 /** The body of `GET /api/paper/trades`; the totals are the server's, over exactly these trades. */
@@ -188,8 +190,8 @@ export interface OrderPlace {
   qty: number;
   limitPrice?: number;
   stopPrice?: number;
-  /** Attach a take-profit limit and a stop-loss stop that cancel each other once the entry fills. */
-  bracket?: { takeProfit: number; stopLoss: number };
+  /** Attach a take-profit limit and a stop-loss stop that cancel each other once the entry fills. The simulator takes one alone; Alpaca paper needs both. */
+  bracket?: { takeProfit?: number; stopLoss?: number };
 }
 
 export interface OrderModify {

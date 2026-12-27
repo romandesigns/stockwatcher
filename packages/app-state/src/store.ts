@@ -28,6 +28,7 @@ import {
 } from "@stockwatcher/chart-core";
 import { DETECTORS_NS, HOD_FILTER_NS, detectorPatch, parseThemePref, type PanelPage, type ThemePref, parseDetectorSwitches, parseNoticeChartContext, pushRecentTicker, type NoticeChartContext, type AlertEventWire, type AlertsServerMessage, type AlertsStatusWire, type SettingsSync } from "@stockwatcher/shared";
 import { createStore, type StoreApi } from "zustand/vanilla";
+import { parsePracticeTrading, PRACTICE_TRADING_NS, type PracticeTrading } from "./practiceTrading.ts";
 import { parseBrokerStatus, parseDailyLoss, parseStartingCash, parseTradingAccount, TRADING_NS, type BrokerStatus, type LiveAccount, type TradingAccount } from "./trading.ts";
 import { ALERTS_NS, editedAlert, mergeActivity, parseAlertPrefs, parseAlertRules, parseAlertStates, type AlertPrefs, type AlertRule, type AlertStateWire } from "./alerts.ts";
 import {
@@ -182,6 +183,8 @@ export interface AppState {
   simulatorCash: number;
   /** Percent of the day's opening balance whose loss stops new practice trades; 0 = never. */
   dailyLoss: number;
+  /** The practice page's Trades options: size, stop, target, fee, confirm. */
+  practiceTrading: PracticeTrading;
 
   // Server-pushed (the alerts service; not synced, not persisted: every connection gets it again).
   /** Activity, newest first (fires and hold-backs). */
@@ -268,6 +271,7 @@ export interface AppState {
   setLiveAccount(account: LiveAccount): void;
   setSimulatorCash(dollars: number): void;
   setDailyLoss(pct: number): void;
+  setPracticeTrading(change: Partial<PracticeTrading>): void;
   /** Loads a ticker into one dashboard chart (and the search recents). */
   setDashboardSymbol(slot: number, symbol: string): void;
   setDashboardTimeframe(slot: number, tf: Timeframe): void;
@@ -389,6 +393,7 @@ function syncedFrom(sync: SettingsSync, shownSymbol: string) {
     brokerStatus: parseBrokerStatus(sync.get(TRADING_NS.status)),
     simulatorCash: parseStartingCash(sync.get(TRADING_NS.simulator)),
     dailyLoss: parseDailyLoss(sync.get(TRADING_NS.simulator)),
+    practiceTrading: parsePracticeTrading(sync.get(PRACTICE_TRADING_NS)),
   };
 }
 
@@ -625,6 +630,7 @@ export function createAppStore({ sync, device, legacy }: AppStoreOptions): AppSt
     setSimulatorCash: (dollars) => {
       sync.set(TRADING_NS.simulator, { startingCash: parseStartingCash({ startingCash: dollars }), dailyLossPct: parseDailyLoss(sync.get(TRADING_NS.simulator)) });
     },
+    setPracticeTrading: (change) => sync.set(PRACTICE_TRADING_NS, parsePracticeTrading({ ...parsePracticeTrading(sync.get(PRACTICE_TRADING_NS)), ...change })),
     setDailyLoss: (pct) => {
       sync.set(TRADING_NS.simulator, { startingCash: parseStartingCash(sync.get(TRADING_NS.simulator)), dailyLossPct: parseDailyLoss({ dailyLossPct: pct }) });
     },
@@ -767,6 +773,8 @@ export function createAppStore({ sync, device, legacy }: AppStoreOptions): AppSt
       // loaded with (a fresh browser: the defaults) whatever was saved, here or elsewhere.
       case TRADING_NS.simulator:
         return store.setState({ simulatorCash: parseStartingCash(sync.get(ns)), dailyLoss: parseDailyLoss(sync.get(ns)) });
+      case PRACTICE_TRADING_NS:
+        return store.setState({ practiceTrading: parsePracticeTrading(sync.get(ns)) });
       case TRADING_NS.account:
         return store.setState({ tradingAccount: parseTradingAccount(sync.get(ns)) });
       case TRADING_NS.status:

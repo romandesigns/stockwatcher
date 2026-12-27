@@ -1212,12 +1212,9 @@ fn bracket_validation_order_entry_first_then_legs_then_order() {
     let off_grid = Price::from_micros(3_385_000);
     let o = bracket(limit(Side::Buy, 1, off_grid), c(300), c(400));
     assert_eq!(reject(&mut b, o), Some(RejectReason::SubPenny));
-    // A missing leg.
+    // No leg at all.
     let o = NewOrder {
-        bracket: Some(Bracket {
-            take_profit: Some(c(350)),
-            stop_loss: None,
-        }),
+        bracket: Some(Bracket::default()),
         ..limit(Side::Buy, 1, c(338))
     };
     assert_eq!(reject(&mut b, o), Some(RejectReason::MissingPrice));
@@ -1402,7 +1399,7 @@ fn bracket_json_shape() {
         ),
         (
             json!({"symbol":"SMPL","side":"sell","orderType":"market","qty":1,
-                   "bracket": {"takeProfit": 3.50}}),
+                   "bracket": {}}),
             json!("missing_price"),
             json!("entry"),
         ),
@@ -1880,4 +1877,81 @@ fn a_day_that_lost_its_limit_opens_nothing_more() {
     assert_eq!(status(&b, &yes), Status::Open);
     b.set_daily_loss_limit(0.0);
     assert_eq!(b.today().1, None);
+}
+
+/// Buys `qty` SMPL at $10 with only the exits given, and fills it.
+fn held_with(b: &mut Broker, qty: i64, take_profit: Option<Price>, stop_loss: Option<Price>) {
+    b.on_trade("SMPL", c(1_000), ANY, T0);
+    let req = NewOrder {
+        bracket: Some(Bracket {
+            take_profit,
+            stop_loss,
+        }),
+        ..order(Side::Buy, OrderType::Market, qty)
+    };
+    b.place(req, T0, known);
+    b.on_trade("SMPL", c(1_000), ANY, T0 + 1);
+}
+
+#[test]
+fn a_stop_or_a_target_can_stand_alone() {
+    for (tp, sl, at) in [(None, Some(c(950)), 940), (Some(c(1_100)), None, 1_110)] {
+        let mut b = Broker::new();
+        held_with(&mut b, 10, tp, sl);
+        assert_eq!(b.position("SMPL").unwrap().qty, 10);
+        assert_eq!(b.working.len(), 1);
+        let out = b.on_trade("SMPL", c(at), ANY, T0 + 2);
+        assert_eq!(out.trades.len(), 1);
+        assert!(b.position("SMPL").is_none() && b.working.is_empty());
+        // Ids go on after the two that were used.
+        assert_eq!(
+            b.place(order(Side::Buy, OrderType::Market, 1), T0 + 3, known),
+            "o-3"
+        );
+    }
+}
+
+/// Sold by hand: the waiting exits must not open a short later.
+#[test]
+fn exits_never_outlive_or_exceed_the_position() {
+    let mut b = Broker::new();
+    held_with(&mut b, 10, Some(c(1_100)), Some(c(950)));
+    b.place(order(Side::Sell, OrderType::Market, 4), T0 + 2, known);
+    b.on_trade("SMPL", c(1_000), ANY, T0 + 3);
+    // Six left: the stop sells those, not the ten it was placed for.
+    let out = b.on_trade("SMPL", c(940), ANY, T0 + 4);
+    assert_eq!(out.fills[0].qty, 6);
+    assert!(b.position("SMPL").is_none() && b.working.is_empty());
+
+    let mut b = Broker::new();
+    held_with(&mut b, 10, Some(c(1_100)), Some(c(950)));
+    b.place(order(Side::Sell, OrderType::Market, 10), T0 + 2, known);
+    b.on_trade("SMPL", c(1_000), ANY, T0 + 3);
+    assert!(b.working.is_empty(), "both exits went with the position");
+    b.on_trade("SMPL", c(940), ANY, T0 + 4);
+    assert!(b.position("SMPL").is_none());
+}
+
+#[test]
+fn a_trade_costs_its_fee_once_and_never_more_than_the_cash() {
+    let mut b = Broker::new();
+    b.set_starting_cash(200 * 1_000_000);
+    b.set_fee(2_000_000);
+    held_with(&mut b, 10, None, Some(c(950)));
+    assert_eq!(b.cash(), 98 * 1_000_000);
+    let out = b.place(order(Side::Sell, OrderType::Market, 10), T0 + 2, known);
+    let done = b.on_trade("SMPL", c(1_000), ANY, T0 + 3);
+    assert_eq!(status(&b, &out), Status::Filled);
+    assert_eq!(done.trades[0].result_micros(), -2_000_000);
+    assert_eq!((b.cash(), b.realized()), (198 * 1_000_000, -2_000_000));
+    // $198 buys 19 shares and the fee, not 19.8; 20 would need $202.
+    let no = b.place(order(Side::Buy, OrderType::Market, 20), T0 + 4, known);
+    assert_eq!(
+        b.order(&no).unwrap().reject_reason,
+        Some(RejectReason::InsufficientBuyingPower)
+    );
+    b.reset();
+    assert_eq!(b.cash(), 200 * 1_000_000);
+    held_with(&mut b, 1, None, Some(c(950)));
+    assert_eq!(b.realized(), -2_000_000, "a reset keeps the fee");
 }

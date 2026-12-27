@@ -5406,6 +5406,11 @@ impl Market {
         }
     }
 
+    /// What each simulated trade costs (crate::trading, `practiceTrading`), from the next trade.
+    pub fn set_paper_fee(&self, micros: i128) {
+        self.0.paper.lock().expect("paper lock").set_fee(micros);
+    }
+
     /// The simulated account and the replay's place, as one moment. `None` while a replay rebuilds:
     /// the account is already the new time's and the clock still the old one's.
     fn practice_saved(&self) -> Option<crate::practice_state::Saved> {
@@ -5480,11 +5485,16 @@ impl Market {
         self.publish_paper(&paper, &[]);
     }
 
-    /// `paper.trades.clear`: forgets the past trades, not the account. The state goes out again for
+    /// `paper.trades.clear`: forgets the past trades (or only this day's), not the account. The state goes out again for
     /// its new `lastTradeId`, which is what makes clients read the list.
-    pub fn paper_trades_clear(&self) {
+    pub fn paper_trades_clear(&self, today: bool) {
+        let now = self.paper_now();
         let mut paper = self.0.paper.lock().expect("paper lock");
-        self.0.trades.clear();
+        if today {
+            self.0.trades.clear_day(now);
+        } else {
+            self.0.trades.clear();
+        }
         paper.touch();
         self.publish_paper(&paper, &[]);
     }

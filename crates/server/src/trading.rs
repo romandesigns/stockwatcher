@@ -12,6 +12,10 @@
 //!   An account with a trade in it takes it at its next reset. `"dailyLossPct": 6` beside it is
 //!   the loss, in percent of the day's opening balance, after which nothing new is opened that
 //!   day; 0 turns it off, nothing is [`DAILY_LOSS_PCT`].
+//! - `practiceTrading` (synced setting, written by clients): the practice page's Trades options
+//!   (packages/app-state trading.ts). The server reads one field, `"feeUsd"`: what each trade on the
+//!   REPLAY market costs, $0 to $100, nothing = free. The rest (size, stop, target, confirm) shapes
+//!   the orders the page sends.
 //! - `broker.status` (server-owned, like `alerts.state`): `{"alpacaPaper": {configured, state,
 //!   message, keys}}`, so Settings can say "not configured" and why. Never a key, never account
 //!   data.
@@ -33,6 +37,8 @@ use crate::settings::{Settings, SettingsOp};
 pub const ACCOUNT_NS: &str = "tradingAccount";
 /// Client-written: the simulator's account size.
 pub const SIM_ACCOUNT_NS: &str = "simulatorAccount";
+/// Client-written: the practice page's Trades options.
+pub const PRACTICE_NS: &str = "practiceTrading";
 /// Server-written: the Alpaca paper route's health.
 pub const STATUS_NS: &str = "broker.status";
 
@@ -70,14 +76,28 @@ pub fn daily_loss_pct(v: Option<&Value>) -> f64 {
         .unwrap_or(DAILY_LOSS_PCT)
 }
 
-/// Applies `simulatorAccount` to `markets` now and on every change.
+/// The practice fee in micro-dollars from the `practiceTrading` value.
+pub fn fee_micros(v: Option<&Value>) -> i128 {
+    v.and_then(|v| v.get("feeUsd"))
+        .and_then(Value::as_f64)
+        .filter(|f| (0.0..=100.0).contains(f))
+        .map_or(0, |f| (f * 1e6).round() as i128)
+}
+
+/// Applies `simulatorAccount` to `markets`, and `practiceTrading` to the replay ones, now and on
+/// every change.
 pub fn follow_account_size(settings: Settings, markets: Vec<Market>) {
     tokio::spawn(async move {
         let mut rx = settings.subscribe();
         loop {
             let v = settings.get(SIM_ACCOUNT_NS).await.map(|(_, v)| v);
             let (micros, loss) = (starting_cash_micros(v.as_ref()), daily_loss_pct(v.as_ref()));
+            let fee = settings.get(PRACTICE_NS).await.map(|(_, v)| v);
+            let fee = fee_micros(fee.as_ref());
             for m in &markets {
+                if m.mode() == market_providers::ClockMode::Replay {
+                    m.set_paper_fee(fee);
+                }
                 m.set_paper_starting_cash(micros);
                 m.set_paper_daily_loss(loss);
             }
@@ -85,7 +105,8 @@ pub fn follow_account_size(settings: Settings, markets: Vec<Market>) {
                 match rx.recv().await {
                     Ok(frame) => {
                         if serde_json::from_str::<Value>(&frame).is_ok_and(|v| {
-                            v["type"] == "settings.changed" && v["ns"] == SIM_ACCOUNT_NS
+                            v["type"] == "settings.changed"
+                                && (v["ns"] == SIM_ACCOUNT_NS || v["ns"] == PRACTICE_NS)
                         }) {
                             break;
                         }
@@ -212,6 +233,20 @@ mod tests {
             assert_eq!(starting_cash_micros(Some(&v)), dollars * 1_000_000, "{v}");
         }
         assert_eq!(starting_cash_micros(None), 100_000 * 1_000_000);
+    }
+
+    #[test]
+    fn the_fee_is_read_strictly() {
+        assert_eq!(fee_micros(Some(&json!({"feeUsd": 1.5}))), 1_500_000);
+        for v in [
+            json!({"feeUsd": -1}),
+            json!({"feeUsd": 101}),
+            json!({"feeUsd": "2"}),
+            json!(3),
+        ] {
+            assert_eq!(fee_micros(Some(&v)), 0, "{v}");
+        }
+        assert_eq!(fee_micros(None), 0);
     }
 
     fn route() -> Service {

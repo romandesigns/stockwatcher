@@ -25,14 +25,19 @@ pub struct RoundTrip {
     /// What the shares cost to open, and what they were worth closing (both positive).
     pub entry_micros: i64,
     pub exit_micros: i64,
+    /// What the trade cost ([`crate::Broker::set_fee`]); 0 in logs from before 2026-12-27.
+    #[serde(default)]
+    pub fee_micros: i64,
 }
 
 impl RoundTrip {
+    /// After the fee.
     pub fn result_micros(&self) -> i64 {
-        match self.side {
+        let made = match self.side {
             Side::Buy => self.exit_micros.saturating_sub(self.entry_micros),
             Side::Sell => self.entry_micros.saturating_sub(self.exit_micros),
-        }
+        };
+        made.saturating_sub(self.fee_micros)
     }
 }
 
@@ -45,6 +50,8 @@ struct Open {
     left: i64,
     entry: i128,
     exit: i128,
+    #[serde(default)]
+    fee: i64,
 }
 
 /// The trades still open, by symbol.
@@ -60,8 +67,9 @@ fn micros(v: i128) -> i64 {
 }
 
 impl TradeBook {
-    /// Applies one execution, in the order the broker made them; the trade it finished, if any.
-    pub(crate) fn fill(&mut self, f: &Fill) -> Option<RoundTrip> {
+    /// Applies one execution, in the order the broker made them: the trade it finished, if any, and
+    /// whether it opened one (which then costs `fee`).
+    pub(crate) fn fill(&mut self, f: &Fill, fee: i64) -> (Option<RoundTrip>, bool) {
         let mut qty = f.qty;
         let mut closed = None;
         if let Some(o) = self.0.get_mut(&f.symbol)
@@ -72,8 +80,7 @@ impl TradeBook {
             o.exit += money(out, f.price);
             qty -= out;
             if o.left == 0 {
-                let o = self.0.remove(&f.symbol)?;
-                closed = Some(RoundTrip {
+                closed = self.0.remove(&f.symbol).map(|o| RoundTrip {
                     symbol: f.symbol.clone(),
                     side: o.side,
                     qty: o.qty,
@@ -81,9 +88,11 @@ impl TradeBook {
                     closed_at: f.t,
                     entry_micros: micros(o.entry),
                     exit_micros: micros(o.exit),
+                    fee_micros: o.fee,
                 });
             }
         }
+        let opened = qty > 0 && !self.0.contains_key(&f.symbol);
         if qty > 0 {
             let o = self.0.entry(f.symbol.clone()).or_insert(Open {
                 side: f.side,
@@ -92,12 +101,13 @@ impl TradeBook {
                 left: 0,
                 entry: 0,
                 exit: 0,
+                fee,
             });
             o.qty += qty;
             o.left += qty;
             o.entry += money(qty, f.price);
         }
-        closed
+        (closed, opened)
     }
 
     pub(crate) fn clear(&mut self) {
@@ -124,12 +134,12 @@ mod tests {
     #[test]
     fn a_trade_added_to_and_sold_in_parts_is_one_round_trip() {
         let mut b = TradeBook::default();
-        assert_eq!(b.fill(&fill("A", Side::Buy, 100, 200, 1)), None);
-        assert_eq!(b.fill(&fill("A", Side::Sell, 50, 300, 2)), None);
-        assert_eq!(b.fill(&fill("A", Side::Buy, 100, 400, 3)), None);
+        assert_eq!(b.fill(&fill("A", Side::Buy, 100, 200, 1), 0).0, None);
+        assert_eq!(b.fill(&fill("A", Side::Sell, 50, 300, 2), 0).0, None);
+        assert_eq!(b.fill(&fill("A", Side::Buy, 100, 400, 3), 0).0, None);
         // Another symbol's fills never touch it.
-        assert_eq!(b.fill(&fill("B", Side::Sell, 10, 100, 4)), None);
-        let t = b.fill(&fill("A", Side::Sell, 150, 500, 5)).unwrap();
+        assert_eq!(b.fill(&fill("B", Side::Sell, 10, 100, 4), 0).0, None);
+        let t = b.fill(&fill("A", Side::Sell, 150, 500, 5), 0).0.unwrap();
         assert_eq!(
             (t.side, t.qty, t.opened_at, t.closed_at),
             (Side::Buy, 200, 1, 5)
@@ -142,10 +152,10 @@ mod tests {
     #[test]
     fn crossing_zero_closes_one_trade_and_opens_the_other_side() {
         let mut b = TradeBook::default();
-        b.fill(&fill("A", Side::Buy, 100, 200, 1));
-        let long = b.fill(&fill("A", Side::Sell, 150, 100, 2)).unwrap();
+        b.fill(&fill("A", Side::Buy, 100, 200, 1), 0);
+        let long = b.fill(&fill("A", Side::Sell, 150, 100, 2), 0).0.unwrap();
         assert_eq!((long.qty, long.result_micros()), (100, -100_000_000));
-        let short = b.fill(&fill("A", Side::Buy, 50, 50, 3)).unwrap();
+        let short = b.fill(&fill("A", Side::Buy, 50, 50, 3), 0).0.unwrap();
         assert_eq!(
             (short.side, short.qty, short.opened_at),
             (Side::Sell, 50, 2)
@@ -154,11 +164,23 @@ mod tests {
     }
 
     #[test]
+    fn each_trade_pays_its_fee_once() {
+        let mut b = TradeBook::default();
+        assert!(b.fill(&fill("A", Side::Buy, 100, 200, 1), 1_000_000).1);
+        assert!(!b.fill(&fill("A", Side::Buy, 100, 200, 2), 1_000_000).1);
+        assert!(!b.fill(&fill("A", Side::Sell, 50, 200, 3), 1_000_000).1);
+        // Through zero: the long is done, and the short is a trade of its own.
+        let (long, opened) = b.fill(&fill("A", Side::Sell, 200, 200, 4), 1_000_000);
+        assert_eq!(long.unwrap().result_micros(), -1_000_000);
+        assert!(opened);
+    }
+
+    #[test]
     fn a_reset_forgets_what_was_open() {
         let mut b = TradeBook::default();
-        b.fill(&fill("A", Side::Buy, 100, 200, 1));
+        b.fill(&fill("A", Side::Buy, 100, 200, 1), 0);
         b.clear();
         // Without the reset this would have closed the long.
-        assert_eq!(b.fill(&fill("A", Side::Sell, 100, 300, 2)), None);
+        assert_eq!(b.fill(&fill("A", Side::Sell, 100, 300, 2), 0).0, None);
     }
 }

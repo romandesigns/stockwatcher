@@ -42,6 +42,7 @@ import { offPanels } from "./practice/offPanels.ts";
 import { PRACTICE_SIDE } from "./practice/layout.ts";
 import { AboutPractice, NotInPractice, PaperSummary } from "./practice/PracticeMarker.tsx";
 import { PracticeAccountOptions } from "./practice/PracticeAccountOptions.tsx";
+import { usePracticeTrading } from "./practice/usePracticeTrading.tsx";
 import { usePracticeToasts } from "./practice/practiceToasts.ts";
 import { createSelectedChart, useSelectedChart, type SelectedChart } from "./practice/selectedChart.ts";
 import { SearchPill } from "./search/SearchPill.tsx";
@@ -152,9 +153,9 @@ function PracticeApp({ choice, feed }: { choice: SourceChoice; feed: ChartFeed }
   const symbol = shown[selected] ?? shown[0] ?? DEFAULT_SYMBOL;
   // The page's shown symbol is the selected chart's (app-state `shownSymbol`).
   useLayoutEffect(() => app.showSymbol(symbol), [app, symbol]);
-  const trading = usePaperTrading(feed);
+  const { trading, confirm: confirmOrder } = usePracticeTrading(usePaperTrading(feed), true);
   const pastTrades = usePaperTrades(feed, "replay");
-  const tradesOptions = useMemo(() => (feed.paper ? <PracticeAccountOptions paper={feed.paper} past={pastTrades.data?.totals ?? null} /> : null), [feed.paper, pastTrades.data]);
+  const tradesOptions = useMemo(() => (feed.paper ? <PracticeAccountOptions paper={feed.paper} past={pastTrades.data} /> : null), [feed.paper, pastTrades.data]);
   const hiddenPanels = useApp((s) => s.hiddenPanels.practice);
   const panelOrder = useApp((s) => s.panelOrders.practice);
   const swapPanels = useCallback((a: string, b: string) => app.swapPanels("practice", a, b), [app]);
@@ -363,6 +364,7 @@ function PracticeApp({ choice, feed }: { choice: SourceChoice; feed: ChartFeed }
       </ScrollArea>
 
       <OpportunityHost feed={feed} source="replay" />
+      {confirmOrder}
     </div>
   );
 }

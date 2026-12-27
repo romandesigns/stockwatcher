@@ -86,6 +86,7 @@ import {
   type ObjectHit,
   type OrderModify,
   type OrderPlace,
+  type OrderSide,
   type PaperState,
   type ToolboxPlacement,
   type ChartOptions,
@@ -331,7 +332,10 @@ export interface ChartAlerts {
 /** What the host wires for chart trading: the simulator or the Alpaca paper route, whichever the state says (the chart never talks to a server). */
 export interface ChartTrading {
   state: PaperState | null;
-  onPlace: (order: Omit<OrderPlace, "type">) => void;
+  /** `last` reads the symbol's last trade at any time, for a host that asks before it sends. */
+  onPlace: (order: Omit<OrderPlace, "type">, last?: () => number | null) => void;
+  /** Shares a new order starts from (the practice page's Trades options); absent: the menu's sizes. */
+  sizeFor?: (symbol: string, side: OrderSide, price: number | null) => number;
   onModify: (change: Omit<OrderModify, "type">) => void;
   onCancel: (id: string) => void;
 }
@@ -844,6 +848,16 @@ export function CandleChart({
       saveJson(persistKey && `${persistKey}:tradeQty`, q);
     }
   };
+  // The last trade, readable after this render (a host may ask before it sends).
+  const lastRef = useRef(last);
+  useEffect(() => {
+    lastRef.current = last;
+  }, [last]);
+  const lastNow = useCallback(() => lastRef.current, []);
+  // With sizes of the host's own the menu starts from those each time it opens, until one is picked.
+  const [menuQty, setMenuQty] = useState<number | null>(null);
+  const sizeFor = trading?.sizeFor;
+  const menuSize = (side: OrderSide, price: number | null) => (sizeFor ? (menuQty ?? sizeFor(symbol, side, price)) : tradeQty);
   const orderFromMenu = (side: "buy" | "sell", type: "limit" | "stop" | "market") => {
     if (!trading) return;
     const price = tradeMenu.price;
@@ -852,9 +866,9 @@ export function CandleChart({
       symbol,
       side,
       orderType: type,
-      qty: tradeQty,
+      qty: menuSize(side, type === "market" ? last : price),
       ...(type === "limit" ? { limitPrice: price } : type === "stop" ? { stopPrice: price } : {}),
-    });
+    }, lastNow);
   };
 
   // Opens the quick alert card at a height (chart px), with the direction the price means.
@@ -1253,7 +1267,7 @@ export function CandleChart({
       qty: plan.qty,
       limitPrice: plan.entry,
       bracket: { takeProfit: plan.target, stopLoss: plan.stop },
-    });
+    }, lastNow);
     // The plan became orders: their lines replace the zones.
     setDrawings(drawings.filter((x) => x.id !== d.id));
     setSelected(null);
@@ -1596,14 +1610,16 @@ export function CandleChart({
           open={tradeMenu.open}
           onOpenChange={(open) => {
             setTradeMenu((t) => ({ ...t, open }));
+            setMenuQty(null);
             if (!open) setPointer(null);
           }}
           anchor={tradeMenu.at}
           symbol={symbol}
           price={tradeMenu.price}
           last={last}
-          qty={tradeQty}
-          onQtyChange={changeTradeQty}
+          qty={sizeFor ? menuQty : tradeQty}
+          onQtyChange={(q) => (sizeFor ? setMenuQty(q) : q !== null && changeTradeQty(q))}
+          sizeFor={sizeFor ? menuSize : undefined}
           onOrder={orderFromMenu}
           onTicket={() => tradeMenu.at && openTicket(tradeMenu.price, tradeMenu.at.y, tradeMenu.at.x)}
           account={trading.state}
@@ -1645,7 +1661,8 @@ export function CandleChart({
           symbol={symbol}
           last={last}
           price={ticket.price}
-          onSubmit={(o) => trading.onPlace({ ...o, clientOrderId: newId("c") })}
+          sizeFor={sizeFor}
+          onSubmit={(o) => trading.onPlace({ ...o, clientOrderId: newId("c") }, lastNow)}
           finalFocus={canvasRef}
           fills={fills}
           realized={trading.state?.account.realizedPnl ?? 0}

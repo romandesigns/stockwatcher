@@ -4,6 +4,7 @@ import { ConnectionGate, type Connection } from "../ConnectionGate.tsx";
 import { DEFAULT_SYMBOL, followServer } from "../feed/source.ts";
 import { useCandidates } from "../feed/useCandidates.ts";
 import { usePaperTrading } from "../feed/usePaperTrading.ts";
+import { usePracticeTrading } from "../practice/usePracticeTrading.tsx";
 import { Toaster } from "../lib/toast.tsx";
 import { AppSettingsDialog } from "../nav/settings.tsx";
 import { TickerSearch } from "../search/TickerSearch.tsx";
@@ -51,7 +52,7 @@ function ChartWindow({ target, choice, feed }: { target: PopoutTarget } & Connec
   }, []);
   const candidates = useCandidates(choice, clockDay, feed.symbols);
   const current = followServer(choice, candidates.server);
-  const trading = usePaperTrading(feed);
+  const { trading, confirm: confirmOrder } = usePracticeTrading(usePaperTrading(feed), target.kind === "practice");
   const searchOpen = useApp((s) => s.searchOpen);
   const recents = useApp((s) => s.searchRecents);
 
@@ -136,6 +137,7 @@ function ChartWindow({ target, choice, feed }: { target: PopoutTarget } & Connec
         windowControl={{ mode: "in", onReturn: returnHome }}
       />
       <TickerSearch open={searchOpen} onOpenChange={app.setSearchOpen} symbols={candidates.symbols} search={feed.quoteSearch} mock={current.fixtureData} current={symbol} recents={recents} onSelect={pick} />
+      {confirmOrder}
     </>
   );
 }

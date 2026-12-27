@@ -35,6 +35,10 @@ struct Entry {
     /// 1, 2, 3, … and never reused: the order trades were made in, which is not the order of their
     /// market times (a replay goes back in time).
     id: u64,
+    /// When it was really made, epoch ms (the trip's own times are the replayed day's); 0 in logs
+    /// from before 2026-12-27.
+    #[serde(default)]
+    made_at: i64,
     #[serde(flatten)]
     trip: RoundTrip,
 }
@@ -70,7 +74,9 @@ struct TradeWire<'a> {
     /// Average prices and the result, in dollars.
     entry: f64,
     exit: f64,
+    /// After the fee, which is beside it.
     result: f64,
+    fee: f64,
 }
 
 #[derive(Debug, Serialize)]
@@ -151,12 +157,13 @@ impl TradeLog {
         if trips.is_empty() {
             return;
         }
+        let made_at = crate::observe::wall_now().div_euclid(1_000_000);
         {
             let mut log = self.0.log.lock().expect("trade log lock");
             for trip in trips {
                 log.last_id += 1;
                 let id = log.last_id;
-                log.trades.push_back(Entry { id, trip });
+                log.trades.push_back(Entry { id, made_at, trip });
             }
             while log.trades.len() > KEPT {
                 log.trades.pop_front();
@@ -169,9 +176,20 @@ impl TradeLog {
     /// Takes an id of its own, so `lastTradeId` moves and every client reads the empty list, and
     /// no later trade reuses one a client has seen.
     pub fn clear(&self) {
+        self.forget(|_| true);
+    }
+
+    /// Forgets the trades closed on the trading day `now` (epoch ms, the market's clock) is in, so
+    /// a day practised badly can be done over without losing the others (owner, 2026-12-27).
+    pub fn clear_day(&self, now: i64) {
+        let day = paper_broker::trading_day(now);
+        self.forget(|t| paper_broker::trading_day(t.closed_at) == day);
+    }
+
+    fn forget(&self, gone: impl Fn(&RoundTrip) -> bool) {
         {
             let mut log = self.0.log.lock().expect("trade log lock");
-            log.trades.clear();
+            log.trades.retain(|e| !gone(&e.trip));
             log.last_id += 1;
         }
         self.save_soon();
@@ -204,6 +222,7 @@ impl TradeLog {
                 entry: avg(t.entry_micros),
                 exit: avg(t.exit_micros),
                 result: dollars(t.result_micros().into()),
+                fee: dollars(t.fee_micros.into()),
             }
         });
         serde_json::to_value(TradesWire {
@@ -233,7 +252,32 @@ mod tests {
             closed_at: 2_000,
             entry_micros: entry * 1_000_000,
             exit_micros: exit * 1_000_000,
+            fee_micros: 0,
         }
+    }
+
+    #[test]
+    fn clearing_a_day_keeps_the_others_and_moves_the_id() {
+        let day = 86_400_000;
+        let at = |closed_at| RoundTrip {
+            closed_at,
+            fee_micros: 1_000_000,
+            ..trip("A", Side::Buy, 200, 250)
+        };
+        let log = TradeLog::default();
+        log.record(vec![at(10 * day), at(11 * day), at(11 * day + 60_000)]);
+        log.clear_day(11 * day + 3_600_000);
+        let j = log.json();
+        assert_eq!(
+            (j["totals"]["trades"].clone(), j["lastId"].clone()),
+            (1.into(), 4.into())
+        );
+        assert_eq!(j["trades"][0]["closedAt"], 10 * day);
+        // The result is after the fee.
+        assert_eq!(
+            (&j["trades"][0]["fee"], &j["trades"][0]["result"]),
+            (&1.0.into(), &49.0.into())
+        );
     }
 
     #[test]

@@ -161,7 +161,15 @@ fill or trigger anything.
   `paper.state.lastTradeId` moves when one closes, so clients read again then and never poll. The
   practice page's Trades panel shows the replay's; the live log is written but not shown yet.
   `paper.reset` leaves the log alone too; `paper.trades.clear` (the Trades panel's options) empties it
-  and moves `lastTradeId`.
+  and moves `lastTradeId`; with `"today": true` only the trades of the replayed day go. Each log entry
+  also keeps `made_at`, when it was really made (not sent to clients yet).
+- **Trades options** (owner, 2026-12-27; synced `practiceTrading`, `packages/app-state/src/practiceTrading.ts`):
+  what each new practice trade starts from: its size (a share of the account lost at the stop, or a
+  number of shares), a stop and a target in percent, and whether to ask first. The page turns them into
+  an ordinary order with a bracket (`apps/web/src/practice/usePracticeTrading.tsx`), so everything can
+  still be changed on the trade, and an order that closes a position gets neither. The server reads
+  `feeUsd` only: the replay simulator charges it once per round trip, when it opens, and `result` in the
+  past trades is after it. The live market and the phone app do not use these options.
 - The account starts with $100,000 and has no margin ("Realism").
 
 ## Bracket orders (position tool, 2026-10-17)
@@ -176,8 +184,9 @@ exits that cancel each other (OCO).
   "bracket": { "takeProfit": 3.50, "stopLoss": 3.31 } }
 ```
 
-- `bracket` is optional on any entry (`market`, `limit`, `stop`, `stop_limit`). Both legs are required
-  when it is present. The broker creates **three** orders in one step: the entry, then
+- `bracket` is optional on any entry (`market`, `limit`, `stop`, `stop_limit`). At least one
+  leg is required when it is present (both for Alpaca paper); a leg left out is simply not created.
+  With both, the broker creates **three** orders in one step: the entry, then
   `takeProfit` as a limit on the opposite side, then `stopLoss` as a stop on the opposite side, each
   for the entry's `qty`. For a buy entry these are a sell limit and a sell stop; for a sell (short)
   entry, a buy limit and a buy stop.
@@ -195,6 +204,9 @@ exits that cancel each other (OCO).
 - **Lifecycle:**
   - The entry fills: both exits go `pending → open` on that same trade. They are only checked from the
     **next** trade, the same conservative rule as a triggered stop-limit.
+  - An exit only ever closes: it fills at most the shares still held, and when the position is gone
+    (sold by hand) the exits still working are cancelled, instead of opening the opposite position
+    later (2026-12-27).
   - One exit fills: the other goes to `cancelled`. `rejectReason` stays `null`; a client tells it
     apart through its sibling's fill.
   - The entry is cancelled (or rejected) while the exits are pending: both exits are cancelled.
@@ -256,8 +268,8 @@ Decisions the contract left open:
 
 Decisions the bracket section left open:
 
-- **A missing leg** (`"bracket": {"takeProfit": 3.5}`) is a `missing_price` rejection, like a limit
-  without its limit; a non-numeric leg is `error bad_order`. `"bracket": null` is a plain order.
+- **No leg at all** (`"bracket": {}`) is a `missing_price` rejection, like a limit without its limit
+  (since 2026-12-27 one leg alone is accepted); a non-numeric leg is `error bad_order`. `"bracket": null` is a plain order.
 - **Leg checks** run per leg, take-profit first, each `bad_price` then `sub_penny` (the same order
   as an entry's own prices), then `bad_bracket`. The bracket rule is **strict**: an exit at the
   entry price, or a take-profit equal to the stop-loss, is `bad_bracket`.

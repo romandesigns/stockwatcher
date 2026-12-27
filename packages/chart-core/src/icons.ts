@@ -158,7 +158,12 @@ export type IconName =
   | "help"
   | "session"
   | "popOut"
-  | "popIn";
+  | "popIn"
+  | "wallet"
+  | "layers"
+  | "fee"
+  | "confirm"
+  | "download";
 
 export const ICONS: Readonly<Record<IconName, IconDef>> = {
   // Drawing tools: the drawn object is primary, its handles and fills secondary.
@@ -261,6 +266,13 @@ export const ICONS: Readonly<Record<IconName, IconDef>> = {
     P("M8 1.6v1.6M8 12.8v1.6M1.6 8h1.6M12.8 8h1.6M3.5 3.5l1.1 1.1M11.4 11.4l1.1 1.1M3.5 12.5l1.1-1.1M11.4 4.6l1.1-1.1", { width: 2 }),
     S(circlePath(8, 8, 1.5)),
   ]),
+  // The practice Trades options (owner, 2026-12-27): the account's money, a trade's size, its
+  // cost, the question before an order, and the export.
+  wallet: icon([S("M2.5 5.5h11v7.5h-11z", { paint: "fill" }), P("M2.5 5.5 10.5 3v2.5M2.5 5.5h11v7.5h-11zM10.8 9.2h.6")]),
+  layers: icon([S("M2.5 10.5 8 13.5l5.5-3"), P("M2.5 6.5 8 3.5l5.5 3L8 9.5z")]),
+  fee: icon([S("M6 8.8h3"), P("M4 2.5h8v11l-2-1.3-2 1.3-2-1.3-2 1.3zM6 6h4")]),
+  confirm: icon([S(circlePath(8, 8, 5.5)), P("M5.6 8.2 7.3 9.9 10.5 6.4")]),
+  download: icon([S("M3 13.5h10"), P("M8 2.5v7.5M5 7.2l3 3 3-3")]),
   // A drawing's colour, for the Drawing settings row (the toolbox itself shows the live swatch):
   // a drop, its body soft, its outline crisp.
   color: icon([S(DROP, { paint: "fill" }), P(DROP)]),

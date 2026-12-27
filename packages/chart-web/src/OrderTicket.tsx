@@ -27,6 +27,8 @@ export interface OrderTicketProps {
   realized?: number;
   /** The account's state, for its badge ("Simulator" / "Alpaca paper") and buying power. */
   account?: PaperState | null;
+  /** Shares to start from, by side and price, until a number is typed (the practice page's Trades options). */
+  sizeFor?: (symbol: string, side: OrderSide, price: number | null) => number;
 }
 
 const TYPES: readonly { v: Exclude<OrderType, "stop_limit">; label: string }[] = [
@@ -48,11 +50,11 @@ const inputClass = "h-8 w-full rounded-md bg-bg-row px-2 font-mono text-sm tabul
  * grid the broker accepts. Nothing here talks to a server: it hands the order
  * to onSubmit.
  */
-export function OrderTicket({ open, onOpenChange, anchor, symbol, last, price, onSubmit, finalFocus, fills, realized = 0, account }: OrderTicketProps) {
+export function OrderTicket({ open, onOpenChange, anchor, symbol, last, price, onSubmit, finalFocus, fills, realized = 0, account, sizeFor }: OrderTicketProps) {
   const [side, setSide] = useState<OrderSide>("buy");
   const [type, setType] = useState<Exclude<OrderType, "stop_limit">>("market");
   const [typeByHand, setTypeByHand] = useState(false);
-  const [qty, setQty] = useState("100");
+  const [typedQty, setTypedQty] = useState<string | null>(sizeFor ? null : "100");
   const [px, setPx] = useState("");
 
   // Each opening starts from where it was opened.
@@ -60,6 +62,7 @@ export function OrderTicket({ open, onOpenChange, anchor, symbol, last, price, o
     if (!open) return;
     setSide("buy");
     setTypeByHand(false);
+    if (sizeFor) setTypedQty(null);
     if (price !== null && last !== null) {
       setType(orderTypeAt("buy", price, last));
       setPx(formatPrice(snapPrice(price)));
@@ -67,7 +70,9 @@ export function OrderTicket({ open, onOpenChange, anchor, symbol, last, price, o
       setType("market");
       setPx(last !== null ? formatPrice(snapPrice(last)) : "");
     }
-  }, [open, price, last]);
+    // Only its presence matters: the function itself is new with every account state, which would
+    // wipe a number being typed.
+  }, [open, price, last, !sizeFor]);
 
   const changeSide = (s: OrderSide) => {
     setSide(s);
@@ -81,9 +86,11 @@ export function OrderTicket({ open, onOpenChange, anchor, symbol, last, price, o
     return { getBoundingClientRect: () => DOMRect.fromRect({ x, y, width: 0, height: 0 }) };
   }, [anchor]);
 
+  const p = Number(px);
+  const at = type === "market" || !(p > 0) ? last : p;
+  const qty = typedQty ?? String(sizeFor?.(symbol, side, at) ?? 100);
   const n = Number(qty);
   const qtyOk = Number.isInteger(n) && n > 0 && n <= 1_000_000;
-  const p = Number(px);
   const priceOk = type === "market" || (Number.isFinite(p) && p > 0);
   const snapped = priceOk && type !== "market" ? snapPrice(p) : null;
   const est = type === "market" ? last : snapped;
@@ -146,7 +153,7 @@ export function OrderTicket({ open, onOpenChange, anchor, symbol, last, price, o
               Shares
             </label>
             <div className="flex gap-1">
-              <Input id="ticket-qty" className={cn(inputClass, "min-w-0 flex-1")} inputMode="numeric" value={qty} onChange={(e) => setQty(e.target.value.replace(/[^\d]/g, ""))} aria-invalid={!qtyOk} />
+              <Input id="ticket-qty" className={cn(inputClass, "min-w-0 flex-1")} inputMode="numeric" value={qty} onChange={(e) => setTypedQty(e.target.value.replace(/[^\d]/g, ""))} aria-invalid={!qtyOk} />
               {QUICK_QTY.map((q) => (
                 <Button
                   key={q}
@@ -155,7 +162,7 @@ export function OrderTicket({ open, onOpenChange, anchor, symbol, last, price, o
                   size="sm"
                   aria-label={`${q} shares`}
                   className={cn("h-8 w-10 shrink-0 rounded-md bg-bg-row font-mono text-[11px] text-muted-foreground", qty === String(q) && "bg-bg-raised text-foreground")}
-                  onClick={() => setQty(String(q))}
+                  onClick={() => setTypedQty(String(q))}
                 >
                   {q === 1000 ? "1K" : q}
                 </Button>

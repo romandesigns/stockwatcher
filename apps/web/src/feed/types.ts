@@ -82,7 +82,7 @@ export interface ChartFeed {
   close(): void;
 }
 
-export type PaperCommand = OrderPlace | OrderModify | OrderCancel | { type: "paper.reset" } | { type: "paper.trades.clear" };
+export type PaperCommand = OrderPlace | OrderModify | OrderCancel | { type: "paper.reset" } | { type: "paper.trades.clear"; /** Only the replayed day's. */ today?: true };
 
 /** docs/architecture/chart-trading-sim.md: state is broadcast whole; fills are events. */
 export interface PaperChannel {

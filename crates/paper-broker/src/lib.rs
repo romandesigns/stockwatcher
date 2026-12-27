@@ -272,8 +272,9 @@ fn bracket_ok(long: bool, tp: Option<Price>, entry: Option<Price>, sl: Option<Pr
     beyond(tp, sl) && beyond(tp, entry) && beyond(entry, sl)
 }
 
-/// The exits of a bracket as they arrive. A leg is `None` when the client left it out, which is
-/// a `missing_price` rejection like a limit order without its limit.
+/// The exits of a bracket as they arrive. A leg is `None` when the client left it out: the entry
+/// then gets the other one alone (owner, 2026-12-27: a stop or a target can be off). Neither is a
+/// `missing_price` rejection, like a limit order without its limit.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Bracket {
     pub take_profit: Option<Price>,
@@ -443,6 +444,10 @@ pub fn check_new_order(req: &NewOrder) -> Result<(), RejectReason> {
     let stop = req.stop_price.filter(|_| req.order_type.takes_stop());
     Broker::validate(req, limit, stop, &|_: &str| true)?;
     if let Some(b) = req.bracket {
+        // One exit alone is this simulator's; the route's bracket orders carry both.
+        if b.take_profit.is_none() || b.stop_loss.is_none() {
+            return Err(RejectReason::MissingPrice);
+        }
         Broker::validate_bracket(req.side, entry_price(req.order_type, limit, stop), b)?;
     }
     Ok(())
@@ -581,6 +586,9 @@ pub struct Broker {
     /// 0 = no limit.
     #[serde(default)]
     daily_loss_pct: f64,
+    /// What one trade costs, flat to flat, charged when it opens ([`Broker::set_fee`]).
+    #[serde(default)]
+    fee: i128,
     /// The trading day of the last order or trade, and `realized` when it began.
     #[serde(default)]
     day: (i64, i128),
@@ -614,6 +622,7 @@ impl Broker {
             cash: STARTING_CASH_MICROS,
             realized: 0,
             daily_loss_pct: 0.0,
+            fee: 0,
             day: (0, 0),
             working: Vec::new(),
             finished: VecDeque::new(),
@@ -657,6 +666,7 @@ impl Broker {
             cash: self.cash,
             realized: self.realized,
             daily_loss_pct: self.daily_loss_pct,
+            fee: self.fee,
             day: self.day,
             working: self.working.clone(),
             finished: self.finished.clone(),
@@ -707,10 +717,27 @@ impl Broker {
         changed
     }
 
-    /// Starts a new trading day when `t` (epoch ms) is in one. The shift puts 04:00-20:00 ET on
-    /// one date in both halves of the year.
+    /// What each trade costs, in micro-dollars (owner, 2026-12-27: practise with a broker's fee).
+    /// Paid once per round trip, when it opens, so adding to a position or selling it in parts is
+    /// free. Applies from the next trade; it survives a reset, like the starting cash.
+    pub fn set_fee(&mut self, micros: i128) {
+        self.fee = micros.max(0);
+    }
+
+    /// The fee a fill opening `opening` shares on `side` pays: none when it only closes, or adds to
+    /// a trade already paid for.
+    fn fee_due(&self, symbol: &str, side: Side, opening: i64) -> i128 {
+        let held = self.positions.get(symbol).map_or(0, |p| p.qty);
+        if opening > 0 && held.signum() != side.sign() {
+            self.fee
+        } else {
+            0
+        }
+    }
+
+    /// Starts a new trading day when `t` (epoch ms) is in one.
     fn roll_day(&mut self, t: i64) {
-        let day = (t - 5 * 3_600_000).div_euclid(86_400_000);
+        let day = trading_day(t);
         if day != self.day.0 {
             self.day = (day, self.realized);
         }
@@ -774,7 +801,8 @@ impl Broker {
             tape.prints.back().map(|p| p.0).or(tape.last)
         });
         let opening = self.opening(&o.symbol, o.side, o.left());
-        price.map_or(0, |p| opening as i128 * p.micros() as i128)
+        let fee = self.fee_due(&o.symbol, o.side, opening);
+        price.map_or(0, |p| opening as i128 * p.micros() as i128 + fee)
     }
 
     /// Whether `o`'s limit would wait in the book at `t` rather than trade at once, by the latest
@@ -847,8 +875,8 @@ impl Broker {
     /// (of the entry, for a bracket).
     ///
     /// A bracket is created in this one step, so no client ever sees an entry without its exits:
-    /// the entry, then the take-profit, then the stop-loss, with consecutive ids, both exits
-    /// `pending`. A rejected bracket is only the rejected entry; it still carries its role and
+    /// the entry, then the take-profit, then the stop-loss (or the one of them it has), with
+    /// consecutive ids, the exits `pending`. A rejected bracket is only the rejected entry; it still carries its role and
     /// group, so a client can tell which ticket it came from.
     pub fn place(&mut self, req: NewOrder, now: i64, known: impl Fn(&str) -> bool) -> String {
         let num = self.next_num;
@@ -944,16 +972,18 @@ impl Broker {
                     fill_cost: 0,
                     resting: true,
                 };
-                let tp = exit(
-                    num + 1,
-                    Role::TakeProfit,
-                    OrderType::Limit,
-                    b.take_profit,
-                    None,
-                );
-                let sl = exit(num + 2, Role::StopLoss, OrderType::Stop, None, b.stop_loss);
-                self.next_num += 2;
-                self.working.extend([order, tp, sl]);
+                let mut exits = Vec::with_capacity(2);
+                if b.take_profit.is_some() {
+                    let (n, role) = (num + 1, Role::TakeProfit);
+                    exits.push(exit(n, role, OrderType::Limit, b.take_profit, None));
+                }
+                if b.stop_loss.is_some() {
+                    let (n, role) = (num + 1 + exits.len() as u64, Role::StopLoss);
+                    exits.push(exit(n, role, OrderType::Stop, None, b.stop_loss));
+                }
+                self.next_num += exits.len() as u64;
+                self.working.push(order);
+                self.working.extend(exits);
             }
             (None, None) => self.working.push(order),
         }
@@ -961,17 +991,18 @@ impl Broker {
         id
     }
 
-    /// A bracket's own checks, after the entry passed its: each leg present (`missing_price`),
+    /// A bracket's own checks, after the entry passed its: a leg present (`missing_price`), each
     /// positive and on the grid (`bad_price`, `sub_penny`, per leg in the same order as an
     /// entry's prices, take-profit first), then the three prices in bracket order
     /// (`bad_bracket`).
     fn validate_bracket(side: Side, entry: Option<Price>, b: Bracket) -> Result<(), RejectReason> {
-        let (Some(tp), Some(sl)) = (b.take_profit, b.stop_loss) else {
+        if b.take_profit.is_none() && b.stop_loss.is_none() {
             return Err(RejectReason::MissingPrice);
-        };
-        check_price(tp)?;
-        check_price(sl)?;
-        if bracket_ok(side == Side::Buy, Some(tp), entry, Some(sl)) {
+        }
+        for p in [b.take_profit, b.stop_loss].into_iter().flatten() {
+            check_price(p)?;
+        }
+        if bracket_ok(side == Side::Buy, b.take_profit, entry, b.stop_loss) {
             Ok(())
         } else {
             Err(RejectReason::BadBracket)
@@ -1275,16 +1306,29 @@ impl Broker {
             };
             let Some(at) = fill_at else { continue };
             let o = &self.working[i];
-            let (num, role, group, want) = (o.num, o.role, o.oco_group, o.fillable().min(size));
+            let (num, role, group) = (o.num, o.role, o.oco_group);
+            // An exit only ever closes: never more than is held, however the rest was sold.
+            let closes = if o.is_exit() {
+                self.held_against(symbol, side)
+            } else {
+                i64::MAX
+            };
+            let want = o.fillable().min(size).min(closes);
             // Closing shares always may; opening ones only as far as the cash goes.
             let opening = self.opening(symbol, side, want);
-            let cash = self.available_except(Some(num)).max(0);
+            let fee = self.fee_due(symbol, side, opening);
+            let cash = (self.available_except(Some(num)) - fee).max(0);
             let afford = i64::try_from(cash / at.micros() as i128).unwrap_or(i64::MAX);
             let qty = want - (opening - afford).max(0);
             if qty > 0 {
                 size -= qty;
                 let fill = self.execute(i, qty, at, t);
-                out.trades.extend(self.open_trades.fill(&fill));
+                let (closed, opened) = self.open_trades.fill(&fill, micros_i64(self.fee));
+                out.trades.extend(closed);
+                if opened {
+                    self.cash -= self.fee;
+                    self.realized -= self.fee;
+                }
                 out.fills.push(fill);
             }
             let o = &mut self.working[i];
@@ -1304,6 +1348,7 @@ impl Broker {
             }
         }
         self.settle_brackets(&entries, &exits, t);
+        self.drop_idle_exits(symbol, t);
         let after = self.working.iter().map(|o| o.status);
         out.settled = before.iter().copied().ne(after);
         for f in &out.fills {
@@ -1322,6 +1367,31 @@ impl Broker {
             self.seq += 1;
         }
         out
+    }
+
+    /// Shares held that an order on `side` would close.
+    fn held_against(&self, symbol: &str, side: Side) -> i64 {
+        let held = self.positions.get(symbol).map_or(0, |p| p.qty);
+        (-held * side.sign()).max(0)
+    }
+
+    /// Cancels the exits with nothing left to close: the position was sold some other way. Left
+    /// working they would open the opposite one when the price got there. Exits of an entry still
+    /// buying stay.
+    fn drop_idle_exits(&mut self, symbol: &str, t: i64) {
+        for i in 0..self.working.len() {
+            let o = &self.working[i];
+            let idle = o.symbol == symbol
+                && o.is_exit()
+                && o.cover.is_none()
+                && o.status.is_working()
+                && self.held_against(symbol, o.side) == 0;
+            if idle {
+                let o = &mut self.working[i];
+                o.status = Status::Cancelled;
+                o.updated_at = t;
+            }
+        }
     }
 
     /// The bracket consequences of one trade ([`Broker::on_trade`], "Brackets").
@@ -1451,6 +1521,16 @@ impl Broker {
             self.positions.remove(&f.symbol);
         }
     }
+}
+
+/// The trading day `t` (epoch ms) is in, as a number. The shift puts 04:00-20:00 ET on one date in
+/// both halves of the year.
+pub fn trading_day(t: i64) -> i64 {
+    (t - 5 * 3_600_000).div_euclid(86_400_000)
+}
+
+fn micros_i64(v: i128) -> i64 {
+    i64::try_from(v).unwrap_or(i64::MAX)
 }
 
 fn stop_hit(side: Side, price: Price, stop: Price) -> bool {

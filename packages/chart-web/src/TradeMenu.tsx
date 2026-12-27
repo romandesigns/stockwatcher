@@ -26,8 +26,11 @@ export interface TradeMenuProps {
   price: number;
   /** Last trade, which decides limit vs stop for each side. */
   last: number | null;
-  qty: number;
-  onQtyChange: (qty: number) => void;
+  /** The size picked; null while each side uses its own (`sizeFor`). */
+  qty: number | null;
+  onQtyChange: (qty: number | null) => void;
+  /** Each side's size at a price, for a host with sizes of its own: adds "Auto" to the sizes. */
+  sizeFor?: (side: OrderSide, price: number | null) => number;
   /** Place at once: a resting order at `price`, or market when type is "market". */
   onOrder: (side: OrderSide, type: "limit" | "stop" | "market") => void;
   /** Open the full order ticket at `price`. */
@@ -39,6 +42,7 @@ export interface TradeMenuProps {
   finalFocus?: RefObject<HTMLElement | null>;
 }
 
+const SIZE_CHIP = "justify-center rounded-md bg-bg-row py-1 pr-1.5 pl-1.5 font-mono text-xs data-highlighted:bg-bg-raised [&_[data-slot=dropdown-menu-radio-item-indicator]]:hidden";
 const TYPE_LABEL = { limit: "limit", stop: "stop", market: "market" } as const;
 
 /**
@@ -50,7 +54,7 @@ const TYPE_LABEL = { limit: "limit", stop: "stop", market: "market" } as const;
  * market order; the share size is picked once and remembered. It also
  * opens the full ticket, or drops a position plan, at the same point.
  */
-export function TradeMenu({ open, onOpenChange, anchor, symbol, price, last, qty, onQtyChange, onOrder, onTicket, onPosition, finalFocus, account }: TradeMenuProps) {
+export function TradeMenu({ open, onOpenChange, anchor, symbol, price, last, qty, onQtyChange, onOrder, onTicket, onPosition, finalFocus, account, sizeFor }: TradeMenuProps) {
   const virtual = useMemo(() => {
     if (!anchor) return null;
     const { x, y } = anchor;
@@ -58,6 +62,7 @@ export function TradeMenu({ open, onOpenChange, anchor, symbol, price, last, qty
   }, [anchor]);
   const buyType = last === null ? "limit" : orderTypeAt("buy", price, last);
   const sellType = last === null ? "limit" : orderTypeAt("sell", price, last);
+  const size = (side: OrderSide, at: number | null) => formatSize(qty ?? sizeFor?.(side, at) ?? TRADE_MENU_SIZES[0]);
   const p = formatPrice(price);
   const vs = last === null ? null : price < last ? "below" : price > last ? "above" : "at";
 
@@ -76,15 +81,20 @@ export function TradeMenu({ open, onOpenChange, anchor, symbol, price, last, qty
           </p>
         )}
         {/* Size first: it is what the items below place. */}
-        <DropdownMenuRadioGroup value={String(qty)} onValueChange={(v) => onQtyChange(Number(v))}>
+        <DropdownMenuRadioGroup value={qty === null ? "auto" : String(qty)} onValueChange={(v) => onQtyChange(v === "auto" ? null : Number(v))}>
           <DropdownMenuLabel className="px-1.5 pt-1 pb-1 text-[11px] font-medium text-muted-foreground">Shares</DropdownMenuLabel>
-          <div className="grid grid-cols-3 gap-1 px-1 pb-1">
+          <div className={cn("grid gap-1 px-1 pb-1", sizeFor ? "grid-cols-4" : "grid-cols-3")}>
+            {sizeFor && (
+              <DropdownMenuRadioItem value="auto" closeOnClick={false} className={cn(SIZE_CHIP, "font-sans", qty === null && "bg-bg-raised text-foreground")}>
+                Auto
+              </DropdownMenuRadioItem>
+            )}
             {TRADE_MENU_SIZES.map((n) => (
               <DropdownMenuRadioItem
                 key={n}
                 value={String(n)}
                 closeOnClick={false}
-                className={cn("justify-center rounded-md bg-bg-row py-1 pr-1.5 pl-1.5 font-mono text-xs data-highlighted:bg-bg-raised [&_[data-slot=dropdown-menu-radio-item-indicator]]:hidden", qty === n && "bg-bg-raised text-foreground")}
+                className={cn(SIZE_CHIP, qty === n && "bg-bg-raised text-foreground")}
               >
                 {formatSize(n)}
               </DropdownMenuRadioItem>
@@ -96,23 +106,23 @@ export function TradeMenu({ open, onOpenChange, anchor, symbol, price, last, qty
           <DropdownMenuItem onClick={() => onOrder("buy", buyType)} className="gap-2">
             <span aria-hidden="true" className="size-2 rounded-full bg-good" />
             <span>
-              Buy {TYPE_LABEL[buyType]} <span className="font-mono">{formatSize(qty)}</span> @ <span className="font-mono">{p}</span>
+              Buy {TYPE_LABEL[buyType]} <span className="font-mono">{size("buy", price)}</span> @ <span className="font-mono">{p}</span>
             </span>
           </DropdownMenuItem>
           <DropdownMenuItem onClick={() => onOrder("sell", sellType)} className="gap-2">
             <span aria-hidden="true" className="size-2 rounded-full bg-critical" />
             <span>
-              Sell {TYPE_LABEL[sellType]} <span className="font-mono">{formatSize(qty)}</span> @ <span className="font-mono">{p}</span>
+              Sell {TYPE_LABEL[sellType]} <span className="font-mono">{size("sell", price)}</span> @ <span className="font-mono">{p}</span>
             </span>
           </DropdownMenuItem>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
           <DropdownMenuItem onClick={() => onOrder("buy", "market")} className="text-muted-foreground">
-            Buy <span className="font-mono">{formatSize(qty)}</span> at market
+            Buy <span className="font-mono">{size("buy", last)}</span> at market
           </DropdownMenuItem>
           <DropdownMenuItem onClick={() => onOrder("sell", "market")} className="text-muted-foreground">
-            Sell <span className="font-mono">{formatSize(qty)}</span> at market
+            Sell <span className="font-mono">{size("sell", last)}</span> at market
           </DropdownMenuItem>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
