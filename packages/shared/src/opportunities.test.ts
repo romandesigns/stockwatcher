@@ -8,6 +8,7 @@ const trade = (over: Partial<TestTradeWire>): TestTradeWire => ({ symbol: "DONE"
 const snap = (over: Partial<OpportunitiesSnapshotMessage> = {}): OpportunitiesSnapshotMessage => ({
   type: "opportunities.snapshot",
   now: 5,
+  rule: { maxSpreadBp: 100 },
   study: { from: "2026-11-25", to: "2026-12-24", trades: 1420, wins: 501, netPct: -1.02, lowPct: -1.46, highPct: -0.56 },
   waiting: [{ symbol: "WAIT", at: 3, price: 2.2, buy: 2, awayPct: 10, upPct: 22.2, near: 0.4, spreadBp: 50 }],
   trades: [trade({ symbol: "NOW", state: "entry", netPct: -0.4, how: null, price: 2 }), trade({})],
@@ -27,6 +28,11 @@ describe("the Opportunities list", () => {
     expect(s[1]!.rows[0]).toMatchObject({ lead: "Wait for $2.00", detail: "$2.20 now, 10.0% above · spread 0.50%", bar: 0.4 });
     expect(s[2]!.rows[0]).toMatchObject({ lead: "+9.6%", tone: "good", alert: null });
     expect(opportunitySections(snap({ waiting: [], trades: [] }))).toEqual([]);
+  });
+
+  test("a dip whose spread has widened past the line is not pointed at, and says why", () => {
+    const row = opportunitySections(snap({ waiting: [], trades: [trade({ state: "entry", netPct: -3.6, how: null, spreadBp: 362 })] }))[0]!.rows[0];
+    expect(row).toMatchObject({ tone: "muted", detail: "Costly now: spread 3.6%" });
   });
 
   test("a trade that never got in, or is still open, is no win or loss", () => {

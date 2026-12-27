@@ -48,6 +48,8 @@ export interface TestTradeWire {
 export interface OpportunitiesSnapshotMessage {
   type: "opportunities.snapshot";
   now: number;
+  /** The rule's own limits. */
+  rule: { maxSpreadBp: number };
   study: { from: string; to: string; trades: number; wins: number; netPct: number; lowPct: number; highPct: number };
   waiting: WaitingWire[];
   trades: TestTradeWire[];
@@ -137,8 +139,11 @@ export function opportunitySections(m: OpportunitiesSnapshotMessage): Opportunit
   const trade = (t: TestTradeWire): OpportunityRowView => {
     const key = `${t.symbol}:${t.at}`;
     const bar = Math.min(1, Math.max(0, (t.price - t.stop) / (t.target - t.stop)));
+    // The spread can widen between the alert and the dip: the pretend trade pays it, but it is
+    // no longer one to point at (BNAI, 2026-12-24: 3.6 % at the dip).
+    const costly = t.spreadBp > m.rule.maxSpreadBp;
     if (t.state === "entry") {
-      return row({ key, symbol: t.symbol, lead: `At ${usd(t.buy)}`, detail: `Stop ${usd(t.stop)} · target ${usd(t.target)}`, tone: "accent", bar, alert: { symbol: t.symbol, kind, at: t.at, price: t.buy, spreadBp: t.spreadBp } });
+      return row({ key, symbol: t.symbol, lead: `At ${usd(t.buy)}`, detail: costly ? `Costly now: spread ${spreadPct(t.spreadBp)}` : `Stop ${usd(t.stop)} · target ${usd(t.target)}`, tone: costly ? "muted" : "accent", bar, alert: { symbol: t.symbol, kind, at: t.at, price: t.buy, spreadBp: t.spreadBp } });
     }
     const result = t.netPct === null ? "No trade" : netPct(t.netPct);
     const detail = t.state === "missed" ? "Nothing traded in time to get in" : t.state === "running" ? "Too late to join" : t.how ? HOW[t.how] : "Ended";

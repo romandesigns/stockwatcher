@@ -8,6 +8,7 @@ const trade = { at: 1, buy: 6, price: 6.02, stop: 5.7, target: 6.6, spreadBp: 60
 const snapshot: OpportunitiesSnapshotMessage = {
   type: "opportunities.snapshot",
   now: 1000,
+  rule: { maxSpreadBp: 100 },
   study: { from: "2026-06-01", to: "2026-12-24", trades: 1420, wins: 501, netPct: -1.02, lowPct: -1.46, highPct: -0.56 },
   waiting: [{ symbol: "ROCK", at: 1, price: 4.31, buy: 4.02, awayPct: 7.2, upPct: 22, near: 0.4, spreadBp: 55 }],
   trades: [
