@@ -39,6 +39,7 @@ use tokio::sync::mpsc;
 
 use crate::alerts::ledger::Ledger;
 use crate::market::Market;
+use crate::notices::typed_frame;
 use crate::rocket::Notice;
 use crate::spread::QuoteSource;
 
@@ -239,7 +240,6 @@ impl Board {
         waiting.truncate(MAX_WAITING);
         let done: Vec<f64> = self.trades.iter().filter_map(Trade::net).collect();
         json!({
-            "type": "opportunities.snapshot",
             "now": ms(now),
             "rule": {
                 "id": dip::ID, "targetPct": plan.target_pct, "stopPct": plan.stop_pct,
@@ -260,6 +260,13 @@ impl Board {
                     .then(|| round(done.iter().sum::<f64>() / done.len() as f64, 2)),
             },
         })
+    }
+}
+
+impl Board {
+    /// The list as sent: `type` first, as the clients' frame routing expects.
+    fn frame(&self, now: i64) -> String {
+        typed_frame("opportunities.snapshot", self.snapshot(now))
     }
 }
 
@@ -383,7 +390,7 @@ impl Desk {
     }
 
     pub fn snapshot_frame(&self, now: i64) -> String {
-        self.board().snapshot(now).to_string()
+        self.board().frame(now)
     }
 
     /// Runs `f` on the board unless time went elsewhere since `era`.
@@ -456,7 +463,7 @@ fn pass(market: Market, quotes: &QuoteSource, ledger: Option<&Ledger>) {
         let send = std::mem::take(&mut b.changed) && desk.subs.load(Ordering::Relaxed) > 0;
         (
             std::mem::take(&mut b.entries),
-            send.then(|| b.snapshot(now).to_string()),
+            send.then(|| b.frame(now)),
             desk.era.load(Ordering::Relaxed),
         )
     };

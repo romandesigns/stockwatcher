@@ -127,7 +127,7 @@ impl Dip {
     /// The price to wait for, once the move is large enough to have one.
     pub fn buy(&self) -> Option<f64> {
         (self.base > 0.0 && self.high / self.base - 1.0 >= MIN_RISE)
-            .then(|| self.high - RETRACE * (self.high - self.base))
+            .then_some(self.high - RETRACE * (self.high - self.base))
     }
 
     /// One price-qualifying print after the alert, in time order.

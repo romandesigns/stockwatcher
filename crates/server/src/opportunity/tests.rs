@@ -22,6 +22,15 @@ fn listed(b: &Board, now: i64) -> (Vec<String>, Vec<(String, String)>) {
 }
 
 #[test]
+fn the_frame_starts_with_its_type() {
+    let f = Board::default().frame(S);
+    assert!(f.starts_with(r#"{"type":"opportunities.snapshot","#), "{f}");
+    let v: Value = serde_json::from_str(&f).unwrap();
+    assert_eq!(v["now"], 1_000);
+    assert_eq!(v["study"]["trades"], dip::STUDY.trades);
+}
+
+#[test]
 fn a_stock_is_listed_once_it_can_be_traded_and_bought_on_the_dip() {
     let mut b = Board::default();
     b.alert("AAA", 0, 2.0, Some(1.8));

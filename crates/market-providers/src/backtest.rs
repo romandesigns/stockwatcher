@@ -401,7 +401,7 @@ mod tests {
             x = x
                 .wrapping_mul(6364136223846793005)
                 .wrapping_add(1442695040888963407);
-            ns += S * (1 + (x >> 60) as i64 * if x % 97 == 0 { 20 } else { 1 });
+            ns += S * (1 + (x >> 60) as i64 * if x.is_multiple_of(97) { 20 } else { 1 });
             price *= 1.0 + ((x >> 32) % 1000) as f64 / 20_000.0 - 0.02475;
             prints.push((ns, price));
         }

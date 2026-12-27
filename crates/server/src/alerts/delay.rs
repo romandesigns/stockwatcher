@@ -15,8 +15,11 @@ const SPAN_MS: i64 = 15 * 60_000;
 /// Far above a day's pushes (about 300).
 const CAP: usize = 20_000;
 
-/// Today's (ET) pushes: when each went out, and how long it took.
-static TODAY: Mutex<(Option<NaiveDate>, Vec<(i64, f64)>)> = Mutex::new((None, Vec::new()));
+/// A day's pushes: when each went out (epoch ms), and how many ms it took.
+type Day = (Option<NaiveDate>, Vec<(i64, f64)>);
+
+/// Today's (ET).
+static TODAY: Mutex<Day> = Mutex::new((None, Vec::new()));
 
 pub fn record(at_ms: i64, took_ms: f64) {
     let Ok(mut t) = TODAY.lock() else { return };

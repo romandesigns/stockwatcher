@@ -791,7 +791,7 @@ pub fn next_et_midnight_ms(now_ms: i64) -> i64 {
 /// leading `{"type":"notices.` without parsing it (apps/*/src/feed/serverFeed.ts); serde_json's
 /// map sorts keys, so `json!` would put `type` after `day`, and a snapshot of a whole day (MBs on
 /// a busy one) would be parsed twice more as a chart and a paper frame before reaching its handler.
-fn typed_frame(kind: &str, rest: Value) -> String {
+pub(crate) fn typed_frame(kind: &str, rest: Value) -> String {
     let rest = rest.to_string();
     debug_assert!(
         rest.len() > 2 && rest.starts_with('{'),
