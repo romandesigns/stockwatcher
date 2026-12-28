@@ -193,11 +193,41 @@ fn total_volume(snap: &Value) -> u64 {
 }
 
 async fn wait_for_replay(ws: &mut Ws) {
-    // Started (catch-up to 10:40 finished) once a clock at or past 10:40 arrives.
+    // Started (catch-up to 10:40 finished) once a clock at or past 10:40 arrives that is not the
+    // load's own announcement (this connection is what starts it: `Market::wake`).
     next(ws, |m| {
-        m["type"] == "replay.clock" && m["clock"]["now"].as_i64().unwrap_or(0) >= T1040
+        m["type"] == "replay.clock"
+            && m["loading"].is_null()
+            && m["clock"]["now"].as_i64().unwrap_or(0) >= T1040
     })
     .await;
+}
+
+/// The practice page opened first after a restart: its connection starts the day's load, and a
+/// chart taken during it is followed by the clock that says so (the snapshot's own does not).
+#[tokio::test]
+async fn a_chart_opened_while_the_day_loads_says_it_is_loading() {
+    let s = stack(&[("REPLAY_START", "15:55"), ("REPLAY_AUTOPLAY", "0")]).await;
+    let (_, before) = get(&s.app, "/api/replay/state").await;
+    assert_eq!(before["asleep"], true);
+    let mut ws = connect(&s.url).await;
+    next(&mut ws, is("replay.clock")).await;
+    send(
+        &mut ws,
+        json!({"type":"chart.subscribe","symbol":"SMPL","timeframe":"1m","profileBin":0.01}),
+    )
+    .await;
+    next(&mut ws, |m| {
+        m["type"] == "chart.snapshot" || m["type"] == "error"
+    })
+    .await;
+    let clock = next(&mut ws, is("replay.clock")).await;
+    assert_eq!(clock["loading"]["day"], "2026-10-15", "{clock}");
+    let done = next(&mut ws, |m| {
+        m["type"] == "replay.clock" && m["loading"].is_null()
+    })
+    .await;
+    assert_eq!(done["clock"]["now"], clock["loading"]["to"]);
 }
 
 #[tokio::test]
@@ -1231,7 +1261,9 @@ async fn fixture_halt_and_luld_bands_reach_subscribers_and_snapshots() {
     .await;
     let mut ws = connect(&s.url).await;
     next(&mut ws, |m| {
-        m["type"] == "replay.clock" && m["clock"]["now"].as_i64().unwrap_or(0) >= T1004
+        m["type"] == "replay.clock"
+            && m["loading"].is_null()
+            && m["clock"]["now"].as_i64().unwrap_or(0) >= T1004
     })
     .await;
     send(
@@ -1989,6 +2021,10 @@ async fn switching_the_day_rebuilds_everything_like_a_seek_and_resyncs_every_cli
     )
     .await;
     let mut f = connect(&fresh.url).await;
+    next(&mut f, |m| {
+        m["type"] == "replay.clock" && m["loading"].is_null() && m["clock"]["now"] == T1040_OCT14
+    })
+    .await;
     send(
         &mut f,
         json!({"type":"chart.subscribe","symbol":"SMPL","timeframe":"1m","profileBin":0.01}),
@@ -2498,7 +2534,9 @@ async fn pressure_board_stays_empty_without_a_build_up_even_through_a_halt() {
     let mut ws = connect(&s.url).await;
     let mut bystander = connect(&s.url).await;
     next(&mut ws, |m| {
-        m["type"] == "replay.clock" && m["clock"]["now"].as_i64().unwrap_or(0) >= T1004
+        m["type"] == "replay.clock"
+            && m["loading"].is_null()
+            && m["clock"]["now"].as_i64().unwrap_or(0) >= T1004
     })
     .await;
     send(&mut ws, json!({"type": "pressure.subscribe"})).await;

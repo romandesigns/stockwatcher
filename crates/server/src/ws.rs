@@ -1463,6 +1463,18 @@ fn search_error(code: &str, message: &str, id: &str) -> String {
     v.to_string()
 }
 
+/// While a replay's day loads: its clock again, right after a chart's answer. A snapshot's own
+/// clock does not say it is loading, and the chart takes it over the `replay.clock` that did (or
+/// the slot was not open yet when that one went out), so the page looked stuck on a half-built
+/// chart for as long as the load took. The load's closing `Clock` clears it: that one is broadcast
+/// after `loading` is, so it always comes behind this.
+async fn send_loading(socket: &mut WebSocket, market: &Market) -> bool {
+    match market.loading_frame() {
+        Some(frame) => send_text(socket, frame).await,
+        None => true,
+    }
+}
+
 /// Sends a snapshot and the recent tape for `sub`, and records its sequence. With `studies`
 /// (the union for the slot's chart key, `chart_studies`), their `chart.indicators` goes right
 /// after the candles at the same seq; the caller then marks the chart key's other slots
@@ -1498,6 +1510,9 @@ async fn send_snapshot(
             if !send_text(socket, s.json).await {
                 return false;
             }
+            if !send_loading(socket, market).await {
+                return false;
+            }
             if let Some(json) = s.indicators
                 && !send_text(socket, json).await
             {
@@ -1523,7 +1538,7 @@ async fn send_snapshot(
                 &sub.symbol,
                 &sub.id,
             );
-            send_text(socket, frame).await
+            send_text(socket, frame).await && send_loading(socket, market).await
         }
         Err(SnapshotError::OutsidePriceBand) => {
             let frame = chart_error(
@@ -1532,7 +1547,7 @@ async fn send_snapshot(
                 &sub.symbol,
                 &sub.id,
             );
-            send_text(socket, frame).await
+            send_text(socket, frame).await && send_loading(socket, market).await
         }
     }
 }
@@ -1786,6 +1801,8 @@ async fn session(mut socket: WebSocket, state: AppState) {
     // worst the client gets the same state twice, which is harmless: it replaces, never merges).
     let market = state.market_for(source).clone();
     let mut feed = market.subscribe();
+    // Subscribed first: the load's opening clock frame must reach this client.
+    market.wake();
     // How often this connection fell behind the market's broadcast (logged on powers of two).
     let mut lags: u64 = 0;
     if !send(&mut socket, &welcome).await {

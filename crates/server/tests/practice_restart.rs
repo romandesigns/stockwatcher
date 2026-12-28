@@ -53,6 +53,7 @@ fn paper(m: &Market) -> Value {
 async fn start(cfg: &MarketConfig) -> Market {
     let (markets, _) = Markets::start(cfg);
     let m = markets.replay.clone();
+    m.wake();
     until("the replay opens", || at(&m)).await;
     m
 }
@@ -85,6 +86,37 @@ async fn a_restart_keeps_the_open_trade_and_the_replays_place() {
     assert!(stopped > opened);
     m.save_practice();
     drop(m);
+
+    // A restart nobody opens the practice page after reads nothing, and leaves the file alone.
+    let file = tmp.path().join("paper-trades/replay-account.json");
+    let kept = std::fs::read(&file).unwrap();
+    let (unopened, _) = Markets::start(&cfg);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let r = &unopened.replay;
+    assert!(r.asleep() && r.clock_frame().is_none());
+    assert_eq!(r.state_json()["seq"], 0, "no event was applied");
+    assert_eq!(paper(r)["positions"][0]["qty"], 100, "the account is there");
+    r.save_practice();
+    assert_eq!(std::fs::read(&file).unwrap(), kept);
+    drop(unopened);
+
+    // Opened: the first thing a client hears is which day is loading.
+    let (markets, _) = Markets::start(&cfg);
+    let mut feed = markets.replay.subscribe();
+    markets.replay.wake();
+    let first = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let stockwatcher_server::market::OutKind::Clock(f) = &feed.recv().await.unwrap().kind
+            {
+                return serde_json::from_str::<Value>(f).unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(first["loading"]["day"], "2026-10-15", "{first}");
+    assert_eq!(first["clock"]["now"], stopped);
+    drop(markets);
 
     let m = start(&cfg).await;
     let (now, playing) = at(&m).unwrap();

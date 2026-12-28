@@ -281,6 +281,7 @@ mod tick_phase_tests {
 /// | `PRICE_BAND_MIN` / `PRICE_BAND_MAX` | `0.10` / `25.00` | the candidate price band (inclusive) |
 /// | `ARCHIVE_META_CHECK_SECS` | `60` | how often `assets.json` / `daily-closes.json` are checked for changes (0 = only on a day switch) |
 /// | `REPLAY_FOLLOW_LATEST` | `0` | switch the running replay to a newly imported latest day (see [`Market::follow_latest`]) |
+/// | `REPLAY_ON_DEMAND` | `1` | the replay's day is not read until its first client (see [`Market::wake`]) |
 /// | `LIVE_HISTORY_PRELOAD` | `1` | live: load every symbol's history from the archive in the background, not only on a chart's request (`crate::history`) |
 /// | `STOCK_CONTEXT` | `0` | five-pillar stock context and the Ross Panel (`crate::context`, `ross.*` / `context.get`) |
 /// | `CONTEXT_EVIDENCE_CHECK_SECS` | `15` | with `STOCK_CONTEXT`: how often the archive's float, news and baseline evidence is checked for new records (`crate::evidence`; 0 = only at startup and on a replay day switch) |
@@ -322,6 +323,9 @@ pub struct MarketConfig {
     pub meta_check: Duration,
     /// `REPLAY_FOLLOW_LATEST` (off by default: a switch resets the paper account).
     pub follow_latest: bool,
+    /// `REPLAY_ON_DEMAND` ([`Market::wake`]). Off in [`MarketConfig::default`] (tests drive a
+    /// replay without a client), on from the environment.
+    pub replay_on_demand: bool,
     /// Where the simulated accounts outlive a restart (`crate::practice_state`); set by `main`
     /// (`DATA_DIR/paper-trades`), unset = in memory only (tests, tools).
     pub practice_dir: Option<std::path::PathBuf>,
@@ -415,6 +419,7 @@ impl Default for MarketConfig {
             band: PriceBand::DEFAULT,
             meta_check: Duration::from_secs(60),
             follow_latest: false,
+            replay_on_demand: false,
             practice_dir: None,
             history_preload: true,
             stock_context: false,
@@ -461,6 +466,7 @@ impl MarketConfig {
         if let Some(v) = var("SIM_AUTOFIXTURE") {
             c.autofixture = on(&v);
         }
+        c.replay_on_demand = var("REPLAY_ON_DEMAND").is_none_or(|v| on(&v));
         if let Some(v) = var("REPLAY_FOLLOW_LATEST") {
             c.follow_latest = on(&v);
         }
@@ -941,6 +947,9 @@ pub(crate) struct Inner {
     paper_desk: Mutex<PaperDesk>,
     /// Where the account is kept across a restart (`crate::practice_state`), and its write lock.
     practice_file: std::sync::OnceLock<std::path::PathBuf>,
+    /// The replay has not been opened since the start ([`Market::wake`]).
+    asleep: AtomicBool,
+    woken: tokio::sync::Notify,
     practice_writing: Mutex<()>,
     /// Quotes for the simulator's spread ([`Market::paper_submit`]). None: prints alone.
     paper_quotes: std::sync::OnceLock<crate::spread::QuoteSource>,
@@ -1482,6 +1491,8 @@ impl Market {
             trades: crate::trade_log::TradeLog::default(),
             paper_desk: Mutex::new(PaperDesk::default()),
             practice_file: std::sync::OnceLock::new(),
+            asleep: AtomicBool::new(false),
+            woken: tokio::sync::Notify::new(),
             practice_writing: Mutex::new(()),
             paper_quotes: std::sync::OnceLock::new(),
             paper_route: std::sync::RwLock::new(None),
@@ -3317,6 +3328,12 @@ impl Market {
         if let Some(lane) = session.statuses.take() {
             tokio::spawn(status_lane(lane, market.clone()));
         }
+        // With the simulator too (on by default, production included): its REST side reads the
+        // archive itself, and its stream starts with the replay.
+        if mode == ClockMode::Replay && cfg.replay_on_demand {
+            market.0.asleep.store(true, Ordering::Release);
+            tracing::info!("replay: its day loads when it is first opened");
+        }
         tokio::spawn(ingest(session.items, market.clone(), sim.clone()));
         market.spawn_quotes_task();
         if !cfg.meta_check.is_zero() {
@@ -3885,6 +3902,11 @@ impl Market {
     /// the paper account and every client resyncs). A day is followed once: switching back to an
     /// older day by hand stays put until the next new day arrives. Returns whether it switched.
     pub async fn follow_latest(&self) -> bool {
+        // Not before it is opened: the switch would wait for a driver nobody is reading. The day
+        // stays unseen, so the first check after that follows it.
+        if self.asleep() {
+            return false;
+        }
         // Imported days only: a live recording offered as provisional is not "newly imported",
         // and following it would switch again (and reset the paper account) when its import lands.
         let Some(latest) = self.days().iter().rfind(|e| !e.provisional).map(|e| e.day) else {
@@ -3992,6 +4014,13 @@ impl Market {
             .map(|c| clock_frame(&c, self.scope_mode(), self.loading()))
     }
 
+    /// [`Market::clock_frame`], only while a day loads.
+    pub fn loading_frame(&self) -> Option<String> {
+        let loading = self.loading()?;
+        let clock = self.clock()?;
+        Some(clock_frame(&clock, self.scope_mode(), Some(loading)))
+    }
+
     /// The instant a replay's running rebuild ends at.
     pub(crate) fn loading_to(&self) -> Option<UnixNanos> {
         self.0
@@ -4011,6 +4040,28 @@ impl Market {
         self.0.loading.lock().expect("loading lock").clone()
     }
 
+    /// The replay is in use: a client connected to it, or a control arrived. Its day is read from
+    /// here on, to the place the last process saved ([`crate::practice_state`]).
+    ///
+    /// Why (2026-12-28): every start re-read the saved day to its saved instant whether or not
+    /// anyone practised. A whole-market day paused in the evening is ~38 million events: 44 minutes
+    /// of work before the open, and gigabytes held through the live session for nobody.
+    ///
+    /// Until then the ingest does not take the driver's items, so the driver waits on its full
+    /// channel, nothing is built, and there is no clock: the practice keeper saves nothing, and the
+    /// saved file keeps its place.
+    pub fn wake(&self) {
+        if self.0.asleep.swap(false, Ordering::AcqRel) {
+            tracing::info!("replay: opened, loading its day");
+            self.0.woken.notify_one();
+        }
+    }
+
+    /// A replay nobody has opened since the start ([`Market::wake`]).
+    pub fn asleep(&self) -> bool {
+        self.0.asleep.load(Ordering::Acquire)
+    }
+
     /// Marks a rebuild to `target` as under way and tells every client, over the clock they
     /// already show (its closing `Clock` clears it).
     fn announce_loading(&self, target: &ClockState) {
@@ -4022,6 +4073,14 @@ impl Market {
             to: target.now.millis(),
             target: target.now,
         });
+        // The first load after a start has no clock to say it over, and a page without one shows
+        // neither the day nor that it is loading. Set after `loading`, so the practice keeper
+        // never sees this clock as a place.
+        self.0
+            .clock
+            .lock()
+            .expect("clock lock")
+            .get_or_insert_with(|| target.clone());
         if let Some(frame) = self.clock_frame() {
             let seq = self.0.core().seq;
             let _ = self.0.tx.send(Arc::new(Outbound {
@@ -7823,6 +7882,7 @@ impl Market {
             "controllable": self.0.control.is_some(),
             "scope": self.scope_json(),
             "loading": self.loading(),
+            "asleep": self.asleep(),
             "clock": clock.as_ref().map(clock_info),
             "start": clock.as_ref().and_then(|c| c.start).map(UnixNanos::millis),
             "end": clock.as_ref().and_then(|c| c.end).map(UnixNanos::millis),
@@ -8593,6 +8653,9 @@ async fn status_lane(mut rx: mpsc::Receiver<MarketEvent>, market: Market) {
 }
 
 async fn ingest(mut items: mpsc::Receiver<FeedItem>, market: Market, sim: Option<Sim>) {
+    if market.asleep() {
+        market.0.woken.notified().await;
+    }
     while let Some(item) = items.recv().await {
         if let Some(s) = &sim {
             s.ingest(&item);
