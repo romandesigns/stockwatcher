@@ -66,3 +66,19 @@ median 5 % above the flat range. 13 % reach +10 % before -5 %; buying each one i
 later. Not a trade signal. The Rust rule fires on all 69 of the study's alerts on two raw days, plus 6.
 
 Kind `v2.flatburst`, detector `fb-1`, the rest as wk-1. wk-1 and fb-1 silence each other for an hour.
+
+# Volume must confirm the candles (owner, 2026-12-28, the same night)
+
+"To prevent noise, the gradually increasing volume profile must validate the candles." Both rules now
+also ask that volume rises STEADILY: the rank correlation of volume with time (`rising`), at least 0.7
+over a climb's stretches and 0.3 over a burst's few minutes; and one minute may hold at most half of a
+climb's dollars. A stock whose volume confirms later still
+fires, later. These are the shipped numbers; the tables above are before this condition.
+
+| | training days: alerts a day, +10 % before -5 % | 21 sessions: caught in time | new alerts a day |
+|---|---|---|---|
+| wk-1 | 39.8 -> 28.5, 9.5 % -> 10.0 % | 26 % -> 53 % (was 60 %) | 52 (was 72) |
+| fb-1 | 18.5 -> 14.7, 13.3 % -> 14.3 % | 57 % -> 77 % (was 85 %) | 28 (was 35) |
+
+So it removes about a quarter of the new alerts for a small gain in quality. Green-candle volume shares
+were tried too and added nothing.

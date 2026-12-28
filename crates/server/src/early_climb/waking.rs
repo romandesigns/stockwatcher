@@ -13,7 +13,8 @@
 //! - **gradually**: no 3 minutes hold more than [`STEP`] of the climb;
 //! - **on volume**: at least [`VOLUME`] times the flat stretch's dollars a minute, and the climb's
 //!   second half at least [`BUILD`] times its first, its last [`TAIL`] minutes at least its
-//!   average (volume that came and went is not support).
+//!   average (volume that came and went is not support), rising steadily rather than in one
+//!   spike ([`STEADY`]).
 
 /// fb-1: the flat stretch's width, and in how many of its minutes it traded.
 const BURST_WIDTH: f64 = 1.04;
@@ -45,6 +46,12 @@ const STEP: f64 = 0.5;
 const VOLUME: f64 = 3.0;
 const BUILD: f64 = 1.25;
 const TAIL: usize = 10;
+/// How steadily the volume must rise with the climb ([`rising`]): the owner's condition, volume
+/// confirms the candles or there is no alert. A burst has few minutes, so it is asked for less.
+const STEADY: f64 = 0.7;
+const BURST_STEADY: f64 = 0.3;
+/// One minute holds at most this share of a gradual climb's dollars.
+const SPIKE: f64 = 0.5;
 /// Dollars in the climb, and in the last 15 minutes.
 const CLIMB_DOLLARS: f64 = 50_000.0;
 const NOW_DOLLARS: f64 = 30_000.0;
@@ -103,6 +110,41 @@ struct Dense {
     hi: [f64; SPAN],
     d: [f64; SPAN],
     on: [bool; SPAN],
+}
+
+/// How steadily `v` rises over `parts` equal stretches: the rank correlation of a stretch's volume
+/// with its place, 1 when each is larger than the one before, near 0 for one spike or no trend.
+fn rising(v: &[f64], parts: usize) -> f64 {
+    let k = parts.min(v.len());
+    if k < 2 {
+        return 0.0;
+    }
+    let (size, longer) = (v.len() / k, v.len() % k);
+    let mut at = 0;
+    let mean: Vec<f64> = (0..k)
+        .map(|i| {
+            let n = size + usize::from(i < longer);
+            let m = v[at..at + n].iter().sum::<f64>() / n as f64;
+            at += n;
+            m
+        })
+        .collect();
+    // Equal stretches share a rank: a quiet stock's many empty minutes are not a trend.
+    let mid = (k - 1) as f64 / 2.0;
+    let (mut both, mut ranks, mut places) = (0.0, 0.0, 0.0);
+    for (i, m) in mean.iter().enumerate() {
+        let under = mean.iter().filter(|o| *o < m).count() as f64;
+        let same = mean.iter().filter(|o| *o == m).count() as f64 - 1.0;
+        let (rank, place) = (under + same / 2.0 - mid, i as f64 - mid);
+        both += rank * place;
+        ranks += rank * rank;
+        places += place * place;
+    }
+    if ranks > 0.0 {
+        both / (ranks * places).sqrt()
+    } else {
+        0.0
+    }
 }
 
 impl Sym {
@@ -266,7 +308,8 @@ impl Sym {
                 && green >= GREEN
                 && green as f64 >= GREEN_SHARE * f as f64
                 && c >= HOLDS * high
-                && late >= early;
+                && late >= early
+                && rising(&z.d[e..=t], f) >= BURST_STEADY;
             return fires.then_some(Wake {
                 burst: true,
                 end: x.m + 1,
@@ -346,6 +389,10 @@ impl Sym {
                 || half < BUILD * (dollars - half).max(1.0)
                 || d[t + 1 - TAIL..=t].iter().sum::<f64>() / (TAIL as f64) < dollars / f as f64
             {
+                continue;
+            }
+            let most = d[e..=t].iter().fold(0.0, |a: f64, b| a.max(*b));
+            if most > SPIKE * dollars || rising(&d[e..=t], (f / 10).max(4)) < STEADY {
                 continue;
             }
             // From the flat stretch's last minutes on: a jump that starts the climb counts too.
@@ -465,6 +512,22 @@ mod tests {
         let w = bursts(&burst_day(120, &up));
         assert_eq!(w.len(), 1, "{w:?}");
         assert_eq!((w[0].end, w[0].minutes), (123, 3));
+    }
+
+    #[test]
+    fn rising_is_one_for_steps_up_and_low_for_a_spike() {
+        assert!(rising(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 3) > 0.999);
+        assert!(rising(&[4.0, 3.0, 2.0, 1.0], 4) < -0.999);
+        assert_eq!(rising(&[2.0, 2.0, 2.0, 2.0], 4), 0.0, "level is not rising");
+        assert!(rising(&[1.0, 1.1, 9.0, 1.05, 0.9], 5) < BURST_STEADY);
+        assert_eq!(rising(&[5.0], 4), 0.0);
+    }
+
+    #[test]
+    fn a_climb_on_one_volume_spike_stays_silent() {
+        let mut v = day(150, 60, 800.0, 800.0);
+        v[185].1 = 150_000.0;
+        assert!(run(&v).is_empty());
     }
 
     #[test]

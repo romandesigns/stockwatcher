@@ -30,12 +30,13 @@
 //! The second rule here, [`waking`]: flat for a long stretch, then a gradual climb with volume
 //! building under it ([`NoticeKind::Waking`], `v2.wake`). It shares this detector's day, facts and
 //! quiet hour, nothing else. Over the same 21 sessions, 62 % of the 1,064 such climbs never rang at
-//! all; caught before +10 %: 26 % without it, 60 % with it, for about 72 more notices a day. It is
+//! all; caught before +10 %: 26 % without it, 53 % with it, for about 52 more notices a day. It is
 //! an earlier look too: 9 % reach +10 % before -5 %. `docs/research/waking-up.md`.
 //!
 //! Its sudden twin fb-1 "burst from flat" ([`NoticeKind::FlatBurst`], `v2.flatburst`): very flat,
 //! then green candles that continue on growing volume. 249 such bursts in those sessions: 59 %
-//! rang by +10 % without it (19 % never), 85 % with it, for about 35 more notices a day.
+//! rang by +10 % without it (19 % never), 77 % with it, for about 28 more notices a day.
+//! Both demand volume that rises steadily with the candles (owner: no confirmation, no alert).
 //!
 //! A live day not watched from 04:00 ET (a restart) sends nothing, like the other v2 detectors:
 //! the row holds the day's high, low and volume, which a restart loses.
