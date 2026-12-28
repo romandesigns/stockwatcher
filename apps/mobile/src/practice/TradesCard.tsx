@@ -25,9 +25,9 @@ const LIST_HEIGHT = 286;
  * opens the list. Always shown, unlike the alert cards: with no trades yet it is where the size and
  * the stop are set.
  */
-export function TradesCard({ past, feed, onPick, reducedMotion }: { past: PaperTrades | null; feed: MobileFeed; onPick: (symbol: string) => void; reducedMotion: boolean }) {
+export function TradesCard({ past, feed, onPick, reducedMotion, startListed = false }: { past: PaperTrades | null; feed: MobileFeed; onPick: (symbol: string) => void; reducedMotion: boolean; /** Open on the list (its own sheet on a phone). */ startListed?: boolean }) {
   useThemeVersion();
-  const [listed, setListed] = useState(false);
+  const [listed, setListed] = useState(startListed);
   const [width, setWidth] = useState(0);
   const [sheet, setSheet] = useState<"options" | "performance" | null>(null);
   const trades = past?.trades ?? NONE;

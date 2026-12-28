@@ -11,6 +11,7 @@ import { IndicatorSettings } from "./IndicatorSettings.tsx";
  * A bottom sheet on a dimmed backdrop. Tapping the backdrop or the system
  * back closes it. RN's Modal "slide" is the same motion on both platforms;
  * with reduced motion the host passes reducedMotion and it only fades.
+ * An empty `title` leaves the title row out: the content brings its own header.
  * `tall` makes it a full-height sheet (the Settings sheet): a fixed 92 %
  * height, so the backdrop still shows above it and it still reads as a
  * sheet you can dismiss, and its children get the room to fill (flex: 1).
@@ -28,12 +29,14 @@ export function Sheet({ open, onClose, onBack, title, badge, children, reducedMo
       <Pressable style={s.backdrop} onPress={onClose} accessibilityLabel="Close" accessibilityRole="button" />
       <View style={[s.sheet, tall && s.tall, { paddingBottom: Math.max(20, insets.bottom + 14) }]} accessibilityViewIsModal>
         <View style={s.grabber} />
-        <View style={s.titleRow}>
-          <Text style={s.title} accessibilityRole="header">
-            {title}
-          </Text>
-          {badge}
-        </View>
+        {(!!title || !!badge) && (
+          <View style={s.titleRow}>
+            <Text style={s.title} accessibilityRole="header">
+              {title}
+            </Text>
+            {badge}
+          </View>
+        )}
         {children}
       </View>
     </Modal>
