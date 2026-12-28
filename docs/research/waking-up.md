@@ -82,3 +82,13 @@ fires, later. These are the shipped numbers; the tables above are before this co
 
 So it removes about a quarter of the new alerts for a small gain in quality. Green-candle volume shares
 were tried too and added nothing.
+
+# 30 seconds instead of a minute for fb-1? Tested, not shipped (2026-12-28)
+
+The owner asked for 30-second candles, volume still confirming. 36 variants on the training days. True
+30-second candles catch fewer bursts (41 % against 47 % at best). The best was one-minute candles re-read
+every 30 seconds at 10 times the flat volume: same catch, 15.9 % against 14.3 % reaching +10 % before -5 %,
+19 s earlier on average. One look at the 21 sessions did not confirm the speed: 2 s LATER on average
+(31 % earlier, 17 % later), bursts in time 76 % against 77 %, 13 % -> 14 % follow-through (90 % range of
+the all-fires difference -0.4 to +3.0 points, so it may be chance), 25 new alerts a day against 28.
+Being earlier was the point, so the minute stays.
