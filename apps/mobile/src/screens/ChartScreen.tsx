@@ -8,7 +8,6 @@ import {
   formatPrice,
   lastCandle,
   formatEtDateKey,
-  REPLAY_BAR_EXPANDED_KEY,
   sessionBands,
   shownLayers,
   tradingDayOf,
@@ -16,7 +15,7 @@ import {
   type SelectedChart,
 } from "@stockwatcher/chart-core";
 import { visibleSlots } from "@stockwatcher/app-state";
-import { Icon, ReplayBar, ReplayDaySheet, Sheet, TapeSheet, themed, useThemeVersion } from "@stockwatcher/chart-native";
+import { Icon, ReplayDaySheet, ReplayPlayer, Sheet, TapeSheet, themed, useThemeVersion } from "@stockwatcher/chart-native";
 import { detectionFamilyLabel, detectionOverlays, detectionStateLabel, groupDetections, rocketItemCount, type ConnectionStatus } from "@stockwatcher/shared";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type ComponentProps } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
@@ -28,13 +27,14 @@ import { ZoneNote } from "../dashboard/ZoneNote";
 import { useCandidates, useDetection, useRocket, usePaperTrading, useReplayAlerts, useReplayDays, useZones } from "../feed/hooks";
 import type { MobileFeed } from "../feed/serverFeed";
 import { useConnection } from "../feed/useConnection";
+import { useReplayPlay } from "../feed/useReplayPlay";
 import { useReducedMotion } from "../motion/useReducedMotion";
 import { usePracticeToasts } from "../notifications/practiceToasts";
 import { PracticeChart } from "../practice/PracticeChart";
 import { usePracticeTrading } from "../practice/usePracticeTrading";
+import { useReplayStopped } from "../practice/useReplayStopped";
 import { useSelectedChart } from "../practice/selectedChart";
 import { TickerSearchSheet } from "../search/TickerSearchSheet";
-import { getPreference, setPreference } from "../storage/preferences";
 import { appActions, useApp } from "../state/store";
 import { useTickerPress } from "../ui/useTickerPress";
 import { SignInScreen } from "./SignInScreen";
@@ -43,7 +43,7 @@ import { StarToggle } from "../ui/StarToggle";
 
 /** The screen's gap between its blocks, which a closed volume-shelf note cancels (Collapse). */
 const SCREEN_GAP = 8;
-/** The screen's side padding: the replay bar's width is the window's less this on each side. */
+/** The screen's side padding: the replay player's width is the window's less this on each side. */
 const SCREEN_PAD = 6;
 const NO_CANDLES: readonly Candle[] = [];
 /** How long a picked day may read "Loading…" (a refused switch never changes the day). */
@@ -65,20 +65,17 @@ const ROOM_CHART_FIRST = 1;
 const ROOM_BESIDE = 2;
 /**
  * Under this window width the header is compact. Its full row (ticker, price, change, star, the
- * tape and panels buttons, the Practice chip with its icon, the gear) needs about 420 dp, so on
- * the Fold's cover screen (322 dp at the emulator's 968 px) the chip and the gear were cut off at
- * the right edge (backlog B6, 2026-11-30), and a 390 dp phone clipped too. Compact: the change
- * sits under the price, the chip says "Practice" without its icon, the gaps tighten, and the gear
- * goes (the tab bar's Settings, right below, opens the same sheet). About 310 dp then, with room
- * for a five-letter ticker. The charts count (screen × n) is not in the compact header either: it
- * is in the practice panels sheet, and in the chart switcher once there are several.
+ * tape button, the charts count, the gear) needs about 420 dp, so on the Fold's cover screen (322 dp
+ * at the emulator's 968 px) and a 390 dp phone it was cut off at the right edge (backlog B6,
+ * 2026-11-30). Compact: the change sits under the price, the gaps tighten, and the gear goes (the
+ * tab bar's Settings, right below, opens the same sheet).
  */
 const HEADER_COMPACT_MAX = 440;
 const COUNTS = [1, 2, 3, 4] as const;
 
 /**
  * The practice screen (the Chart tab; replay parity plan Phase 1, owner 2026-11-23): the charts on
- * the REPLAY market with the replay bar and the order ticket, plus the dashboard's cards on the
+ * the REPLAY market with the replay player and the order ticket, plus the dashboard's cards on the
  * same replay connection (beside the charts on a wide screen, else in a sheet), and the
  * replay's own alerts as in-app "Practice" toasts. The only screen with replay data: the
  * dashboard reads live only. It connects once (useConnection: token, app store, its own socket).
@@ -125,6 +122,7 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
   const clockDay = dayKey || null;
   const live = useSelectedChart(selectedChart, (d) => d?.clock?.mode === "live");
   const hasClock = useSelectedChart(selectedChart, (d) => !!d?.clock);
+  const scope = useSelectedChart(selectedChart, (d) => (d?.clock?.mode === "live" ? undefined : d?.clock?.scope));
   const [detectionDetail, setDetectionDetail] = useState<{ id: string; epoch: string } | null>(null);
   const detection = useDetection(feed.detection);
   const { symbols: candidates, fixture } = useCandidates(token, clockDay, "replay", feed.symbols);
@@ -160,7 +158,7 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
   const reducedMotion = useReducedMotion();
   const { trading, confirm } = usePracticeTrading(usePaperTrading(feed), reducedMotion);
 
-  // The Fold's cover screen or unfolded: the replay bar picks its artboard from this width.
+  // The Fold's cover screen or unfolded: the replay sheet picks its artboard from this width.
   const { width: windowWidth } = useWindowDimensions();
   const panelsBeside = windowWidth >= PANELS_BESIDE_MIN;
   const compact = windowWidth < HEADER_COMPACT_MAX;
@@ -171,7 +169,7 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
   const canPickDay = !live && hasClock && !!replayDay && dayOptions.length > 0;
   // A picked day the server is still switching to: a whole-market rebuild takes a minute or two,
   // and without this the sheet closed on the old date as if the pick was ignored (owner,
-  // 2026-10-23; the web's ReplayBar `pendingDay`). Cleared once the replay names it, or after
+  // 2026-10-23; the web's ReplayPlayer `pendingDay`). Cleared once the replay names it, or after
   // a timeout when the server refused it.
   const [pendingDay, setPendingDay] = useState<string | null>(null);
   if (pendingDay && replayDay === pendingDay) setPendingDay(null);
@@ -185,25 +183,12 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
   const loadingDay = serverLoading ?? (pendingDay && pendingDay !== replayDay ? pendingDay : null);
   // The day's Runners entries: the scrubber's alert dots and the Prev/Next alert jumps.
   const replayAlerts = useReplayAlerts(token, replayDay ?? clockDay);
-  // The compact replay bar's "more" sheet, remembered on this phone (a device-local preference,
-  // never synced: another phone or the desktop has its own room for it).
-  const [barExpanded, setBarExpanded] = useState(false);
-  useEffect(() => {
-    let mounted = true;
-    getPreference<boolean>(REPLAY_BAR_EXPANDED_KEY)
-      .then((v) => mounted && v === true && setBarExpanded(true))
-      .catch(() => {});
-    return () => {
-      mounted = false;
-    };
-  }, []);
-  const changeBarExpanded = (v: boolean) => {
-    setBarExpanded(v);
-    void setPreference(REPLAY_BAR_EXPANDED_KEY, v).catch(() => {});
-  };
   const select = useCallback((i: number) => actions.select(i), [actions]);
   const cycleCount = () => actions.setCount(COUNTS[panel.count % COUNTS.length]!);
-  const countButton = (
+  // How many charts the panel holds, only where more than one fits on screen (owner, 2026-12-28: a
+  // phone has no room for two, so there it only added tickers to the switcher). The panel is shared:
+  // the charts set up on the web or the desktop stay, one tap away in the switcher.
+  const countButton = panelsBeside && (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={`${panel.count} ${panel.count === 1 ? "chart" : "charts"} in the practice panel, change`}
@@ -225,29 +210,23 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
     <View style={[styles.screen, { paddingTop: insets.top + 4, paddingBottom: 4 }]}>
       <View style={[styles.header, compact && styles.headerCompact]}>
         <SelectedQuote store={selectedChart} compact={compact} onSearch={() => app.setSearchOpen(true)} />
-        {/* Time and sales (its button left the replay row in the two-tier redesign; the bar's own
-            ticker button is the search now, beside the header ticker's tap). */}
+        {/* Time and sales. */}
         <Pressable accessibilityRole="button" accessibilityLabel="Time and sales" accessibilityState={{ expanded: tapeOpen }} onPress={() => app.setTapeOpen(true)} hitSlop={6} style={({ pressed }) => [styles.tapeButton, (pressed || tapeOpen) && { backgroundColor: colors.bgRow }]}>
           <Icon name="menu" color={colors.textDim} size={15} />
         </Pressable>
         {!compact && !switcher && countButton}
-        {/* The practice marker (owner, 2026-11-23: never to be mistaken for live): the replay clock
-            and "Practice" in the quiet neutral chip; offline still says so in words. */}
-        <View
-          style={[styles.chip, compact && styles.chipCompact, offline ? { backgroundColor: colors.criticalBg } : live ? { backgroundColor: colors.goodBg } : null]}
-          accessible
-          accessibilityRole="image"
-          accessibilityLabel={offline ? `Connection ${status}` : live ? "Live market, simulated trading" : `Practice${replayDay ? `, ${formatDayKey(replayDay)}` : ""}: replay, not live`}
-        >
-          {offline ? (
-            <Text style={[styles.chipText, { color: colors.critical }]}>{status}</Text>
-          ) : (
-            <>
-              {(live || !compact) && <Icon name={live ? "live" : "replay"} color={live ? colors.good : colors.textDim} size={15} />}
-              {!live && <Text style={styles.chipText}>Practice</Text>}
-            </>
-          )}
-        </View>
+        {/* No "Practice" label (owner, 2026-12-28): the tab bar already says which page this is. The
+            chip is for what it does not say: the connection is down, or this market is live. */}
+        {(offline || live) && (
+          <View
+            style={[styles.chip, compact && styles.chipCompact, { backgroundColor: offline ? colors.criticalBg : colors.goodBg }]}
+            accessible
+            accessibilityRole="image"
+            accessibilityLabel={offline ? `Connection ${status}` : "Live market, simulated trading"}
+          >
+            {offline ? <Text style={[styles.chipText, { color: colors.critical }]}>{status}</Text> : <Icon name="live" color={colors.good} size={15} />}
+          </View>
+        )}
         {/* Settings (owner request 2026-10-18), at the header's right edge as on the web: the search button's
             round 32 pt chip, neutral, raised while its sheet is open. Not in the compact header: the tab
             bar's Settings sits right below it. */}
@@ -329,18 +308,16 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
         {panelsBeside && <PracticePanels feed={feed} token={token} onPick={pick} reducedMotion={reducedMotion} style={styles.side} />}
       </View>
 
-      {/* The compact replay bar (owner, 2026-10-24: the two-tier bar took half the cover screen):
-          one row, the thin scrubber over it on the cover screen and inside it unfolded
-          (chart-native ReplayBar, by width); "more" opens the rest in a sheet over the chart.
-          One bar for every chart: they all run on the one replay clock. */}
-      <SelectedReplayBar
+      {/* The replay's player, or its day button while stopped: the web's workflow (owner, 2026-12-28).
+          One for every chart: they all run on the one replay clock. */}
+      <PracticeReplay
         store={selectedChart}
         feed={feed}
         width={windowWidth - 2 * SCREEN_PAD}
-        expanded={barExpanded}
-        onExpandedChange={changeBarExpanded}
+        picking={searchOpen || daysOpen}
         // The ticker search sheet; its pick loads into the selected chart.
         onTickerPress={() => app.setSearchOpen(true)}
+        day={replayDay}
         dayLabel={replayDay ? (dayOptions.find((d) => d.value === replayDay)?.label ?? formatDayKey(replayDay)) : null}
         loadingDay={loadingDay ? formatDayKey(loadingDay) : null}
         onDayPress={
@@ -383,14 +360,14 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
           setPendingDay(day);
           feed.control({ action: "day", value: day });
         }}
+        // Only the charts' stocks (quick) or the whole market; same day and time, the account stays.
+        scope={scope}
+        onScopeChange={(value) => feed.control({ action: "scope", value })}
         reducedMotion={reducedMotion}
       />
       {confirm}
       {!panelsBeside && (
         <Sheet open={panelsOpen} onClose={() => setPanelsOpen(false)} title={`Practice${replayDay ? ` · ${formatDayKey(replayDay)}` : ""}`} reducedMotion={reducedMotion} tall>
-          {/* The charts count on the cover screen (no room in its header): the panel can hold four
-              from the desktop; this screen shows the selected one and switches between them. */}
-          {!switcher && <View style={styles.sheetRow}>{countButton}</View>}
           <PracticePanels
             feed={feed}
             token={token}
@@ -439,7 +416,7 @@ function SelectedQuote({ store, compact, onSearch }: { store: SelectedChart; com
 /**
  * "Runners (N)": opens the practice cards' sheet. N is the Runners card's own row count (shared
  * rocketItemCount); the count is left out while it has none (the sheet still holds the other cards).
- * Neutral, raised while its sheet is open: the screen's accent action is the replay bar's play.
+ * Neutral, raised while its sheet is open: the screen's accent action is the replay player's play.
  */
 function RunnersButton({ channel, open, onPress }: { channel: MobileFeed["rocket"]; open: boolean; onPress: () => void }) {
   const n = rocketItemCount(useRocket(channel));
@@ -467,14 +444,14 @@ function SelectedTapeSheet({ store, open, onClose }: { store: SelectedChart; ope
 }
 const NO_TAPE: never[] = [];
 
-type BarProps = Omit<ComponentProps<typeof ReplayBar>, "clock" | "onPlayPause" | "onSpeedChange" | "onSeek" | "bands" | "candles" | "symbol" | "price">;
+type PlayerProps = Omit<ComponentProps<typeof ReplayPlayer>, "clock" | "play" | "onPlayPause" | "onSpeedChange" | "onSeek" | "onStop" | "stopped" | "open" | "onOpenChange" | "bands" | "candles" | "symbol" | "price">;
 
 /**
- * The replay bar for every chart: play, pause, speed and a seek are the one shared replay's (the
- * server rebuilds and resends every chart's snapshot); the ticker, price, bands and volume are
- * the selected chart's.
+ * The replay's controls for every chart (the web's PracticeReplay): play, pause, speed and a seek
+ * are the one shared replay's (the server rebuilds and resends every chart's snapshot); the ticker,
+ * price, bands and volume are the selected chart's.
  */
-function SelectedReplayBar({ store, feed, ...rest }: BarProps & { store: SelectedChart; feed: MobileFeed }) {
+function PracticeReplay({ store, feed, picking, onTickerPress, onDayPress, ...rest }: PlayerProps & { store: SelectedChart; feed: MobileFeed; /** The ticker search or the day sheet is open. */ picking: boolean }) {
   const clock = useSelectedChart(store, (d) => d?.clock ?? null);
   const series = useSelectedChart(store, (d) => d?.series);
   const symbol = useSelectedChart(store, (d) => d?.symbol ?? "");
@@ -487,11 +464,42 @@ function SelectedReplayBar({ store, feed, ...rest }: BarProps & { store: Selecte
     // The server's schedule for the day when the chart has one (an early close ends at 13:00).
     return sessionBands({ year, month, day }, series?.sessions);
   }, [dayKey, series?.sessions]);
+  // Play/Pause shows a press at once and keeps it until the server's clock agrees.
+  const playState = useReplayPlay(feed, clock);
+  const [stopped, setStopped] = useReplayStopped(playState.playing);
+  const [open, setOpen] = useState(false);
+  // The ticker search and the day sheet take the replay sheet's place (one modal at a time) and give
+  // way to it again afterwards, picked or not, so choosing one never loses the rest of the setup.
+  const [away, setAway] = useState<"no" | "asked" | "picking">("no");
+  if (away === "asked" && picking) setAway("picking");
+  if (away === "picking" && !picking) {
+    setAway("no");
+    setOpen(true);
+  }
+  const handOff = (go: () => void) => () => {
+    setOpen(false);
+    setAway("asked");
+    go();
+  };
   return (
-    <ReplayBar
+    <ReplayPlayer
       {...rest}
       clock={clock}
-      onPlayPause={(play) => feed.control({ action: play ? "play" : "pause" })}
+      play={playState}
+      onPlayPause={() => {
+        setStopped(false);
+        playState.press();
+      }}
+      stopped={stopped}
+      // Stop pauses where it is; the place in the day and the practice account stay.
+      onStop={() => {
+        if (playState.playing) playState.press();
+        setStopped(true);
+      }}
+      open={open}
+      onOpenChange={setOpen}
+      onTickerPress={handOff(onTickerPress)}
+      onDayPress={onDayPress && handOff(onDayPress)}
       onSpeedChange={(value) => feed.control({ action: "speed", value })}
       onSeek={(t) => feed.control({ action: "seek", value: t })}
       bands={bands}
@@ -530,7 +538,6 @@ const styles = themed(() => StyleSheet.create({
   runners: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, height: 40, borderRadius: 20, backgroundColor: colors.bgPanel },
   runnersText: { color: colors.text, fontFamily: fonts.semibold, fontSize: 13 },
   runnersCount: { color: colors.textDim, fontSize: 12, fontVariant: ["tabular-nums"] },
-  sheetRow: { flexDirection: "row", justifyContent: "flex-end", paddingBottom: 8 },
   // The charts, and on a wide screen the cards beside them (about 40 % of the width, at most 380 pt).
   body: { flex: 1, flexDirection: "row", gap: SCREEN_GAP },
   charts: { flex: 1, gap: SCREEN_GAP },

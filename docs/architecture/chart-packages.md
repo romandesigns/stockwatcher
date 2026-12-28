@@ -14,7 +14,7 @@ The reference for a screen with several charts. Web `apps/web/src/dashboard/`, p
   the page's replay connection, so the one replay clock drives them all and a seek resnapshots
   every slot (`crates/server/tests/market.rs` `a_seek_resyncs_every_chart_slot_on_the_replay_clock`).
   The replay controls (web: `ReplayPlayer` in the header, a "Practice" button while stopped and the
-  player while running, both opening the dialog that holds everything; phone: its compact bar), the
+  player while running, both opening the dialog that holds everything; phone: the same, as a row under the chart and a sheet), the
   header quote and Time & sales follow the selected chart through
   chart-core `selectedChart.ts` (the page holds no chart slot of its own). The phone shows the
   selected chart (cover screen) or it and a neighbour (unfolded; app-state `visibleSlots`), with a

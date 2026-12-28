@@ -189,7 +189,7 @@ does not run in Expo Go.
 - **Network:** `@react-native-community/netinfo` for the offline/online indicator and reconnecting the WebSocket.
 - **Graphics:** `@shopify/react-native-skia` draws the chart (chart-core's display list, one picture per frame; why: `simulator-and-chart.md` Appendix E); `react-native-svg` for icons, gauges and sparklines.
 - **Styling:** React Native `StyleSheet` with a `src/theme.ts` token module mirroring the web tokens. No NativeWind and no web-only UI kits.
-- **Screens (2026-10-18):** a sign-in screen (the access token, kept in the keystore) and the chart screen (`src/screens/ChartScreen.tsx`: header, chart, replay bar, and the ticker search, settings, tape and replay-day sheets). The boilerplate's "one Hello world screen" stage is over; the motion module, update check, notification channel and secure-store wrapper from that stage are still the wiring new screens use.
+- **Screens (2026-10-18):** a sign-in screen (the access token, kept in the keystore) and the chart screen (`src/screens/ChartScreen.tsx`: header, chart, replay player, and the ticker search, settings, tape and replay-day sheets). The boilerplate's "one Hello world screen" stage is over; the motion module, update check, notification channel and secure-store wrapper from that stage are still the wiring new screens use.
 
 ## Desktop (Tauri v2) plugins
 

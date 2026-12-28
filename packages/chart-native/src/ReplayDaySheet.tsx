@@ -1,8 +1,8 @@
 import { themed, useThemeVersion } from "./liveTheme.ts";
-import { formatSymbolCount, type ReplayDayOption, withAlpha } from "@stockwatcher/chart-core";
+import { formatSymbolCount, type ReplayDayOption, type ReplayScope, withAlpha } from "@stockwatcher/chart-core";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Sheet } from "./sheets.tsx";
-import { Icon, UI } from "./ui.tsx";
+import { Icon, Segmented, UI } from "./ui.tsx";
 
 /**
  * The replay day picker, the phone's twin of chart-web's ReplayDayMenu: the
@@ -19,6 +19,8 @@ export function ReplayDaySheet({
   days,
   day,
   onSelect,
+  scope,
+  onScopeChange,
   reducedMotion,
 }: {
   open: boolean;
@@ -27,11 +29,29 @@ export function ReplayDaySheet({
   /** The day being replayed, "YYYY-MM-DD". */
   day: string | null;
   onSelect: (day: string) => void;
+  /**
+   * Replay only the charts' stocks (`chart`, quick) or the whole market (`market`, every panel, a
+   * minute or more per day), as in the web's day menu. Undefined (an older server): no such choice.
+   */
+  scope?: ReplayScope;
+  onScopeChange?: (scope: ReplayScope) => void;
   reducedMotion?: boolean;
 }) {
   useThemeVersion();
   return (
     <Sheet open={open} onClose={onClose} title="Replay day" reducedMotion={reducedMotion}>
+      {scope && onScopeChange && (
+        <Segmented
+          fill
+          style={s.scope}
+          options={[
+            { value: "chart", label: "This stock", a11y: "This stock, starts at once" },
+            { value: "market", label: "Whole market", a11y: "Whole market, every panel" },
+          ]}
+          value={scope}
+          onChange={(v) => v !== scope && onScopeChange(v)}
+        />
+      )}
       <Text style={s.caption}>Switching days restarts the replay and resets the simulated account.</Text>
       <ScrollView showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false}>
         {days.length === 0 ? (
@@ -70,6 +90,7 @@ export function ReplayDaySheet({
 }
 
 const s = themed(() => StyleSheet.create({
+  scope: { marginBottom: 14 },
   caption: { color: UI.textFaint, fontSize: 11, marginTop: -4, marginBottom: 10 },
   row: { minHeight: 48, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 10, borderRadius: 10 },
   label: { color: UI.text, fontSize: 14, fontVariant: ["tabular-nums"] },

@@ -60,8 +60,8 @@ test("no module-level style sheet or colour map is frozen at import time", () =>
 });
 
 test("colours come from the palette: no dark-only literals in the phone's components", () => {
-  // Allowed: the palettes themselves and the replay bar's per-theme shades.
-  const allowed = /liveTheme\.ts$|ReplayBar\.tsx$|drawSkia\.ts$|AccountBadge\.tsx$/;
+  // Allowed: the palettes themselves and the replay player's per-theme shades.
+  const allowed = /liveTheme\.ts$|ReplayPlayer\.tsx$|drawSkia\.ts$|AccountBadge\.tsx$/;
   for (const f of SOURCES.filter((f) => !allowed.test(f))) {
     const src = readFileSync(f, "utf8").replace(/shadowColor: "#000"/g, "");
     expect({ f, hit: src.match(/"#[0-9a-fA-F]{3,8}"|"rgba?\(\d/g) }).toEqual({ f, hit: null });
