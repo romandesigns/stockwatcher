@@ -86,10 +86,12 @@ export const DEFAULT_CHART_THEME: ChartTheme = {
   // One colour per session since 2026-12-27 (owner: the replay timeline's colours on the charts,
   // "dim them a whole bunch so they don't become distracting"): blue, green, purple. Regular hours
   // are most of a chart and share the up candles' hue, so theirs is the faintest.
-  shadePre: "rgba(72, 168, 208, 0.07)",
-  shadeRegular: "rgba(74, 190, 140, 0.035)",
-  shadeAfter: "rgba(160, 110, 230, 0.075)",
-  shadeOvernight: "rgba(152, 162, 174, 0.035)",
+  // Halved the same day, both themes (owner: "dimmer than what they are currently"). The replay
+  // timeline keeps its solid bands: there the colours are the content, not a background.
+  shadePre: "rgba(72, 168, 208, 0.035)",
+  shadeRegular: "rgba(74, 190, 140, 0.018)",
+  shadeAfter: "rgba(160, 110, 230, 0.04)",
+  shadeOvernight: "rgba(152, 162, 174, 0.018)",
   fontSans: '"Geist Variable", ui-sans-serif, system-ui, sans-serif',
   fontMono: '"Geist Mono Variable", ui-monospace, "Cascadia Code", "SF Mono", monospace',
 };
@@ -165,10 +167,10 @@ export const LIGHT_CHART_THEME: ChartTheme = {
   volumeShelf: "rgba(85, 96, 108, 0.07)",
   volumeWall: "rgba(85, 96, 108, 0.12)",
   // Halved with the dark theme (owner, 2026-12-25): was 0.05 / 0.07.
-  shadePre: "rgba(20, 120, 170, 0.07)",
-  shadeRegular: "rgba(20, 140, 90, 0.04)",
-  shadeAfter: "rgba(120, 70, 190, 0.07)",
-  shadeOvernight: "rgba(85, 96, 108, 0.035)",
+  shadePre: "rgba(20, 120, 170, 0.035)",
+  shadeRegular: "rgba(20, 140, 90, 0.02)",
+  shadeAfter: "rgba(120, 70, 190, 0.035)",
+  shadeOvernight: "rgba(85, 96, 108, 0.018)",
 };
 
 /** `#rrggbb` (or `#rgb`) at alpha a, as rgba(); any other colour string is returned unchanged. */

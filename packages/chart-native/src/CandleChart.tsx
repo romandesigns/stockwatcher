@@ -21,6 +21,7 @@ import {
   serverKeyLevels,
   shownLayers,
   serverUpdateNote,
+  besideOrders,
   levelTagAt,
   levelTags,
   oddsCard,
@@ -645,7 +646,7 @@ export function CandleChart({
         if (a) return a;
       }
       // A level's odds tag (levels.odds.v1): a tap opens its card.
-      const lt = levelTagAt(m, context, x, y, touch ? 10 : 0);
+      const lt = levelTagAt(m, besideOrders(m, context, state.trading), x, y, touch ? 10 : 0);
       if (lt) return { kind: "level", tag: lt };
       if (!visibility.drawings) return null;
       const d = hitDrawing(m, drawings, x, y, tol, selectedDrawing);
@@ -984,7 +985,7 @@ export function CandleChart({
   const selectedDrawingObj = selected?.kind === "drawing" ? drawings.find((d) => d.id === selected.id) : undefined;
   const selectedPosition = selected?.kind === "drawing" ? drawings.find((d) => d.id === selected.id && isPositionKind(d.kind)) : undefined;
   // The tapped level's odds card, at its tag as drawn now (gone when the tag scrolls away).
-  const oddsTag = selected?.kind === "level" && context.odds ? (levelTags(model, context).find((t) => t.id === selected.tag.id) ?? null) : null;
+  const oddsTag = selected?.kind === "level" && context.odds ? (levelTags(model, besideOrders(model, context, state.trading)).find((t) => t.id === selected.tag.id) ?? null) : null;
   const oddsShown = oddsTag ? oddsCard(context.odds, oddsTag) : null;
   const placeBracket = (d: Drawing) => {
     const plan = positionPlan(d);

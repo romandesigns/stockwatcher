@@ -99,6 +99,24 @@ describe("bracket orders", () => {
     expect(list.some((p) => p.kind === "line" && p.stroke.startsWith("rgba("))).toBe(true);
   });
 
+  test("stop and target pills show their price, and the dragged price while dragging", () => {
+    const m2 = { ...tp, limitPrice: 4.18, qty: 23, status: "open" as const };
+    const s2 = { ...sl, stopPrice: 3.67, qty: 23, status: "open" as const };
+    const texts = (l: Parameters<typeof layoutTrading>[1], m = model) => layoutTrading(m, l, DEFAULT_CHART_THEME).flatMap((p) => (p.kind === "text" ? [p.text] : []));
+    const wide = { ...model, geometry: { ...model.geometry, plot: { ...model.geometry.plot, w: 900 } } };
+    const narrow = { ...model, geometry: { ...model.geometry, plot: { ...model.geometry.plot, w: 240 } } };
+    const layer = { orders: [m2, s2], position: null, last: null };
+    expect(texts(layer, wide).some((t) => t.endsWith("TP · Sell LMT 23 @ 4.18"))).toBe(true);
+    expect(texts(layer, wide).some((t) => t.endsWith("SL · Sell STP 23 @ 3.67"))).toBe(true);
+    expect(texts(layer, narrow).some((t) => t.endsWith("TP 23 @ 4.18"))).toBe(true);
+    expect(texts(layer, narrow).some((t) => t.endsWith("SL 23 @ 3.67"))).toBe(true);
+    // A target above the view is pinned under the open / high / low / close row, with an arrow.
+    const pinned = layoutTrading(model, { ...layer, orders: [{ ...m2, limitPrice: price.hi * 2 }] }, DEFAULT_CHART_THEME);
+    expect(pinned.some((p) => p.kind === "rect" && p.h === 18 && p.y >= model.geometry.plot.y + 26 && p.y < model.geometry.plot.y + 30)).toBe(true);
+    expect(pinned.some((p) => p.kind === "text" && p.text.startsWith("↑ TP"))).toBe(true);
+    expect(texts({ ...layer, dragging: { id: m2.id, price: 4.2512 } }, wide).some((t) => t.endsWith("@ 4.25"))).toBe(true);
+  });
+
   test("an order filling over many prints shows how much it has", () => {
     expect(orderLabel(entry)).not.toContain("/");
     expect(orderLabel({ ...entry, qty: 1000, filledQty: 300 })).toContain("300/");

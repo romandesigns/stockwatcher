@@ -249,7 +249,7 @@ export interface LuldTag extends LevelTag {
  * The current LULD pair's tags at the right edge, pinned to the nearest edge when off-screen.
  * Placed first of all the tags (only the host's controls before them): they step left past those.
  */
-export function luldTags(model: ChartModel, luld: readonly LuldPoint[], glyph: boolean): LuldTag[] {
+export function luldTags(model: ChartModel, luld: readonly LuldPoint[], glyph: boolean, avoid: readonly TagRect[] = []): LuldTag[] {
   const price = model.price;
   const cur = luld[luld.length - 1];
   if (!price || !cur || cur.up === null || cur.down === null) return [];
@@ -257,7 +257,7 @@ export function luldTags(model: ChartModel, luld: readonly LuldPoint[], glyph: b
   const right = plot.x + plot.w;
   const fs = model.options.fontSize;
   const out: LuldTag[] = [];
-  const taken: TagRect[] = reservedRects(model);
+  const taken: TagRect[] = [...reservedRects(model), ...avoid];
   for (const [v, arrow, id] of [[cur.up, "▲", "luldUp"], [cur.down, "▼", "luldDown"]] as const) {
     const raw = priceY(price, v);
     // A band outside the visible range (±10% usually is, zoomed in) is pinned to the

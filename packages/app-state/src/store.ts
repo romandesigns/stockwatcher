@@ -488,6 +488,10 @@ export function createAppStore({ sync, device, legacy }: AppStoreOptions): AppSt
 
   const currentView = (): ViewState => parseView(sync.get(APP_NS.view));
   const writeView = (patch: Partial<ViewState>) => sync.set(APP_NS.view, { ...currentView(), ...patch });
+  // Only the page that changed is written: a client that was offline (or has not had its snapshot
+  // yet) would otherwise send its old copy of the other page too, and bring back panels the owner
+  // had hidden there from another device.
+  const savePanels = (page: PanelPage, next: Record<string, unknown>) => sync.patch(APP_NS.panels, { [page]: next[page] });
   const writeSlot = (kind: PanelKind, slot: number, patch: Partial<DashboardSlot>) => {
     if (!Number.isInteger(slot) || slot < 0 || slot >= MAX_DASHBOARD_CHARTS) return;
     const d = readPanel(sync, kind);
@@ -614,9 +618,9 @@ export function createAppStore({ sync, device, legacy }: AppStoreOptions): AppSt
     setBin: (bin) => writeView({ bin }),
     setTradeQty: (qty) => sync.set(APP_NS.tradeQty, parseTradeQty(qty)),
     setThemePref: (pref) => sync.set(APP_NS.theme, parseThemePref(pref)),
-    setPanelShown: (page, panel, shown) => sync.set(APP_NS.panels, withPanelShown(sync.get(APP_NS.panels), page, panel, shown)),
-    swapPanels: (page, a, b) => sync.set(APP_NS.panels, withPanelsSwapped(sync.get(APP_NS.panels), page, a, b)),
-    resetPanelOrder: (page) => sync.set(APP_NS.panels, withPanelOrderReset(sync.get(APP_NS.panels), page)),
+    setPanelShown: (page, panel, shown) => savePanels(page, withPanelShown(sync.get(APP_NS.panels), page, panel, shown)),
+    swapPanels: (page, a, b) => savePanels(page, withPanelsSwapped(sync.get(APP_NS.panels), page, a, b)),
+    resetPanelOrder: (page) => savePanels(page, withPanelOrderReset(sync.get(APP_NS.panels), page)),
     setDrawings: (next) => {
       const ns = get().shownSymbol ? drawingsNs(get().shownSymbol) : null;
       if (!ns) return;

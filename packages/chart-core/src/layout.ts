@@ -3,7 +3,7 @@ import { layoutDraft, layoutDrawings, type Drawing, type DrawingDraft } from "./
 import { indicatorColor, indicatorLabel, macdMarkersOn, macdStyleOf, roleColor, type IndicatorResult } from "./indicators.ts";
 import { withAlpha } from "./theme.ts";
 import { layoutContext, type ContextLayer } from "./levels.ts";
-import { layoutTrading, type TradingLayer } from "./trading.ts";
+import { besideOrders, layoutTrading, type TradingLayer } from "./trading.ts";
 import { layoutAlerts, type AlertLayer } from "./alerts.ts";
 import { layoutDrawingCues, type DrawingCueLayer } from "./drawingAlerts.ts";
 import { layoutDetections, type DetectionOverlay } from "./detection.ts";
@@ -611,7 +611,7 @@ export function layoutChart(model: ChartModel, state: ChartState, theme: ChartTh
   if (state.drawings?.length) out.push(...layoutDrawings(model, state.drawings, state.selectedDrawing ?? null, theme));
   if (state.drawingCues && state.drawings?.length) out.push(...layoutDrawingCues(model, state.drawings, state.drawingCues, theme));
   if (state.draft) out.push(...layoutDraft(model, state.draft, theme));
-  if (state.context) out.push(...layoutContext(model, state.context, theme));
+  if (state.context) out.push(...layoutContext(model, besideOrders(model, state.context, state.trading), theme));
   if (state.detection?.length) out.push(...layoutDetections(model, state.detection, theme));
   // The tape windows and the MA200 tag first, so the numbered markers sit on top (Layer 2 / 1).
   if (state.eventMarkers?.length) out.push(...layoutTapeAndTrend(model, state.eventMarkers, theme));

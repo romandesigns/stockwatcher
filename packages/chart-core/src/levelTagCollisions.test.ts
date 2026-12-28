@@ -5,6 +5,7 @@ import { layoutContext, layoutHalts, type KeyLevel } from "./levels.ts";
 import { defaultViewport } from "./scale.ts";
 import { DEFAULT_CHART_THEME } from "./theme.ts";
 import { fixtureSnapshot } from "./testFixture.ts";
+import { besideOrders, layoutTrading, type PaperOrder, type TradingLayer } from "./trading.ts";
 import type { DisplayList, RectPrim } from "./displayList.ts";
 import type { Halt, LuldPoint, VolumeWall } from "./types.ts";
 
@@ -42,6 +43,24 @@ function scene(width: number, height: number, options: Partial<ChartOptions>, ha
   ];
   return { model, list: layoutContext(model, { levels, luld, walls, halts, fills: [], now }, DEFAULT_CHART_THEME) };
 }
+
+describe("level tags keep off the order pills", () => {
+  for (const width of [320, 390, 768, 1280]) {
+    test(`${width} px wide: a target at the day's high keeps its price readable`, () => {
+      const { model } = scene(width, 460, { bottomRightInset: 50, topRightInset: 34 });
+      const { lo, hi } = model.price!;
+      const near = hi - (hi - lo) * 0.2;
+      const order = (id: string, role: PaperOrder["role"], price: number): PaperOrder => ({ id, clientOrderId: "c", symbol: "X", side: "sell", orderType: role === "take_profit" ? "limit" : "stop", qty: 23, limitPrice: role === "take_profit" ? price : null, stopPrice: role === "stop_loss" ? price : null, status: "open", createdAt: 1, updatedAt: 1, filledQty: 0, avgFillPrice: null, rejectReason: null, role });
+      const trading: TradingLayer = { orders: [order("tp", "take_profit", near), order("sl", "stop_loss", lo + (hi - lo) * 0.2)], position: null, last: null };
+      const levels: KeyLevel[] = [{ id: "hod", label: LEVEL_LABELS.hod.tag, price: near, layer: "dayRange" }];
+      const ctx = besideOrders(model, { levels, luld: [], halts: [], fills: [], now: null }, trading);
+      const tags = tagRects(layoutContext(model, ctx, DEFAULT_CHART_THEME));
+      const pills = layoutTrading(model, trading, DEFAULT_CHART_THEME).filter((p): p is RectPrim => p.kind === "rect" && p.h === 18);
+      expect(tags.length).toBe(1);
+      for (const t of tags) for (const p of pills) expect(overlap(t, p)).toBe(false);
+    });
+  }
+});
 
 describe("level tags never collide", () => {
   for (const [width, height, inset] of [

@@ -322,6 +322,7 @@ export type TradingPart = { kind: "order"; id: string; part: "drag" | "cancel" }
 
 interface Pill {
   id: string;
+  text: string;
   x: number;
   y: number;
   w: number;
@@ -329,7 +330,23 @@ interface Pill {
   cancelX: number;
 }
 
+/**
+ * What an order's pill says: the order and the price it sits at, written like the position's
+ * "+23 @ 3.84" (owner, 2026-12-27: the stop and target pills must show their price too). While it
+ * is dragged the price is where it would land. In a narrow chart an exit drops "Sell LMT", which
+ * TP / SL already says, so the pill stays on its half and off the position's pill on the left.
+ */
+function pillText(o: PaperOrder, price: number, arrow: string, fits: (text: string) => boolean): string {
+  const at = ` @ ${formatPrice(snapPrice(price))}`;
+  const full = `${arrow}${orderLabel(o)}${at}`;
+  if (fits(full) || (o.role !== "take_profit" && o.role !== "stop_loss")) return full;
+  const filled = o.filledQty > 0 ? `${formatSize(o.filledQty)}/` : "";
+  return `${arrow}${o.role === "take_profit" ? "TP" : "SL"} ${filled}${formatSize(o.qty)}${at}`;
+}
+
 const PILL_H = 18;
+/** The open / high / low / close row at the plot's top: a pill pinned up there sits under it, not in it. */
+const READOUT_H = 26;
 const CANCEL_W = 18;
 const PLACE_R = 9;
 
@@ -348,12 +365,25 @@ function pills(model: ChartModel, layer: TradingLayer): Pill[] {
     if (!line) continue;
     const p = layer.dragging?.id === o.id ? layer.dragging.price : line.price;
     // An order off the visible range pins to the plot edge, so it is never lost.
-    const y = Math.min(plot.y + plot.h - PILL_H / 2, Math.max(plot.y + PILL_H / 2, priceY(price, p)));
-    const w = Math.ceil(orderLabel(o).length * fs * 0.62) + 14 + CANCEL_W;
+    const lineY = priceY(price, p);
+    const y = Math.min(plot.y + plot.h - PILL_H / 2, Math.max(plot.y + READOUT_H + PILL_H / 2, lineY));
+    const arrow = lineY < plot.y ? "↑ " : lineY > plot.y + plot.h ? "↓ " : "";
+    const width = (t: string) => Math.ceil(t.length * fs * 0.62) + 14 + CANCEL_W;
+    const text = pillText(o, p, arrow, (t) => width(t) <= plot.w / 2);
+    const w = width(text);
     const x = plot.x + plot.w - w - 22;
-    out.push({ id: o.id, x, y: y - PILL_H / 2, w, h: PILL_H, cancelX: x + w - CANCEL_W });
+    out.push({ id: o.id, text, x, y: y - PILL_H / 2, w, h: PILL_H, cancelX: x + w - CANCEL_W });
   }
   return out;
+}
+
+/**
+ * The chart's context with its level tags kept clear of the order pills: a target is often set at
+ * the day's high, where the HOD tag used to cover the pill's price (owner, 2026-12-27). Drawing and
+ * hit-testing must both go through this, or a tag would be tapped where it is not drawn.
+ */
+export function besideOrders<C extends object>(model: ChartModel, ctx: C, layer: TradingLayer | null | undefined): C & { avoid?: { x: number; y: number; w: number; h: number }[] } {
+  return layer?.orders.length ? { ...ctx, avoid: pills(model, layer) } : ctx;
 }
 
 /** Order and position lines, their pills, and the "+" place button. */
@@ -395,8 +425,7 @@ export function layoutTrading(model: ChartModel, layer: TradingLayer, theme: Cha
     const cy = pill.y + pill.h / 2;
     if (inPlot(y)) out.push({ kind: "line", x1: plot.x, y1: Math.round(y) + 0.5, x2: plot.x + plot.w, y2: Math.round(y) + 0.5, stroke: color, lineWidth: 1, dash: [4, 3], layer: "overlay" });
     out.push({ kind: "rect", x: pill.x, y: pill.y, w: pill.w, h: pill.h, radius: 4, fill: color, layer: "overlay" });
-    const arrow = y < plot.y ? "↑ " : y > plot.y + plot.h ? "↓ " : "";
-    out.push({ kind: "text", x: pill.x + 7, y: cy, text: `${arrow}${orderLabel(o)}`, fill: pending ? theme.text : theme.onOrder, fontSize: fs, fontFamily: mono, fontWeight: 600, align: "left", baseline: "middle", layer: "overlay" });
+    out.push({ kind: "text", x: pill.x + 7, y: cy, text: pill.text, fill: pending ? theme.text : theme.onOrder, fontSize: fs, fontFamily: mono, fontWeight: 600, align: "left", baseline: "middle", layer: "overlay" });
     // The cancel cell: a darker step of the pill, so it reads as its own target without a divider line.
     out.push({ kind: "rect", x: pill.cancelX, y: pill.y, w: CANCEL_W, h: pill.h, radius: 4, fill: withAlpha(theme.onOrder, 0.28), layer: "overlay" });
     out.push({ kind: "text", x: pill.cancelX + CANCEL_W / 2, y: cy, text: "✕", fill: theme.onOrder, fontSize: fs, fontFamily: mono, fontWeight: 700, align: "center", baseline: "middle", layer: "overlay" });

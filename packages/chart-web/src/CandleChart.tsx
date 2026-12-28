@@ -31,6 +31,7 @@ import {
   roundLevels,
   serverKeyLevels,
   shownLayers,
+  besideOrders,
   levelTagAt,
   levelTags,
   oddsCard,
@@ -822,7 +823,7 @@ export function CandleChart({
       if (a) return a;
     }
     // A level's odds tag (levels.odds.v1): a tap pins its card, a hover shows it.
-    const lt = levelTagAt(m, context, x, y, touch ? 8 : 0);
+    const lt = levelTagAt(m, besideOrders(m, context, tradingLayer), x, y, touch ? 8 : 0);
     if (lt) return { kind: "level", tag: lt };
     if (!visibility.drawings) return null;
     const d = hitDrawing(m, drawings, x, y, tol, selectedDrawing);
@@ -1254,7 +1255,7 @@ export function CandleChart({
   const selectedPosition = selected?.kind === "drawing" ? drawings.find((d) => d.id === selected.id && isPositionKind(d.kind)) : undefined;
   // The odds card: the tapped (pinned) level's, else the hovered one's, at its tag as drawn now.
   const oddsId = selected?.kind === "level" ? selected.tag.id : hoverLevel;
-  const oddsTag = oddsId && context.odds ? (levelTags(model, context).find((t) => t.id === oddsId) ?? null) : null;
+  const oddsTag = oddsId && context.odds ? (levelTags(model, besideOrders(model, context, state.trading)).find((t) => t.id === oddsId) ?? null) : null;
   const oddsShown = oddsTag ? { tag: oddsTag, card: oddsCard(context.odds, oddsTag) } : null;
   const placeBracket = (d: Drawing) => {
     const plan = positionPlan(d);

@@ -165,6 +165,20 @@ describe("app store: synced state", () => {
     expect(r.sync.get(APP_NS.panels)).toEqual({ dashboard: { hidden: ["halt"] }, practice: { hidden: ["fromNewerBuild"], order: ["a"] }, extra: 1 });
   });
 
+  test("hiding a panel while offline never undoes what another device hid on the other page", () => {
+    const r = rig();
+    r.connect([{ ns: APP_NS.panels, value: { dashboard: { hidden: [] } } }]);
+    r.sync.detach();
+    r.s().setPanelShown("practice", "tape", false);
+    r.s().setPanelShown("practice", "gainers", false);
+    // Meanwhile another device hid three on the dashboard; this one comes back.
+    const theirs = { dashboard: { hidden: ["hot", "halt", "signals"] } };
+    const sent = r.connect([{ ns: APP_NS.panels, value: theirs }]);
+    expect(r.s().hiddenPanels).toEqual({ dashboard: ["hot", "halt", "signals"], practice: ["tape", "gainers"] });
+    const mine = sent.filter((m) => "ns" in m && m.ns === APP_NS.panels);
+    expect(mine).toMatchObject([{ type: "settings.patch", set: { practice: { hidden: ["tape", "gainers"] } } }]);
+  });
+
   test("panels swap places per page, beside what is hidden; the default arrangement is not stored", () => {
     const r = rig();
     expect(r.s().panelOrders).toEqual({ dashboard: DEFAULT_PANEL_ORDER, practice: DEFAULT_PANEL_ORDER });

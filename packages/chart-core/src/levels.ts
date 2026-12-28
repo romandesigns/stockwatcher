@@ -410,6 +410,8 @@ export interface ContextLayer {
   odds?: LevelOddsTable | null;
   /** The clock, for an ongoing halt's length and the right end of open spans. */
   now: number | null;
+  /** Rectangles the tags step around: the orders' pills (trading.ts besideOrders). */
+  avoid?: readonly TagRect[];
 }
 
 /**
@@ -567,7 +569,7 @@ export function layoutHalts(model: ChartModel, halts: readonly Halt[], now: numb
  * (`levels.odds.v1`) the current pair is drawn heavier and its tags carry the bounce glyph: the
  * research found price turned back at the bands far more often than at random lines.
  */
-export function layoutLuld(model: ChartModel, luld: readonly LuldPoint[], theme: ChartTheme, odds?: LevelOddsTable | null): DisplayList {
+export function layoutLuld(model: ChartModel, luld: readonly LuldPoint[], theme: ChartTheme, odds?: LevelOddsTable | null, avoid: readonly TagRect[] = []): DisplayList {
   const out: DisplayList = [];
   const price = model.price;
   if (!price || !luld.length) return out;
@@ -593,7 +595,7 @@ export function layoutLuld(model: ChartModel, luld: readonly LuldPoint[], theme:
     }
   }
   const fs = model.options.fontSize;
-  for (const t of luldTags(model, luld, !!odds)) {
+  for (const t of luldTags(model, luld, !!odds, avoid)) {
     const glyph = oddsOf(odds, t.id)?.glyph;
     out.push({ kind: "rect", x: t.x, y: t.y, w: t.w, h: t.h, radius: 3, fill: withAlpha(theme.crosshairLabelBg, LEVEL_TAG_ALPHA), layer: "axes" });
     if (glyph) out.push(...layoutGlyph(glyph, t.id === "luldDown", t.x + 5, t.y + t.h / 2, theme.luldText));
@@ -646,12 +648,12 @@ const tagW = (text: string, fs: number) => Math.ceil(text.length * fs * 0.62) + 
  * still drawn. (BZAI 5m on a phone, 2026-12-17: a pinned LULD tag covered the HOD tag beside it,
  * and the bottom row sat under the back-to-latest button.)
  */
-function placeKeyLevels(model: ChartModel, levels: readonly KeyLevel[], luld: readonly LuldTag[]): KeyLevelPlacement {
+function placeKeyLevels(model: ChartModel, levels: readonly KeyLevel[], luld: readonly LuldTag[], avoid: readonly TagRect[] = []): KeyLevelPlacement {
   const price = model.price!;
   const plot = model.geometry.plot;
   const right = plot.x + plot.w;
   const fs = model.options.fontSize;
-  const taken: TagRect[] = [...reservedRects(model), ...luld];
+  const taken: TagRect[] = [...reservedRects(model), ...avoid, ...luld];
   // Levels off the visible range are pinned to the nearest edge as tags (no line), with an
   // arrow, so the day's high is never out of mind just because the view is zoomed in.
   const onScreen: { level: KeyLevel; y: number }[] = [];
@@ -705,11 +707,11 @@ function placeKeyLevels(model: ChartModel, levels: readonly KeyLevel[], luld: re
 }
 
 /** The tags of the on-screen key levels the research measured (hit-testing and the card). */
-export function keyLevelTags(model: ChartModel, levels: readonly KeyLevel[], odds: LevelOddsTable | null | undefined, luld: readonly LuldPoint[] = []): LevelTag[] {
+export function keyLevelTags(model: ChartModel, levels: readonly KeyLevel[], odds: LevelOddsTable | null | undefined, luld: readonly LuldPoint[] = [], avoid: readonly TagRect[] = []): LevelTag[] {
   if (!model.price || !odds) return [];
   const last = lastCandleClose(model);
   const out: LevelTag[] = [];
-  for (const p of placeKeyLevels(model, levels, luldTags(model, luld, true)).placed) {
+  for (const p of placeKeyLevels(model, levels, luldTags(model, luld, true, avoid), avoid).placed) {
     const id = KEY_LEVEL_ODDS[p.level.id];
     if (!id || !p.tag || !oddsOf(odds, id)) continue;
     out.push({ id, x: p.tag.x, y: p.tag.y, w: p.tag.w, h: p.tag.h, lo: p.level.price, hi: p.level.price, side: sideOf(p.level.price, p.level.price, last) });
@@ -751,13 +753,13 @@ function levelHue(id: KeyLevelId, theme: ChartTheme): string {
  * the research found no better than random (or worse) is drawn at half strength, line and label:
  * it is still there, it just does not shout.
  */
-export function layoutKeyLevels(model: ChartModel, levels: readonly KeyLevel[], theme: ChartTheme, odds?: LevelOddsTable | null, luld: readonly LuldPoint[] = []): DisplayList {
+export function layoutKeyLevels(model: ChartModel, levels: readonly KeyLevel[], theme: ChartTheme, odds?: LevelOddsTable | null, luld: readonly LuldPoint[] = [], avoid: readonly TagRect[] = []): DisplayList {
   const out: DisplayList = [];
   const price = model.price;
   if (!price) return out;
   const plot = model.geometry.plot;
   const fs = model.options.fontSize;
-  const { placed, edges } = placeKeyLevels(model, levels, luldTags(model, luld, !!odds));
+  const { placed, edges } = placeKeyLevels(model, levels, luldTags(model, luld, !!odds, avoid), avoid);
   const weak = (l: KeyLevel) => {
     const id = KEY_LEVEL_ODDS[l.id];
     return !!id && oddsOf(odds, id)?.grade === "weak";
@@ -781,26 +783,26 @@ export function layoutKeyLevels(model: ChartModel, levels: readonly KeyLevel[], 
 }
 
 /** The walls' tags, placed after (and clear of) every other tag on the right edge. */
-function placedWallTags(model: ChartModel, ctx: Pick<ContextLayer, "levels" | "luld" | "walls" | "odds">) {
+function placedWallTags(model: ChartModel, ctx: Pick<ContextLayer, "levels" | "luld" | "walls" | "odds" | "avoid">) {
   const walls = ctx.walls?.length && model.price ? ctx.walls : [];
   if (!walls.length) return [];
-  return wallTags(model, walls, placeKeyLevels(model, ctx.levels, luldTags(model, ctx.luld, !!ctx.odds)).taken);
+  return wallTags(model, walls, placeKeyLevels(model, ctx.levels, luldTags(model, ctx.luld, !!ctx.odds, ctx.avoid), ctx.avoid).taken);
 }
 
 /**
  * Every tag the odds card can open, as drawn: the key levels', the current LULD pair's and the
  * volume walls'. Empty without odds.
  */
-export function levelTags(model: ChartModel, ctx: Pick<ContextLayer, "levels" | "luld" | "walls" | "odds">): LevelTag[] {
+export function levelTags(model: ChartModel, ctx: Pick<ContextLayer, "levels" | "luld" | "walls" | "odds" | "avoid">): LevelTag[] {
   if (!ctx.odds || !model.price) return [];
-  const keys = keyLevelTags(model, ctx.levels, ctx.odds, ctx.luld);
-  const luld = luldTags(model, ctx.luld, true).filter((t) => oddsOf(ctx.odds, t.id));
+  const keys = keyLevelTags(model, ctx.levels, ctx.odds, ctx.luld, ctx.avoid);
+  const luld = luldTags(model, ctx.luld, true, ctx.avoid).filter((t) => oddsOf(ctx.odds, t.id));
   const walls = placedWallTags(model, ctx).filter((t) => oddsOf(ctx.odds, t.id));
   return [...keys, ...luld, ...walls];
 }
 
 /** The tag under a point (tol px of slack for a finger), or null. */
-export function levelTagAt(model: ChartModel, ctx: Pick<ContextLayer, "levels" | "luld" | "walls" | "odds">, x: number, y: number, tol = 0): LevelTag | null {
+export function levelTagAt(model: ChartModel, ctx: Pick<ContextLayer, "levels" | "luld" | "walls" | "odds" | "avoid">, x: number, y: number, tol = 0): LevelTag | null {
   const tags = levelTags(model, ctx);
   for (let i = tags.length - 1; i >= 0; i--) {
     const t = tags[i]!;
@@ -835,15 +837,15 @@ export function layoutContext(model: ChartModel, ctx: ContextLayer, theme: Chart
   const walls = ctx.walls?.length && model.price ? ctx.walls : [];
   const wallTagList = placedWallTags(model, ctx);
   const halted = model.price && ctx.halts.some((h) => h.end === null);
-  const tags = halted ? [...placeKeyLevels(model, ctx.levels, luldTags(model, ctx.luld, !!odds)).taken, ...wallTagList] : [];
+  const tags = halted ? [...placeKeyLevels(model, ctx.levels, luldTags(model, ctx.luld, !!odds, ctx.avoid), ctx.avoid).taken, ...wallTagList] : [];
   return [
     ...layoutOpeningRanges(model, ctx.openingRanges ?? [], theme, odds),
     ...layoutVolumeShelves(model, ctx.shelves ?? [], theme),
     ...layoutVolumeWalls(model, walls, wallTagList, theme),
     ...layoutAutoZones(model, ctx.autoZones ?? [], theme),
     ...layoutHalts(model, ctx.halts, ctx.now, theme, tags),
-    ...layoutKeyLevels(model, ctx.levels, theme, odds, ctx.luld),
-    ...layoutLuld(model, ctx.luld, theme, odds),
+    ...layoutKeyLevels(model, ctx.levels, theme, odds, ctx.luld, ctx.avoid),
+    ...layoutLuld(model, ctx.luld, theme, odds, ctx.avoid),
     ...layoutFills(model, ctx.fills, theme),
   ];
 }
