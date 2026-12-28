@@ -1,15 +1,13 @@
 import type { HiddenPanels, PanelOrders } from "@stockwatcher/app-state";
 import type { SettingsDialogSection } from "@stockwatcher/chart-web";
 import { Button, Switch } from "@stockwatcher/chart-web/ui";
-import { BOTTOM_PANELS, DEFAULT_PANEL_ORDER, PANEL_LABEL, panelOnPage, samePanelOrder, SIDE_PANELS, type DashboardPanel, type PanelPage } from "@stockwatcher/shared";
+import { DEFAULT_PANEL_ORDER, PANEL_LABEL, panelOnPage, samePanelOrder, SWITCH_PANELS, type PanelPage, type SwitchPanel } from "@stockwatcher/shared";
 import { Reveal } from "./Reveal.tsx";
 
 const PAGES: readonly { id: PanelPage; label: string }[] = [
   { id: "dashboard", label: "Dashboard" },
   { id: "practice", label: "Practice" },
 ];
-/** One list: a panel can sit in either group, and in a different one on each page. */
-const PANELS: readonly DashboardPanel[] = [...SIDE_PANELS, ...BOTTOM_PANELS];
 const COLUMNS = "grid grid-cols-[minmax(0,1fr)_4.75rem_4.75rem] items-center gap-x-1";
 
 /**
@@ -20,7 +18,7 @@ const COLUMNS = "grid grid-cols-[minmax(0,1fr)_4.75rem_4.75rem] items-center gap
  */
 export function panelsSection(
   hidden: HiddenPanels,
-  onChange: (page: PanelPage, panel: DashboardPanel, shown: boolean) => void,
+  onChange: (page: PanelPage, panel: SwitchPanel, shown: boolean) => void,
   orders: PanelOrders,
   onReset: (page: PanelPage) => void,
 ): SettingsDialogSection {
@@ -54,7 +52,7 @@ export function panelsSection(
             )}
           </div>
         </Reveal>
-        {PANELS.map((panel) => (
+        {SWITCH_PANELS.map((panel) => (
           <div key={panel} className={`${COLUMNS} min-h-10 rounded-lg px-2 pointer-coarse:min-h-11`}>
             <span className="truncate text-[13px] text-foreground">{PANEL_LABEL[panel]}</span>
             {PAGES.map((p) =>

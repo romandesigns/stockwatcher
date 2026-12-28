@@ -13,6 +13,7 @@ import {
   type ReplayScope,
 } from "@stockwatcher/chart-core";
 import { PROFILE_BINS } from "@stockwatcher/app-state";
+import { TAPE_PANEL } from "@stockwatcher/shared";
 import { Icon, ReplayPlayer, Tape, useReplayStopped } from "@stockwatcher/chart-web";
 import { ScrollArea, Tip, ToggleGroup, ToggleGroupItem, cn } from "@stockwatcher/chart-web/ui";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -22,6 +23,7 @@ import { ChartGrid } from "./dashboard/ChartGrid.tsx";
 import { DashboardPanels } from "./dashboard/DashboardPanels.tsx";
 import { LinkChartsToggle } from "./dashboard/LinkChartsToggle.tsx";
 import { MultiViewMenu } from "./dashboard/MultiViewMenu.tsx";
+import { Reveal } from "./dashboard/Reveal.tsx";
 import { selectionLabel as describeSelection, usePanel } from "./dashboard/usePanel.ts";
 import { DEFAULT_SYMBOL, followCandidates, followServer, initialSymbol, type SourceChoice } from "./feed/source.ts";
 import { useCandidates } from "./feed/useCandidates.ts";
@@ -167,6 +169,7 @@ function PracticeApp({ choice, feed }: { choice: SourceChoice; feed: ChartFeed }
     [feed.paper, pastTrades.data],
   );
   const hiddenPanels = useApp((s) => s.hiddenPanels.practice);
+  const showTape = !hiddenPanels.includes(TAPE_PANEL);
   const panelOrder = useApp((s) => s.panelOrders.practice);
   const swapPanels = useCallback((a: string, b: string) => app.swapPanels("practice", a, b), [app]);
   const replayDays = useReplayDays(clockDay);
@@ -289,18 +292,25 @@ function PracticeApp({ choice, feed }: { choice: SourceChoice; feed: ChartFeed }
 
   // The charts and the tape: the dashboard layout's main area (DashboardPanels' children). The tape
   // sits beside the charts where the panel is wide, under them otherwise (container queries: the
-  // panel's own width, so the rail and the right column both count).
+  // panel's own width, so the rail and the right column both count). Switched off in Settings →
+  // Panels it closes towards the edge it sits on, taking its gap with it, and the charts grow.
   const main = (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 @5xl/panel:flex-row">
       <ChartGrid kind="practice" detachable shown={shown} feed={feed} trading={trading} fixture={current.fixtureData} onSearch={openSearch} onDay={onDay} detectionSelection={episode} look={look} onSelectedData={selectedChart.set} />
-      <section aria-label="Time and sales" className="flex min-h-0 shrink-0 flex-col gap-1.5 rounded-xl bg-card p-3 @5xl/panel:w-60">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <h2 className="panel-title flex-1">Time &amp; sales{multi && <span className="ml-1.5 font-normal text-text-faint">{symbol}</span>}</h2>
-          <span className="text-[10px] text-text-faint">{tapeNote}</span>
-        </div>
-        <SelectedTape store={selectedChart} compact={phone} maxRows={stacked ? 6 : 12} />
-        {binSelector}
-      </section>
+      <Reveal
+        show={showTape}
+        className={cn("min-h-0 shrink-0 @5xl/panel:grid-rows-[1fr]", showTape ? "@5xl/panel:grid-cols-[1fr]" : "-mt-2 @5xl/panel:mt-0 @5xl/panel:-ml-2 @5xl/panel:grid-cols-[0fr]")}
+        innerClassName="flex flex-col"
+      >
+        <section aria-label="Time and sales" className="flex min-h-0 flex-1 flex-col gap-1.5 rounded-xl bg-card p-3 @5xl/panel:w-60">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <h2 className="panel-title flex-1">Time &amp; sales{multi && <span className="ml-1.5 font-normal text-text-faint">{symbol}</span>}</h2>
+            <span className="text-[10px] text-text-faint">{tapeNote}</span>
+          </div>
+          <SelectedTape store={selectedChart} compact={phone} maxRows={stacked ? 6 : 12} />
+          {binSelector}
+        </section>
+      </Reveal>
     </div>
   );
 

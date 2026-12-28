@@ -7,6 +7,11 @@ const none = { dashboard: [], practice: [] };
 const html = (dashboard = DEFAULT_PANEL_ORDER, practice = DEFAULT_PANEL_ORDER) => renderToStaticMarkup(<>{panelsSection(none, () => {}, { dashboard, practice }, () => {}).render()}</>);
 
 describe("Settings → Panels", () => {
+  test("time & sales has a switch on Practice and none on the Dashboard", () => {
+    expect(html()).toContain('aria-label="Time &amp; sales on Practice"');
+    expect(html()).not.toContain('aria-label="Time &amp; sales on Dashboard"');
+  });
+
   test("Reset layout shows only while a page's panels were moved, and only for that page", () => {
     expect(html()).not.toContain("Reset layout");
     const moved = swapPanels(DEFAULT_PANEL_ORDER, "signals", "hot");

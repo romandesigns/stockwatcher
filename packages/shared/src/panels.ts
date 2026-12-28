@@ -74,8 +74,18 @@ export type DashboardPanel = SidePanel | BottomPanel;
 export const SIDE_PANELS: readonly SidePanel[] = ["opportunities", "ai", "favorites", "signals", "gainers"];
 export const BOTTOM_PANELS: readonly BottomPanel[] = ["pending", "watch", "ross", "hod", "rocket", "halt", "hot", "trades"];
 
+/**
+ * Time & sales sits beside the practice charts, not in a group: it cannot be dragged and has no
+ * place in {@link PanelOrder}, but it is switched off like the others (owner, 2026-12-27).
+ */
+export const TAPE_PANEL = "tape";
+/** Everything Settings → Panels has a switch for. */
+export type SwitchPanel = DashboardPanel | typeof TAPE_PANEL;
+export const SWITCH_PANELS: readonly SwitchPanel[] = [TAPE_PANEL, ...SIDE_PANELS, ...BOTTOM_PANELS];
+
 /** Each panel's name, wherever one is written out (its boundary, Settings → Panels). */
-export const PANEL_LABEL: Readonly<Record<DashboardPanel, string>> = {
+export const PANEL_LABEL: Readonly<Record<SwitchPanel, string>> = {
+  tape: "Time & sales",
   opportunities: "Opportunities",
   ai: "AI picks",
   favorites: "Favorites",
@@ -93,9 +103,9 @@ export const PANEL_LABEL: Readonly<Record<DashboardPanel, string>> = {
 
 /** The two pages laid out with these panels. */
 export type PanelPage = "dashboard" | "practice";
-/** Panels that exist on one page only: AI picks and the pre-open watch are live, past trades are practice. */
-const ONE_PAGE: Readonly<Partial<Record<DashboardPanel, PanelPage>>> = { ai: "dashboard", watch: "dashboard", trades: "practice" };
-export function panelOnPage(panel: DashboardPanel, page: PanelPage): boolean {
+/** Panels that exist on one page only: AI picks and the pre-open watch are live, past trades and time & sales are practice. */
+const ONE_PAGE: Readonly<Partial<Record<SwitchPanel, PanelPage>>> = { tape: "practice", ai: "dashboard", watch: "dashboard", trades: "practice" };
+export function panelOnPage(panel: SwitchPanel, page: PanelPage): boolean {
   return (ONE_PAGE[panel] ?? page) === page;
 }
 

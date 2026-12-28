@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { detectionSnapshotView, EMPTY_DETECTION, type DetectionCoreEpisode, type DetectionMessage, type DetectionState } from "./detection.ts";
-import { detectionItemCount, detectionView, detectionViewCounts, BOTTOM_PANELS, DEFAULT_PANEL_ORDER, knownPanels, panelOnPage, parsePanelOrder, samePanelOrder, swapPanels, panelsSettled, rocketItemCount, rocketSectionCounts, rossItemCount, SIDE_PANELS, spansPair, visiblePanels } from "./panels.ts";
+import { detectionItemCount, detectionView, detectionViewCounts, BOTTOM_PANELS, DEFAULT_PANEL_ORDER, knownPanels, PANEL_LABEL, panelOnPage, parsePanelOrder, samePanelOrder, swapPanels, panelsSettled, rocketItemCount, rocketSectionCounts, rossItemCount, SIDE_PANELS, spansPair, SWITCH_PANELS, TAPE_PANEL, visiblePanels } from "./panels.ts";
 import { EMPTY_ROCKET, type RocketPanelWire, type RocketState } from "./rocket.ts";
 import { EMPTY_ROSS, type RossState } from "./ross.ts";
 import type { RossPanelWire } from "./protocol.ts";
@@ -86,6 +86,13 @@ describe("dashboard panels (web)", () => {
     const all = [...SIDE_PANELS, ...BOTTOM_PANELS];
     expect(all.filter((p) => !panelOnPage(p, "practice"))).toEqual(["ai", "watch"]);
     expect(all.filter((p) => !panelOnPage(p, "dashboard"))).toEqual(["trades"]);
+  });
+
+  test("time & sales has a switch, on practice only, and no place among the panels that move", () => {
+    expect(SWITCH_PANELS.filter((p) => p === TAPE_PANEL)).toHaveLength(1);
+    expect(PANEL_LABEL[TAPE_PANEL]).toBe("Time & sales");
+    expect([panelOnPage(TAPE_PANEL, "practice"), panelOnPage(TAPE_PANEL, "dashboard")]).toEqual([true, false]);
+    expect(knownPanels([...DEFAULT_PANEL_ORDER.side, ...DEFAULT_PANEL_ORDER.bottom, TAPE_PANEL])).not.toContain(TAPE_PANEL);
   });
 
   test("the lone last item of an odd group (a single panel too) spans the pair; never in an even group", () => {
