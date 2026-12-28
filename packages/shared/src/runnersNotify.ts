@@ -77,6 +77,7 @@ export const RUNNERS_NOTICE_KINDS = [
   // it shares that switch.
   "v2.early",
   "v2.wake",
+  "v2.flatburst",
 ] as const;
 export type RunnersNoticeKind = (typeof RUNNERS_NOTICE_KINDS)[number];
 
@@ -262,6 +263,7 @@ export const RUNNERS_NOTIFY_KEY: Readonly<Record<RunnersNoticeKind, keyof Runner
   "model.pick": "modelPick",
   "v2.early": "modelPick",
   "v2.wake": "modelPick",
+  "v2.flatburst": "modelPick",
   "v2.vwapr": "vwapReclaim",
   "v2.level": "levelBreak",
 });

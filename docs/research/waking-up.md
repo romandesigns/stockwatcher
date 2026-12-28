@@ -45,3 +45,24 @@ were looked at for other rules too: the proof is the sessions from 2026-12-28 on
 Kind `v2.wake`, detector `wk-1`, device switch `modelPick`, live and replay, kill switch
 `EARLY_CLIMB=0` (shared with ec-1). Silent on a stock that rang, or got an ec-1 notice, in the last hour;
 it never silences ec-1, which was measured alone (`Quiet`).
+
+# fb-1 "burst from flat": the sudden twin
+
+Owner, 2026-12-28: a very flat stock, then all of a sudden a significant burst that continues with
+bullish candles, validated by a gradually increasing volume profile.
+
+**Was it covered?** Partly. 249 such bursts in the same 21 sessions (90 flat minutes inside 4 %, then
++10 % within 15 minutes, 60 % of them green, 5 times the flat volume and growing): 59 % rang by the
++10 % mark, counting ec-1 and wk-1; the first alert came at a median +9.7 %; 19 % never rang.
+
+**The rule** (`Sym::burst` in `waking.rs`, once a minute): 90 minutes inside 4 %, out of that range
+for at most 10 minutes and now 4-15 % above its top, at least two green minutes and 60 % of them,
+within 1.5 % of the burst's high, at least $30k at 5 times the flat stretch's dollars a minute, and the
+later half trading at least as much as the earlier. Chosen on the 84 training days: 18.7 alerts a day,
+48 % of the bursts there; asking for only +3 % caught the same share with half as many alerts again.
+
+**On the 21 sessions (one look):** bursts alerted in time 59 % -> 85 %, about 35 more alerts a day, at a
+median 5 % above the flat range. 13 % reach +10 % before -5 %; buying each one is about -0.6 % an hour
+later. Not a trade signal. The Rust rule fires on all 69 of the study's alerts on two raw days, plus 6.
+
+Kind `v2.flatburst`, detector `fb-1`, the rest as wk-1. wk-1 and fb-1 silence each other for an hour.

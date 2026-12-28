@@ -300,6 +300,10 @@ pub enum NoticeKind {
     /// model-picks device switch (`modelPick`) and the detector switch `wk-1`, both ON by default.
     /// Live and replay.
     Waking,
+    /// fb-1 "burst from flat" (`crate::early_climb::waking`, owner 2026-12-28): very flat, then a
+    /// burst that continues on growing volume. Facts and switches as [`NoticeKind::Waking`]'s
+    /// (detector switch `fb-1`).
+    FlatBurst,
 }
 
 impl NoticeKind {
@@ -335,10 +339,11 @@ impl NoticeKind {
             NoticeKind::LStack => "lstack",
             NoticeKind::EarlyClimb => "early_climb",
             NoticeKind::Waking => "waking",
+            NoticeKind::FlatBurst => "flat_burst",
         }
     }
 
-    pub const ALL: [NoticeKind; 30] = [
+    pub const ALL: [NoticeKind; 31] = [
         NoticeKind::New,
         NoticeKind::Breakout,
         NoticeKind::Burst,
@@ -369,6 +374,7 @@ impl NoticeKind {
         NoticeKind::LStack,
         NoticeKind::EarlyClimb,
         NoticeKind::Waking,
+        NoticeKind::FlatBurst,
     ];
 }
 
@@ -424,7 +430,7 @@ pub enum NoticeDetail {
     LStack(crate::lstack::LStackNotice),
     /// [`NoticeKind::EarlyClimb`]: the climb and the model's score (`crate::early_climb`).
     EarlyClimb(crate::early_climb::EarlyClimbNotice),
-    /// [`NoticeKind::Waking`]: the climb out of the flat stretch (`crate::early_climb::waking`).
+    /// [`NoticeKind::Waking`] / [`NoticeKind::FlatBurst`]: the climb out of the flat stretch (`crate::early_climb::waking`).
     Waking(crate::early_climb::WakingNotice),
 }
 

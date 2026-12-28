@@ -357,8 +357,18 @@ fn decision_line(
         line["nth"] = json!(b.nth);
     }
     if let Some(crate::rocket::NoticeDetail::Waking(x)) = &n.detail {
-        line["detector"] = json!(crate::early_climb::WAKE_ID);
-        line["detector_version"] = json!(crate::early_climb::WAKE_VERSION);
+        let burst = n.kind == crate::rocket::NoticeKind::FlatBurst;
+        (line["detector"], line["detector_version"]) = if burst {
+            (
+                json!(crate::early_climb::BURST_ID),
+                json!(crate::early_climb::BURST_VERSION),
+            )
+        } else {
+            (
+                json!(crate::early_climb::WAKE_ID),
+                json!(crate::early_climb::WAKE_VERSION),
+            )
+        };
         line["waking"] = json!({
             "rise": x.rise, "minutes": x.minutes, "volume": x.volume, "dollars": x.dollars,
             "emitted_ns": x.emitted_ns,

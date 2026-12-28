@@ -400,6 +400,7 @@ pub fn kind_label(notice: &str) -> &str {
         "v2.level" => "20-day high break",
         "v2.early" => "Early climb",
         "v2.wake" => "Waking up",
+        "v2.flatburst" => "Burst from flat",
         "price.alert" => "Price alert",
         other => other,
     }

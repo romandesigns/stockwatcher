@@ -33,6 +33,10 @@
 //! all; caught before +10 %: 26 % without it, 60 % with it, for about 72 more notices a day. It is
 //! an earlier look too: 9 % reach +10 % before -5 %. `docs/research/waking-up.md`.
 //!
+//! Its sudden twin fb-1 "burst from flat" ([`NoticeKind::FlatBurst`], `v2.flatburst`): very flat,
+//! then green candles that continue on growing volume. 249 such bursts in those sessions: 59 %
+//! rang by +10 % without it (19 % never), 85 % with it, for about 35 more notices a day.
+//!
 //! A live day not watched from 04:00 ET (a restart) sends nothing, like the other v2 detectors:
 //! the row holds the day's high, low and volume, which a restart loses.
 
@@ -60,6 +64,9 @@ pub const VERSION: &str = "ed5c607ad2ae";
 /// The "waking up" rule and its version (fixed rules: a change of any number is a new one).
 pub const WAKE_ID: &str = "wk-1";
 pub const WAKE_VERSION: &str = "2026-12-28";
+/// The "burst from flat" rule and its version, the same way.
+pub const BURST_ID: &str = "fb-1";
+pub const BURST_VERSION: &str = "2026-12-28";
 const SEC: i64 = 1_000_000_000;
 /// A bar is decided this long after it ends, seconds (its last prints are still arriving).
 const SETTLE_S: i64 = 1;
@@ -94,7 +101,7 @@ pub struct EarlyClimbNotice {
     pub emitted_ns: i64,
 }
 
-/// What a "waking up" notice says ([`NoticeDetail::Waking`]).
+/// What a "waking up" or "burst from flat" notice says ([`NoticeDetail::Waking`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct WakingNotice {
     /// Above the flat range's top (0.06 = +6 %), and over how many minutes.
@@ -296,7 +303,7 @@ impl EarlyClimb {
         self.wake(now, date, t4, complete);
     }
 
-    /// wk-1, once a minute: every minute that is over is decided ([`waking`]).
+    /// wk-1 and fb-1, once a minute: every minute that is over is decided ([`waking`]).
     fn wake(&mut self, now: i64, date: NaiveDate, t4: i64, complete: bool) {
         let s = now / SEC - SETTLE_S - t4;
         if s.div_euclid(60) == self.wake_minute {
@@ -313,15 +320,19 @@ impl EarlyClimb {
             e.wake.decide(s, |w| {
                 let end = t4 + w.end * 60;
                 let sent = complete && now / SEC - end <= STALE_S && notices.len() < MAX_NOTICES;
-                tracing::info!(symbol = %key, t = end, price = w.price, rise = w.rise, minutes = w.minutes, volume = w.volume, sent, "wk-1: fire");
+                tracing::info!(symbol = %key, t = end, price = w.price, rise = w.rise, minutes = w.minutes, volume = w.volume, sent, "{}: fire", if w.burst { BURST_ID } else { WAKE_ID });
                 if !sent {
                     return;
                 }
                 notices.push(Notice {
                     spread_bp: None,
                     no_quote: false,
-                    kind: NoticeKind::Waking,
-                    alert_id: format!("{date}-{key}-wk-{end}"),
+                    kind: if w.burst {
+                        NoticeKind::FlatBurst
+                    } else {
+                        NoticeKind::Waking
+                    },
+                    alert_id: format!("{date}-{key}-{}-{end}", if w.burst { "fb" } else { "wk" }),
                     symbol: key.to_string(),
                     at_ns: end * SEC,
                     price: w.price,
@@ -371,16 +382,19 @@ impl EarlyClimb {
 #[derive(Debug, Default)]
 pub struct Quiet {
     rang: HashMap<String, i64>,
-    /// When ec-1 last went out: only wk-1 asks (ec-1 was measured alone).
+    /// When ec-1, wk-1 or fb-1 last went out: only wk-1 and fb-1 ask (ec-1 was measured alone).
     early: HashMap<String, i64>,
 }
 
 impl Quiet {
-    /// Moves ec-1's and wk-1's notices out of `notices`, the rest kept in order.
+    /// Moves ec-1's, wk-1's and fb-1's notices out of `notices`, the rest kept in order.
     pub fn take(notices: &mut Vec<Notice>) -> Vec<Notice> {
         notices
             .extract_if(.., |n| {
-                matches!(n.kind, NoticeKind::EarlyClimb | NoticeKind::Waking)
+                matches!(
+                    n.kind,
+                    NoticeKind::EarlyClimb | NoticeKind::Waking | NoticeKind::FlatBurst
+                )
             })
             .collect()
     }
@@ -415,13 +429,11 @@ impl Quiet {
                     m.get(&n.symbol)
                         .is_some_and(|&t| (0..=QUIET_NS).contains(&(n.at_ns - t)))
                 };
-                let wake = n.kind == NoticeKind::Waking;
+                let wake = n.kind != NoticeKind::EarlyClimb;
                 if recent(&self.rang) || wake && recent(&self.early) {
                     return false;
                 }
-                if !wake {
-                    self.early.insert(n.symbol.clone(), n.at_ns);
-                }
+                self.early.insert(n.symbol.clone(), n.at_ns);
                 true
             })
             .collect()

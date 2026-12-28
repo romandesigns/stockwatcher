@@ -681,6 +681,7 @@ pub fn data_kind(kind: NoticeKind) -> &'static str {
         NoticeKind::EarlyClimb => "v2.early",
         // wk-1 (`crate::early_climb::waking`), under the same switch.
         NoticeKind::Waking => "v2.wake",
+        NoticeKind::FlatBurst => "v2.flatburst",
     }
 }
 
@@ -1266,9 +1267,26 @@ fn panel_message(n: &Notice) -> (String, String, Value) {
         }
         // "YMAT · Waking up · $2.71" / "+6% in 45 min after a long flat stretch · volume 5x and
         // building": wk-1 (`crate::early_climb::waking`). An early look, never called a trade.
-        (NoticeKind::Waking, Some(NoticeDetail::Waking(x))) => {
-            data["detector"] = json!(crate::early_climb::WAKE_ID);
-            data["version"] = json!(crate::early_climb::WAKE_VERSION);
+        // fb-1: "Burst from flat" / "+5% in 4 min out of a very flat stretch · volume ...".
+        (kind @ (NoticeKind::Waking | NoticeKind::FlatBurst), Some(NoticeDetail::Waking(x))) => {
+            let burst = kind == NoticeKind::FlatBurst;
+            let (id, version, name, from) = if burst {
+                (
+                    crate::early_climb::BURST_ID,
+                    crate::early_climb::BURST_VERSION,
+                    "Burst from flat",
+                    "out of a very flat stretch",
+                )
+            } else {
+                (
+                    crate::early_climb::WAKE_ID,
+                    crate::early_climb::WAKE_VERSION,
+                    "Waking up",
+                    "after a long flat stretch",
+                )
+            };
+            data["detector"] = json!(id);
+            data["version"] = json!(version);
             data["gain"] = json!((x.rise * 1000.0).round() / 1000.0);
             data["emitted_at"] = json!(x.emitted_ns / 1_000_000);
             let volume = if x.volume >= 20.0 {
@@ -1277,14 +1295,10 @@ fn panel_message(n: &Notice) -> (String, String, Value) {
                 format!("{:.0}x", x.volume)
             };
             let parts = [
-                format!(
-                    "{:+.0}% in {} min after a long flat stretch",
-                    x.rise * 100.0,
-                    x.minutes
-                ),
+                format!("{:+.0}% in {} min {from}", x.rise * 100.0, x.minutes),
                 format!("volume {volume} and building"),
             ];
-            (format!("{s} · Waking up{p}"), parts.join(" · "))
+            (format!("{s} · {name}{p}"), parts.join(" · "))
         }
         // A notice without its facts (never expected): its name and price only.
         _ => (
@@ -2398,6 +2412,13 @@ Alert $2.41 · +5% = $2.53"
                 dollars: 212_000.0,
                 emitted_ns: 1,
             })),
+            NoticeKind::FlatBurst => Some(NoticeDetail::Waking(crate::early_climb::WakingNotice {
+                rise: 0.052,
+                minutes: 4,
+                volume: 31.0,
+                dollars: 84_000.0,
+                emitted_ns: 1,
+            })),
             NoticeKind::EarlyClimb => Some(NoticeDetail::EarlyClimb(
                 crate::early_climb::EarlyClimbNotice {
                     gain: 0.112,
@@ -2646,6 +2667,13 @@ Alert $2.41 · +5% = $2.53"
             (
                 "YMAT · Waking up · $2.71".into(),
                 "+6% in 45 min after a long flat stretch · volume 5x and building".into()
+            )
+        );
+        assert_eq!(
+            t(NoticeKind::FlatBurst),
+            (
+                "YMAT · Burst from flat · $2.71".into(),
+                "+5% in 4 min out of a very flat stretch · volume 20x+ and building".into()
             )
         );
         assert_eq!(

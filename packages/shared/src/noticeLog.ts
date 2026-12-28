@@ -246,6 +246,7 @@ const KIND: Record<string, { group: NoticeGroup; label: string }> = {
   // ec-1 (crates/server/src/early_climb).
   "v2.early": { group: "shadow", label: "Early climb" },
   "v2.wake": { group: "shadow", label: "Waking up" },
+  "v2.flatburst": { group: "shadow", label: "Burst from flat" },
   "model.pick": { group: "shadow", label: "Model pick" },
   "price.alert": { group: "price", label: "Price alert" },
 };

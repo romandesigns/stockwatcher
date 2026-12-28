@@ -2,6 +2,9 @@
 //! now climbing GRADUALLY, with its volume building under the climb. No dependency on the
 //! server. Fixed rules, no model: every number was chosen on 84 sessions of 2021-10..2024-06.
 //!
+//! Its sudden twin is fb-1 ([`Sym::burst`], owner the same day): a VERY flat stretch, then a burst
+//! whose green candles keep coming on growing volume.
+//!
 //! Decided once a minute, on one-minute bars (a quiet minute keeps the last price):
 //! - **flat**: for some climb length `f` in [`CLIMBS`], the [`FLAT`] minutes before it closed
 //!   within [`WIDTH`] (5th to 95th percentile, so one odd print does not matter) and traded in at
@@ -11,6 +14,22 @@
 //! - **on volume**: at least [`VOLUME`] times the flat stretch's dollars a minute, and the climb's
 //!   second half at least [`BUILD`] times its first, its last [`TAIL`] minutes at least its
 //!   average (volume that came and went is not support).
+
+/// fb-1: the flat stretch's width, and in how many of its minutes it traded.
+const BURST_WIDTH: f64 = 1.04;
+const BURST_ACTIVE: usize = 15;
+/// Minutes since it left the range (1 % over its top), at most, and how far above it is now.
+const BURST_MINUTES: usize = 10;
+const BURST_RISE: std::ops::RangeInclusive<f64> = 0.04..=0.15;
+const LEFT: f64 = 1.01;
+/// Green minutes: at least this many, and this share of them.
+const GREEN: usize = 2;
+const GREEN_SHARE: f64 = 0.6;
+const BURST_VOLUME: f64 = 5.0;
+const BURST_DOLLARS: f64 = 30_000.0;
+/// The close is at most this far under the burst's high.
+const HOLDS: f64 = 0.985;
+const BURST_REFRACTORY: i64 = 60;
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -51,6 +70,8 @@ struct Minute {
 /// A moment the rule fires.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Wake {
+    /// fb-1's burst, not wk-1's gradual climb.
+    pub burst: bool,
     /// The minute's end, in minutes since 04:00 ET.
     pub end: i64,
     pub price: f64,
@@ -71,6 +92,17 @@ pub struct Sym {
     /// The first minute with a price.
     first: Option<i64>,
     last_fire: Option<i64>,
+    last_burst: Option<i64>,
+}
+
+/// The last [`SPAN`] minutes, the deciding one last: price carried over quiet minutes, highs,
+/// dollars and whether it traded. `start` is the first one's minute.
+struct Dense {
+    start: i64,
+    px: [f64; SPAN],
+    hi: [f64; SPAN],
+    d: [f64; SPAN],
+    on: [bool; SPAN],
 }
 
 impl Sym {
@@ -125,12 +157,127 @@ impl Sym {
                 self.last_fire = Some(m);
                 on(w);
             }
+            if let Some(w) = self.burst(i) {
+                self.last_burst = Some(m);
+                on(w);
+            }
             // One bar at or before the window's start stays: its price carries into the window.
             while self.done > 1 && self.bars[1].m <= m + 1 - SPAN as i64 && self.bars[1].c > 0.0 {
                 self.bars.pop_front();
                 self.done -= 1;
             }
         }
+    }
+
+    fn dense(&self, i: usize) -> Dense {
+        let start = self.bars[i].m + 1 - SPAN as i64;
+        let mut z = Dense {
+            start,
+            px: [0.0; SPAN],
+            hi: [0.0; SPAN],
+            d: [0.0; SPAN],
+            on: [false; SPAN],
+        };
+        let mut before = 0.0;
+        for b in self.bars.range(..=i) {
+            if b.m < start {
+                if b.c > 0.0 {
+                    before = b.c;
+                }
+                continue;
+            }
+            let k = (b.m - start) as usize;
+            (z.px[k], z.hi[k], z.d[k], z.on[k]) = (b.c, b.h, b.d, b.n > 0);
+        }
+        for p in &mut z.px {
+            if *p == 0.0 {
+                *p = before;
+            }
+            before = *p;
+        }
+        z
+    }
+
+    /// fb-1: very flat, then a burst that continues on growing volume.
+    fn burst(&self, i: usize) -> Option<Wake> {
+        let x = self.bars[i];
+        let first = self.first?;
+        if x.n == 0
+            || !(0.1..=25.0).contains(&x.c)
+            || x.m >= LAST
+            || x.m < first + FLAT as i64 + 1
+            || self.last_burst.is_some_and(|l| x.m - l < BURST_REFRACTORY)
+        {
+            return None;
+        }
+        // Cheap first: well above the lowest close of the minutes just before.
+        let mut low = f64::MAX;
+        for z in self.bars.range(..i).rev().filter(|z| z.c > 0.0) {
+            low = low.min(z.c);
+            if x.m - z.m > BURST_MINUTES as i64 {
+                break;
+            }
+        }
+        if x.c < (1.0 + BURST_RISE.start()) * low {
+            return None;
+        }
+        let z = self.dense(i);
+        let t = SPAN - 1;
+        let c = z.px[t];
+        let low = z.px[t - BURST_MINUTES - 1..t]
+            .iter()
+            .fold(f64::MAX, |a, b| a.min(*b));
+        if c <= z.px[t - 1] || c < (1.0 + BURST_RISE.start()) * low {
+            return None;
+        }
+        for f in 1..=BURST_MINUTES {
+            // `e` is the first minute out of the range.
+            let e = t + 1 - f;
+            let flat = e - FLAT..e;
+            if z.start + (flat.start as i64) < first {
+                break;
+            }
+            let mut w = [0f64; FLAT];
+            w.copy_from_slice(&z.px[flat.clone()]);
+            w.sort_unstable_by(f64::total_cmp);
+            let (lo, top) = (w[4], w[85]);
+            if lo <= 0.0
+                || top / lo > BURST_WIDTH
+                || z.px[e] <= LEFT * top
+                || z.px[e - 1] > LEFT * top
+                || z.on[flat.clone()].iter().filter(|a| **a).count() < BURST_ACTIVE
+            {
+                continue;
+            }
+            let rise = c / top - 1.0;
+            let dollars: f64 = z.d[e..=t].iter().sum();
+            let volume =
+                dollars / f as f64 / (z.d[flat].iter().sum::<f64>() / FLAT as f64).max(1.0);
+            let green = (e..=t).filter(|&k| z.px[k] > z.px[k - 1]).count();
+            let high = z.hi[e..=t].iter().fold(0.0, |a: f64, b| a.max(*b));
+            let half = f.div_ceil(2);
+            let (early, late): (f64, f64) = (
+                z.d[e..e + half].iter().sum(),
+                z.d[t + 1 - half..=t].iter().sum(),
+            );
+            let fires = BURST_RISE.contains(&rise)
+                && dollars >= BURST_DOLLARS
+                && volume >= BURST_VOLUME
+                && green >= GREEN
+                && green as f64 >= GREEN_SHARE * f as f64
+                && c >= HOLDS * high
+                && late >= early;
+            return fires.then_some(Wake {
+                burst: true,
+                end: x.m + 1,
+                price: c,
+                rise,
+                minutes: f,
+                volume,
+                dollars,
+            });
+        }
+        None
     }
 
     fn wake(&self, i: usize) -> Option<Wake> {
@@ -170,26 +317,9 @@ impl Sym {
         if !(0.1..=25.0).contains(&c) || d15 < NOW_DOLLARS || c < 0.995 * hi {
             return None;
         }
-        // Dense minutes, `x` last: price carried over quiet minutes, dollars, whether it traded.
-        let start = x.m + 1 - SPAN as i64;
-        let (mut px, mut d, mut on) = ([0f64; SPAN], [0f64; SPAN], [false; SPAN]);
-        let mut before = 0.0;
-        for z in self.bars.range(..=i) {
-            if z.m < start {
-                if z.c > 0.0 {
-                    before = z.c;
-                }
-                continue;
-            }
-            let k = (z.m - start) as usize;
-            (px[k], d[k], on[k]) = (z.c, z.d, z.n > 0);
-        }
-        for p in &mut px {
-            if *p == 0.0 {
-                *p = before;
-            }
-            before = *p;
-        }
+        let Dense {
+            start, px, d, on, ..
+        } = self.dense(i);
         let t = SPAN - 1;
         for f in CLIMBS {
             let e = t - f;
@@ -224,6 +354,7 @@ impl Sym {
                 continue;
             }
             return Some(Wake {
+                burst: false,
                 end: x.m + 1,
                 price: c,
                 rise,
@@ -240,8 +371,16 @@ impl Sym {
 mod tests {
     use super::*;
 
-    /// Runs `(price, dollars)` a minute from 04:00, one print each; the fires.
     fn run(day: &[(f64, f64)]) -> Vec<Wake> {
+        all(day).into_iter().filter(|w| !w.burst).collect()
+    }
+
+    fn bursts(day: &[(f64, f64)]) -> Vec<Wake> {
+        all(day).into_iter().filter(|w| w.burst).collect()
+    }
+
+    /// Runs `(price, dollars)` a minute from 04:00, one print each; the fires.
+    fn all(day: &[(f64, f64)]) -> Vec<Wake> {
         let (mut s, mut out) = (Sym::default(), Vec::new());
         for (m, &(p, d)) in day.iter().enumerate() {
             if d > 0.0 {
@@ -308,8 +447,38 @@ mod tests {
         }
         let mut out = Vec::new();
         s.decide(v.len() as i64 * 60, |w| out.push(w));
-        assert_eq!(out, run(&v));
+        assert_eq!(out, all(&v));
         assert_eq!(out.len(), 1);
         assert!(s.bars.len() <= SPAN + 1, "old minutes are dropped");
+    }
+
+    /// Flat for `flat` minutes, then one minute per `(rise, dollars)`.
+    fn burst_day(flat: usize, up: &[(f64, f64)]) -> Vec<(f64, f64)> {
+        let mut v = day(flat, 0, 0.0, 0.0);
+        v.extend(up.iter().map(|(r, d)| (2.02 * (1.0 + r), *d)));
+        v
+    }
+
+    #[test]
+    fn a_burst_out_of_a_very_flat_stretch_fires_once_it_continues() {
+        let up = [(0.02, 9e3), (0.035, 14e3), (0.05, 20e3), (0.07, 30e3)];
+        let w = bursts(&burst_day(120, &up));
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert_eq!((w[0].end, w[0].minutes), (123, 3));
+    }
+
+    #[test]
+    fn a_burst_needs_the_flat_stretch_the_candles_and_the_volume() {
+        let up = [(0.02, 9e3), (0.035, 14e3), (0.05, 20e3), (0.07, 30e3)];
+        assert!(bursts(&burst_day(60, &up)).is_empty(), "not flat for long");
+        let one = [(0.06, 60e3), (0.05, 60e3), (0.04, 60e3), (0.045, 60e3)];
+        assert!(
+            bursts(&burst_day(120, &one)).is_empty(),
+            "one candle, then red"
+        );
+        let fading = [(0.02, 60e3), (0.035, 30e3), (0.05, 9e3), (0.07, 4e3)];
+        assert!(bursts(&burst_day(120, &fading)).is_empty(), "volume fading");
+        let thin = up.map(|(r, _)| (r, 900.0));
+        assert!(bursts(&burst_day(120, &thin)).is_empty(), "no volume");
     }
 }

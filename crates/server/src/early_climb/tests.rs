@@ -119,6 +119,14 @@ fn a_climb_fires_early_and_once_an_hour() {
         at(6, 0, 0),
         at(7, 55, 0),
     );
+    // Flat, then a hard climb: fb-1's pattern too, and it has its own notice.
+    let (got, other): (Vec<_>, Vec<_>) = got
+        .into_iter()
+        .partition(|n| n.kind == NoticeKind::EarlyClimb);
+    assert!(
+        other.len() == 1 && other[0].kind == NoticeKind::FlatBurst,
+        "{other:?}"
+    );
     assert_eq!(got.len(), 1, "{got:?}");
     let x = &got[0];
     assert_eq!(
@@ -294,4 +302,8 @@ fn waking_up_is_silent_after_an_early_climb_but_never_silences_one() {
     assert_eq!(q.admit(&[], vec![n(early, 9, 10)], |_| true).len(), 1);
     assert_eq!(q.admit(&[], vec![n(wake, 9, 30)], |_| true).len(), 0);
     assert_eq!(q.admit(&[], vec![n(wake, 10, 30)], |_| true).len(), 1);
+    let burst = NoticeKind::FlatBurst;
+    assert_eq!(q.admit(&[], vec![n(burst, 10, 40)], |_| true).len(), 0);
+    assert_eq!(q.admit(&[], vec![n(burst, 11, 40)], |_| true).len(), 1);
+    assert_eq!(q.admit(&[], vec![n(early, 11, 50)], |_| true).len(), 1);
 }
