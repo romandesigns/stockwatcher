@@ -47,12 +47,10 @@ import { Icon, playHaptic, UI } from "./ui.tsx";
 // from the same chart-core maths (replayBar.ts), in two parts:
 //
 // - in the page's header, as on the web: the day and the time (one button, which opens the sheet),
-//   play/pause (the accent) and stop. Nothing else: the day's progress is in the sheet (owner,
-//   2026-12-28, on the row under the chart that also drew it).
-// - the sheet: day (with "This stock / Whole market"), ticker, the timeline, the jumps, the speeds,
-//   and Start while stopped.
+//   and play/pause (the accent). Nothing else: the day's progress is in the sheet, and pause is all
+//   the stopping a phone needs (owner, 2026-12-28, on the row under the chart and its stop button).
+// - the sheet: day (with "This stock / Whole market"), ticker, the timeline, the jumps and the speeds.
 //
-// Stopped, play opens the sheet instead of resuming: Stop ends a practice, Pause only holds it.
 // Every target is at least 44 dp; the timeline's tooltip shows while dragging (touch has no hover).
 
 // The app embeds Geist (apps/mobile theme.ts `fonts`, the expo-font plugin's names); no mono face
@@ -99,10 +97,6 @@ export interface ReplayPlayerProps {
   alerts?: readonly ReplayAlert[];
   /** An "any ticker" alert jump also opens that ticker (chart-core alertJumpScope). */
   onOpenTicker?: (symbol: string) => void;
-  /** Practice is stopped: the row is the button that opens the sheet, and the sheet ends in Start. */
-  stopped: boolean;
-  /** Stop: pauses the replay where it is. The place in the day and the account stay. */
-  onStop: () => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** The connection is down: said on the day button, in words. */
@@ -285,7 +279,7 @@ function Chip({ label, a11y, dot, disabled, onPress, inline }: { label: string; 
 /** The phone's replay controls. See the file comment; the web twin is chart-web ReplayPlayer. */
 export function ReplayPlayer(p: ReplayPlayerProps) {
   useThemeVersion();
-  const { clock, bands, candles, symbol, alerts = NO_ALERTS, stopped, open, onOpenChange } = p;
+  const { clock, bands, candles, symbol, alerts = NO_ALERTS, open, onOpenChange } = p;
   const layout = replayBarLayout(p.width) === "cover" ? "cover" : "fold";
   const cover = layout === "cover";
   const controllable = !!clock && clock.mode !== "live";
@@ -302,7 +296,7 @@ export function ReplayPlayer(p: ReplayPlayerProps) {
       <View style={[s.header, p.style]}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`${p.offline ? `Connection ${p.offline}. ` : ""}Replay ${stopped ? "stopped" : playing ? "playing" : "paused"}${p.dayLabel ? `, ${p.dayLabel}` : ""}, ${time} Eastern. Day, ticker and speed`}
+          accessibilityLabel={`${p.offline ? `Connection ${p.offline}. ` : ""}Replay ${playing ? "playing" : "paused"}${p.dayLabel ? `, ${p.dayLabel}` : ""}, ${time} Eastern. Day, ticker and speed`}
           accessibilityState={{ expanded: open }}
           onPress={() => onOpenChange(true)}
           hitSlop={HIT}
@@ -313,50 +307,21 @@ export function ReplayPlayer(p: ReplayPlayerProps) {
         </Pressable>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={stopped ? "Set up practice" : playing ? "Pause replay" : "Play replay"}
+          accessibilityLabel={playing ? "Pause replay" : "Play replay"}
           accessibilityState={{ disabled: !controllable, busy: p.play.pending }}
           disabled={!controllable}
-          onPress={stopped ? () => onOpenChange(true) : p.onPlayPause}
+          onPress={p.onPlayPause}
           hitSlop={HIT}
           style={({ pressed }) => [s.round, { backgroundColor: UI.accent }, pressed && { opacity: 0.8 }, !controllable && s.disabled]}
         >
           <Icon name={playing ? "pause" : "play"} color={UI.accentFg} size={16} />
         </Pressable>
-        {/* It keeps its place while stopped, so the header never shifts under a thumb. */}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Stop practice"
-          accessibilityState={{ disabled: !controllable || stopped }}
-          disabled={!controllable || stopped}
-          onPress={p.onStop}
-          hitSlop={HIT}
-          style={({ pressed }) => [s.round, { backgroundColor: pressed ? UI.row : UI.panel }, (!controllable || stopped) && s.disabled]}
-        >
-          <Icon name="stop" color={UI.text} size={16} />
-        </Pressable>
       </View>
-      <Sheet open={open} onClose={() => onOpenChange(false)} title={stopped ? "Set up practice" : "Replay"} reducedMotion={p.reducedMotion}>
+      <Sheet open={open} onClose={() => onOpenChange(false)} title="Replay" reducedMotion={p.reducedMotion}>
         {/* Scrolls only where it does not fit (a phone on its side). */}
         <ScrollView style={s.sheetScroll} contentContainerStyle={[s.sheetBody, cover && s.sheetBodyCover]} showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} alwaysBounceVertical={false}>
           <Controls {...p} alerts={alerts} candles={candles} span={span} segments={segments} dots={dots} controllable={controllable} time={time} cover={cover} />
         </ScrollView>
-        {/* Under the scroll, not in it: always in reach, however short the screen. */}
-        {stopped && (
-          // A day still loading has nothing to play yet: the server says when it is there.
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ disabled: !controllable || !!p.loadingDay }}
-            disabled={!controllable || !!p.loadingDay}
-            onPress={() => {
-              p.onPlayPause();
-              onOpenChange(false);
-            }}
-            style={({ pressed }) => [s.start, pressed && { opacity: 0.8 }, (!controllable || !!p.loadingDay) && s.disabled]}
-          >
-            <Icon name="play" color={UI.accentFg} size={18} />
-            <Text style={s.startText}>{p.loadingDay ? `Loading ${p.loadingDay}…` : `Start at ${clock ? formatEtTime(clock.now) : "--:--"}`}</Text>
-          </Pressable>
-        )}
       </Sheet>
     </>
   );
@@ -370,7 +335,7 @@ const NO_ALERTS: readonly ReplayAlert[] = [];
 /** What the sheet holds, in the web dialog's order. Mounted (and computed) only while it is open. */
 function Controls(p: ReplayPlayerProps & { alerts: readonly ReplayAlert[]; span: ScrubberSpan | null; segments: readonly ScrubberSegment[]; dots: readonly AlertDot[]; controllable: boolean; time: string; cover: boolean }) {
   useThemeVersion();
-  const { clock, bands, candles, symbol, alerts, span, segments, dots, controllable, time, cover, stopped } = p;
+  const { clock, bands, candles, symbol, alerts, span, segments, dots, controllable, time, cover } = p;
   const layout = cover ? "cover" : "fold";
   // Bands and histogram, then the hour ticks.
   const timelineH = cover ? 96 : 112;
@@ -421,18 +386,16 @@ function Controls(p: ReplayPlayerProps & { alerts: readonly ReplayAlert[]; span:
   return (
     <>
       <View style={s.sheetRow}>
-        {!stopped && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={playing ? "Pause replay" : "Play replay"}
-            accessibilityState={{ disabled: !controllable, busy: p.play.pending }}
-            disabled={!controllable}
-            onPress={p.onPlayPause}
-            style={({ pressed }) => [s.play, pressed && { opacity: 0.8 }, !controllable && s.disabled]}
-          >
-            <Icon name={playing ? "pause" : "play"} color={UI.accentFg} size={20} />
-          </Pressable>
-        )}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={playing ? "Pause replay" : "Play replay"}
+          accessibilityState={{ disabled: !controllable, busy: p.play.pending }}
+          disabled={!controllable}
+          onPress={p.onPlayPause}
+          style={({ pressed }) => [s.play, pressed && { opacity: 0.8 }, !controllable && s.disabled]}
+        >
+          <Icon name={playing ? "pause" : "play"} color={UI.accentFg} size={20} />
+        </Pressable>
         <View style={s.grow} accessible accessibilityLabel={clock ? `${time} Eastern, ${progress}` : "Clock not started"}>
           <Text style={s.time}>{time}</Text>
           <Text style={s.progress} numberOfLines={1}>{progress}</Text>
@@ -512,8 +475,6 @@ const s = themed(() => StyleSheet.create({
   grow: { flex: 1, minWidth: 0 },
   disabled: { opacity: 0.4 },
   play: { width: 48, height: 48, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: UI.accent },
-  start: { marginTop: 14, height: 48, borderRadius: 14, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, backgroundColor: UI.accent },
-  startText: { color: UI.accentFg, fontFamily: SANS_SEMI, fontSize: 16 },
   time: { color: UI.text, fontFamily: MONO, fontSize: 28, lineHeight: 32, fontVariant: ["tabular-nums"] },
   progress: { color: UI.textDim, fontFamily: SANS, fontSize: 13 },
   control: { height: 44, paddingHorizontal: 10, borderRadius: 12, backgroundColor: RB.control, flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 },

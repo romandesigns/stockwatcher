@@ -3,7 +3,7 @@ import { money } from "@stockwatcher/app-state";
 import { Icon, Sheet, themed, UI, useThemeVersion } from "@stockwatcher/chart-native";
 import { PANEL_LABEL } from "@stockwatcher/shared";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from "react-native";
 import Animated, { useAnimatedStyle, useSharedValue, withDelay, withSequence, withTiming } from "react-native-reanimated";
 
 import { usePracticeTrades } from "../feed/hooks";
@@ -11,18 +11,18 @@ import type { MobileFeed } from "../feed/serverFeed";
 import { collapseTiming } from "../motion/transitions";
 import { tone } from "../practice/parts";
 import { colors, fonts } from "../theme";
-import { PANEL_CARD_GAP, PANEL_CARD_HEIGHT, STRIP_CARDS, stripLayout, stripPage, type StripCard, type StripPanel } from "./panelStripModel";
+import { PANEL_CARD_GAP, STRIP_CARDS, stripLayout, stripPage, type StripCard, type StripPanel } from "./panelStripModel";
 import { PracticePanel, usePracticeCounts } from "./PracticePanels";
 
 /** How long a card stays lit after its count rose. */
 const GLOW_MS = 1400;
 
 /**
- * The practice panels on a phone: a card per panel, its icon, how many items it holds now and one
- * word; a tap opens that panel alone in a bottom sheet (owner, 2026-12-28). Only whole cards are
- * shown, three on the Fold's cover screen, and the rest are a swipe away: the first version, a
- * strip of small cards with one cut at the edge, was "too busy, hard to read and boring" (the
- * owner, the same day). A panel with 0 items has no card (owner, 2026-10-22), except Trades, whose
+ * The practice panels on a phone: a square per panel, its icon over how many items it holds now; a
+ * tap opens that panel alone in a bottom sheet, which has its name (owner, 2026-12-28: a card per
+ * panel, no labels, 1:1). Only whole cards are shown, five on the Fold's cover screen, and the rest
+ * are a swipe away: the first version, wide cards with one cut at the edge, was "too busy, hard to
+ * read and boring" (the owner, the same day). A panel with 0 items has no card (owner, 2026-10-22), except Trades, whose
  * sheet also holds the trade options, and time and sales, which counts nothing.
  *
  * Colour only where it says something: the flame of Runners, a halt building (warning), the day's
@@ -37,6 +37,9 @@ export function PanelStrip({ feed, token, onPick, onTape, reducedMotion }: { fee
   // Kept while the sheet slides out, so it does not go blank first.
   const [panel, setPanel] = useState<StripPanel>("rocket");
   const [page, setPage] = useState(0);
+  const row = useRef<ScrollViewInstance>(null);
+  // Folding or unfolding re-sizes the cards: back to the first page, never left between two.
+  useEffect(() => row.current?.scrollTo({ x: 0, animated: false }), [width]);
   const totals = past?.totals ?? null;
   const shows = (id: StripCard) => id === "trades" || id === "tape" || counts[id] > 0;
   const layout = stripLayout(width, STRIP_CARDS.filter((c) => shows(c.id)).length);
@@ -55,6 +58,7 @@ export function PanelStrip({ feed, token, onPick, onTape, reducedMotion }: { fee
   return (
     <View style={styles.strip}>
       <ScrollView
+        ref={row}
         horizontal
         // A swipe turns one row of cards, never half of one.
         snapToInterval={width + PANEL_CARD_GAP}
@@ -63,10 +67,12 @@ export function PanelStrip({ feed, token, onPick, onTape, reducedMotion }: { fee
         showsHorizontalScrollIndicator={false}
         showsVerticalScrollIndicator={false}
         alwaysBounceHorizontal={false}
-        style={styles.cards}
+        style={[styles.cards, { height: layout.size }]}
+        // Fewer cards than fit stand in the middle, not piled on one side.
+        contentContainerStyle={styles.row}
         onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
         scrollEventThrottle={32}
-        onScroll={(e) => setPage(stripPage(e.nativeEvent.contentOffset.x, width, e.nativeEvent.contentSize.width - PANEL_CARD_GAP, layout.pages))}
+        onScroll={(e) => setPage(stripPage(e.nativeEvent.contentOffset.x, width, e.nativeEvent.contentSize.width, layout.pages))}
         accessibilityLabel="Practice panels"
       >
         {width > 0 &&
@@ -77,7 +83,7 @@ export function PanelStrip({ feed, token, onPick, onTape, reducedMotion }: { fee
                 key={c.id}
                 {...c}
                 shown={shows(c.id)}
-                width={layout.width}
+                size={layout.size}
                 count={c.id === "tape" ? null : c.id === "trades" ? (totals?.trades ?? 0) : counts[c.id]}
                 result={result}
                 onOpen={show}
@@ -102,47 +108,46 @@ export function PanelStrip({ feed, token, onPick, onTape, reducedMotion }: { fee
   );
 }
 
-const PanelCard = memo(function PanelCard({ id, name, icon, shown, width, count, result, onOpen, reducedMotion }: { id: StripCard; name: string; icon: IconName; shown: boolean; width: number; count: number | null; result: number | null; onOpen: (id: StripCard) => void; reducedMotion: boolean }) {
+const PanelCard = memo(function PanelCard({ id, icon, shown, size, count, result, onOpen, reducedMotion }: { id: StripCard; icon: IconName; shown: boolean; size: number; count: number | null; result: number | null; onOpen: (id: StripCard) => void; reducedMotion: boolean }) {
   useThemeVersion();
   // A card that comes or goes opens and closes by its real width, so the others slide, never jump
   // (layout, not a layout transition: on Android those leave taps on stale frames, motion/Collapse).
-  const target = shown ? width : 0;
+  const target = shown ? size : 0;
+  // Time and sales is always there and always last: no gap after it, or the last page cuts a card.
+  const last = id === "tape";
   const w = useSharedValue(target);
   useEffect(() => {
     w.set(reducedMotion ? target : withTiming(target, collapseTiming));
   }, [target, reducedMotion, w]);
   const slot = useAnimatedStyle(() => {
-    const p = Math.min(1, w.get() / Math.max(1, width));
-    return { width: w.get(), marginRight: PANEL_CARD_GAP * p, opacity: p };
+    const p = Math.min(1, w.get() / Math.max(1, size));
+    return { width: w.get(), marginRight: last ? 0 : PANEL_CARD_GAP * p, opacity: p };
   });
   const glow = useSharedValue(0);
-  const last = useRef(count);
+  const before = useRef(count);
   useEffect(() => {
-    const rose = count !== null && last.current !== null && count > last.current;
-    last.current = count;
+    const rose = count !== null && before.current !== null && count > before.current;
+    before.current = count;
     if (rose && !reducedMotion) glow.set(withSequence(withTiming(1, { duration: 160 }), withDelay(GLOW_MS, withTiming(0, { duration: 600 }))));
   }, [count, reducedMotion, glow]);
   const lit = useAnimatedStyle(() => ({ opacity: glow.get() }));
   const tint = id === "rocket" ? colors.flame : id === "halt" ? UI.warning : UI.textDim;
   return (
-    <Animated.View style={[styles.slot, slot]} pointerEvents={shown ? "auto" : "none"} accessibilityElementsHidden={!shown} importantForAccessibility={shown ? "auto" : "no-hide-descendants"}>
+    <Animated.View style={[styles.slot, { height: size }, slot]} pointerEvents={shown ? "auto" : "none"} accessibilityElementsHidden={!shown} importantForAccessibility={shown ? "auto" : "no-hide-descendants"}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={id === "tape" ? "Time and sales" : `${PANEL_LABEL[id]}, ${count ?? 0}${result === null ? "" : `, total ${money(result)}`}`}
         accessibilityHint="Opens the panel"
         onPress={() => onOpen(id)}
-        style={({ pressed }) => [styles.card, { width }, pressed && { backgroundColor: UI.row }]}
+        style={({ pressed }) => [styles.card, { width: size, height: size }, pressed && { backgroundColor: UI.row }]}
       >
         <Animated.View pointerEvents="none" style={[styles.lit, lit]} />
-        <View style={styles.top}>
-          <Icon name={icon} color={tint} size={20} />
-          {result !== null ? (
-            <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={[styles.value, styles.result, { color: tone(result) }]}>{money(result)}</Text>
-          ) : (
-            count !== null && <Text style={styles.value}>{formatSize(count)}</Text>
-          )}
-        </View>
-        <Text numberOfLines={1} style={styles.name}>{name}</Text>
+        <Icon name={icon} color={tint} size={18} />
+        {result !== null ? (
+          <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={[styles.value, styles.result, { color: tone(result) }]}>{money(result)}</Text>
+        ) : (
+          count !== null && <Text style={styles.value}>{formatSize(count)}</Text>
+        )}
       </Pressable>
     </Animated.View>
   );
@@ -150,14 +155,13 @@ const PanelCard = memo(function PanelCard({ id, name, icon, shown, width, count,
 
 const styles = themed(() => StyleSheet.create({
   strip: { gap: 6 },
-  cards: { flexGrow: 0, height: PANEL_CARD_HEIGHT },
-  slot: { height: PANEL_CARD_HEIGHT, overflow: "hidden", borderRadius: 18 },
-  card: { height: PANEL_CARD_HEIGHT, borderRadius: 18, paddingHorizontal: 12, justifyContent: "center", gap: 4, backgroundColor: UI.panel, overflow: "hidden" },
+  cards: { flexGrow: 0 },
+  row: { flexGrow: 1, justifyContent: "center" },
+  slot: { overflow: "hidden", borderRadius: 16 },
+  card: { borderRadius: 16, paddingHorizontal: 5, alignItems: "center", justifyContent: "center", gap: 2, backgroundColor: UI.panel, overflow: "hidden" },
   lit: { ...StyleSheet.absoluteFill, backgroundColor: withAlpha(UI.accent, 0.18) },
-  top: { flexDirection: "row", alignItems: "center", gap: 8, height: 28 },
-  value: { color: UI.text, fontFamily: fonts.semibold, fontSize: 22, lineHeight: 28, fontVariant: ["tabular-nums"] },
-  result: { flexShrink: 1, fontSize: 17 },
-  name: { color: UI.textDim, fontFamily: fonts.regular, fontSize: 13, lineHeight: 17 },
+  value: { color: UI.text, fontFamily: fonts.semibold, fontSize: 17, lineHeight: 21, fontVariant: ["tabular-nums"] },
+  result: { fontSize: 14 },
   dots: { height: 5, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5 },
   dot: { width: 5, height: 5, borderRadius: 2.5, backgroundColor: UI.raised },
   dotOn: { backgroundColor: UI.textDim },

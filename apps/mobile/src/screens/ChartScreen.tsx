@@ -34,7 +34,6 @@ import { usePracticeToasts } from "../notifications/practiceToasts";
 import { PracticeChart } from "../practice/PracticeChart";
 import { TickerTabs } from "../practice/TickerTabs";
 import { usePracticeTrading } from "../practice/usePracticeTrading";
-import { useReplayStopped } from "../practice/useReplayStopped";
 import { useSelectedChart } from "../practice/selectedChart";
 import { TickerSearchSheet } from "../search/TickerSearchSheet";
 import { appActions, useApp } from "../state/store";
@@ -67,7 +66,7 @@ const ROOM_CHART_FIRST = 1;
 const ROOM_BESIDE = 2;
 /**
  * Under this window width the change sits under the price and the gaps tighten, so the ticker, the
- * star and the replay's three controls fit the Fold's cover screen (322 dp at the emulator's 968 px).
+ * star and the replay's two controls fit the Fold's cover screen (322 dp at the emulator's 968 px).
  */
 const HEADER_COMPACT_MAX = 440;
 const COUNTS = [1, 2, 3, 4] as const;
@@ -82,8 +81,7 @@ const COUNTS = [1, 2, 3, 4] as const;
  * Its charts are the practice page's multi-chart panel (owner, 2026-12-05; app-state `practice`,
  * synced with the web and the desktop): one chart below PANELS_BESIDE_MIN, up to two beside the cards, the
  * selected one always shown. Every chart runs on the one shared replay clock. A ticker picked
- * anywhere (the search, a card, a toast, an alert jump) loads into the selected chart, or every
- * chart while linked.
+ * anywhere (the search, a card, a toast, an alert jump) loads into the selected chart.
  */
 export function ChartScreen() {
   useThemeVersion();
@@ -109,7 +107,9 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
   const selected = useApp((s) => s.practiceSelected);
   // A ticker picked anywhere on this screen loads into the selected practice chart(s), never the
   // live dashboard's.
-  const pick = actions.loadIntoSelected;
+  // Always that one chart, also while the web has its charts linked: the phone has no paperclip to
+  // unlink them with (owner, 2026-12-28), so a pick here must not quietly change all four.
+  const pick = useCallback((symbol: string) => actions.setSymbol(selected, symbol), [actions, selected]);
   // The replay's own alerts as "Practice" toasts, real live ones meanwhile as "Live" toasts.
   usePracticeToasts(feed, pick);
   // What the selected chart shows (chart-core selectedChart.ts), for the header, the bar and the tape.
@@ -207,7 +207,7 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
     <View style={[styles.screen, { paddingTop: insets.top + 4, paddingBottom: 4 }]}>
       <View style={[styles.header, compact && styles.headerCompact]}>
         <SelectedQuote store={selectedChart} compact={compact} onSearch={() => app.setSearchOpen(true)} />
-        {/* The replay's day, play and stop (owner, 2026-12-28), as in the web's header. The tab bar
+        {/* The replay's day and play (owner, 2026-12-28), as in the web's header. The tab bar
             says which page this is, so nothing here repeats "Practice". */}
         <PracticeReplay
           store={selectedChart}
@@ -259,17 +259,6 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
       {switcher && (
         <View style={styles.switcher} accessibilityRole="tablist" accessibilityLabel="Practice charts">
           <TickerTabs symbols={shown} selected={selected} visible={visible} feed={feed} bin={bin} store={selectedChart} onSelect={select} />
-          {/* The paperclip: link every chart to the next ticker (the web's LinkChartsToggle). */}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={panel.linked ? "Charts linked: a ticker loads into every chart" : "Link all charts to the next ticker"}
-            accessibilityState={{ selected: panel.linked }}
-            onPress={() => actions.setLinked(!panel.linked)}
-            hitSlop={6}
-            style={({ pressed }) => [styles.roundButton, (pressed || panel.linked) && { backgroundColor: colors.bgRow }]}
-          >
-            <Icon name="paperclip" color={panel.linked ? colors.accent : colors.textDim} size={15} />
-          </Pressable>
           {countButton}
         </View>
       )}
@@ -380,7 +369,7 @@ function SelectedTapeSheet({ store, open, onClose }: { store: SelectedChart; ope
 }
 const NO_TAPE: never[] = [];
 
-type PlayerProps = Omit<ComponentProps<typeof ReplayPlayer>, "clock" | "play" | "onPlayPause" | "onSpeedChange" | "onSeek" | "onStop" | "stopped" | "open" | "onOpenChange" | "bands" | "candles" | "symbol" | "price">;
+type PlayerProps = Omit<ComponentProps<typeof ReplayPlayer>, "clock" | "play" | "onPlayPause" | "onSpeedChange" | "onSeek" | "open" | "onOpenChange" | "bands" | "candles" | "symbol" | "price">;
 
 /**
  * The replay's controls for every chart (the web's PracticeReplay): play, pause, speed and a seek
@@ -402,7 +391,6 @@ function PracticeReplay({ store, feed, picking, onTickerPress, onDayPress, ...re
   }, [dayKey, series?.sessions]);
   // Play/Pause shows a press at once and keeps it until the server's clock agrees.
   const playState = useReplayPlay(feed, clock);
-  const [stopped, setStopped] = useReplayStopped(playState.playing);
   const [open, setOpen] = useState(false);
   // The ticker search and the day sheet take the replay sheet's place (one modal at a time) and give
   // way to it again afterwards, picked or not, so choosing one never loses the rest of the setup.
@@ -422,16 +410,7 @@ function PracticeReplay({ store, feed, picking, onTickerPress, onDayPress, ...re
       {...rest}
       clock={clock}
       play={playState}
-      onPlayPause={() => {
-        setStopped(false);
-        playState.press();
-      }}
-      stopped={stopped}
-      // Stop pauses where it is; the place in the day and the practice account stay.
-      onStop={() => {
-        if (playState.playing) playState.press();
-        setStopped(true);
-      }}
+      onPlayPause={playState.press}
       open={open}
       onOpenChange={setOpen}
       onTickerPress={handOff(onTickerPress)}
@@ -461,7 +440,7 @@ const styles = themed(() => StyleSheet.create({
   symbol: { color: colors.text, fontFamily: fonts.semibold, fontSize: 16 },
   price: { color: colors.text, fontSize: 16, fontVariant: ["tabular-nums"] },
   change: { fontSize: 11, fontVariant: ["tabular-nums"] },
-  // The chart tabs (practice/TickerTabs; the raised one is selected), then the paperclip and the count.
+  // The chart tabs (practice/TickerTabs; the raised one is selected), then the count.
   switcher: { flexDirection: "row", alignItems: "center", gap: 6 },
   // The charts, and on a wide screen the cards beside them (about 40 % of the width, at most 380 pt).
   body: { flex: 1, flexDirection: "row", gap: SCREEN_GAP },
