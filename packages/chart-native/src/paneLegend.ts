@@ -1,7 +1,7 @@
 import type { DisplayList, Primitive, Rect } from "@stockwatcher/chart-core";
 
 /** The size of the MACD and RSI panes' own readout on a phone, against the web's. */
-export const PANE_LEGEND_SCALE = 0.8;
+export const PANE_LEGEND_SCALE = 0.65;
 /** The readout is one line at the pane's top left; nothing else of the "axes" layer is up there. */
 const LEGEND_ROW = 18;
 
