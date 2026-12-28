@@ -441,8 +441,8 @@ impl DeskKinds {
             K::LStack => self.model_pick,
             // So is ec-1 (`crate::early_climb`).
             K::EarlyClimb => self.model_pick,
-            // And wk-1, fb-1 and fl-1 (`crate::early_climb::waking`).
-            K::Waking | K::FlatBurst | K::Flag => self.model_pick,
+            // And wk-1, fb-1, fl-1 and eb-1 (`crate::early_climb::waking`).
+            K::Waking | K::FlatBurst | K::Flag | K::ThinBurst => self.model_pick,
         }
     }
 }
@@ -1296,11 +1296,15 @@ impl Task {
         };
         let desks = self.shared.desks_wanting(&n);
         // "Hide repeat alerts" (runners, "Limits" 4; default off): every notice but an exchange
-        // halt or resumption counts its stock.
-        let repeat_of = (!matches!(
-            n.kind,
-            crate::rocket::NoticeKind::Halted | crate::rocket::NoticeKind::Resumed
-        ))
+        // halt or resumption counts its stock. Nor does an early burst (eb-1): it comes minutes
+        // before the money, so counting it would hold the real alert as its repeat, or as no
+        // longer the stock's first of the day.
+        let thin = n.kind == crate::rocket::NoticeKind::ThinBurst;
+        let repeat_of = (!thin
+            && !matches!(
+                n.kind,
+                crate::rocket::NoticeKind::Halted | crate::rocket::NoticeKind::Resumed
+            ))
         .then_some(n.symbol.as_str());
         // "Group repeat alerts" (runners, "Limits" 4a; default on): the notice's family.
         let family = runners::group_family(n.kind);
@@ -1356,7 +1360,9 @@ impl Task {
         }
         // Every phone that wants this kind (runners, "Every distinct event is delivered").
         let tokens = self.devices.runner_tokens(&n);
-        let wide = (runners::wide_held(n.spread_bp)
+        // A thin stock's spread is wide by nature; its text says so instead (runners, "Limits").
+        let wide = (!thin
+            && runners::wide_held(n.spread_bp)
             && !self.runners.first_today(&n.symbol, now_et.date_naive()))
         .then_some(runners::Hold::WideSpread);
         let phone = match pre.or(wide) {

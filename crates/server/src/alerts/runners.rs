@@ -97,7 +97,8 @@
 //!   rings whatever its spread ([`RunnersDelivery::first_today`]; owner, the same day): with "At
 //!   trigger" off the phone too, 35 of 486 stock-days that ran 20 % within half an hour of an
 //!   alert had no phone alert at all; this leaves 1, for 303 pushes a day instead of 267. The
-//!   desktop, web, panels and ledger keep every held one.
+//!   desktop, web, panels and ledger keep every held one. An early burst (eb-1) is never held so:
+//!   it is a heads-up on a thin stock, and its text states the spread.
 //!
 //!   None of these looks at the anti-spike guard (`super::spike`): "Warn on sudden spikes"
 //!   (`alerts.prefs` `warnSpikes`, default on) only marks a notice, it holds nothing (owner,
@@ -683,6 +684,7 @@ pub fn data_kind(kind: NoticeKind) -> &'static str {
         NoticeKind::Waking => "v2.wake",
         NoticeKind::FlatBurst => "v2.flatburst",
         NoticeKind::Flag => "v2.flag",
+        NoticeKind::ThinBurst => "v2.thinburst",
     }
 }
 
@@ -1300,6 +1302,21 @@ fn panel_message(n: &Notice) -> (String, String, Value) {
                 format!("volume {volume} and building"),
             ];
             (format!("{s} · {name}{p}"), parts.join(" · "))
+        }
+        // "YMAT · Early burst, thin volume · $2.71" / "+6% in 3 min · only $2.8K traded so far": eb-1
+        // (`crate::early_climb::waking`). 2 in 3 touch -5 %: it says what makes it risky.
+        (NoticeKind::ThinBurst, Some(NoticeDetail::Waking(x))) => {
+            data["detector"] = json!(crate::early_climb::THIN_ID);
+            data["version"] = json!(crate::early_climb::THIN_VERSION);
+            data["gain"] = json!((x.rise * 1000.0).round() / 1000.0);
+            data["emitted_at"] = json!(x.emitted_ns / 1_000_000);
+            let body = format!(
+                "{:+.0}% in {} min · only ${:.1}K traded so far",
+                x.rise * 100.0,
+                x.minutes,
+                x.dollars / 1e3
+            );
+            (format!("{s} · Early burst, thin volume{p}"), body)
         }
         // "YMAT · Flag break · $2.71" / "+22% climb, then 6 min of rest that gave back 28% · volume
         // 3x on the break": fl-1 (`crate::early_climb::waking`). About 1 in 4 reach +10 % before
@@ -2445,6 +2462,13 @@ Alert $2.41 · +5% = $2.53"
                 dollars: 84_000.0,
                 emitted_ns: 1,
             })),
+            NoticeKind::ThinBurst => Some(NoticeDetail::Waking(crate::early_climb::WakingNotice {
+                rise: 0.057,
+                minutes: 3,
+                volume: 3.1,
+                dollars: 2_824.0,
+                emitted_ns: 1,
+            })),
             NoticeKind::Flag => Some(NoticeDetail::Flag(crate::early_climb::FlagNotice {
                 pole: 0.22,
                 minutes: 6,
@@ -2707,6 +2731,13 @@ Alert $2.41 · +5% = $2.53"
             (
                 "YMAT · Burst from flat · $2.71".into(),
                 "+5% in 4 min out of a very flat stretch · volume 20x+ and building".into()
+            )
+        );
+        assert_eq!(
+            t(NoticeKind::ThinBurst),
+            (
+                "YMAT · Early burst, thin volume · $2.71".into(),
+                "+6% in 3 min · only $2.8K traded so far".into()
             )
         );
         assert_eq!(

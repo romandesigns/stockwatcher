@@ -125,3 +125,32 @@ The panel now shows l-stack-1's picks with `lstack::odds`. The fit is nearly fla
 -0.16 to 0.64): fitted on one half of the sessions and tested on the other, one flat rate did as well.
 So the odds are honest on average, and the order of the picks says little. These sessions also set the
 odds, so only days from 2026-12-29 can confirm them.
+
+## Early burst, thin volume (eb-1), 2026-12-28
+
+JEM, 2026-12-28 after hours: flat at $0.247 for hours, then green minutes from 17:18 ($0.255, 0.260, 0.263,
+0.272, 0.290), and the leg in the 17:23 minute. The first alert (Runners burst) came at 17:23:41, $0.3037. The
+owner asked to be told during the green minutes. fb-1 could not: only $7.9k had traded by 17:23, and when its
+$30k was there the stock was 34 % up, past its 15 %.
+
+Rule (`waking.rs` `Sym::thin`): fb-1's shape (90 minutes inside 4 %, rising dollars, within 1.5 % of the high)
+with at least three green minutes, +5-15 %, $2k-$30k so far and 3 times the flat stretch's MEDIAN traded minute
+(one $41k block in JEM's flat stretch hid the burst from the mean). JEM: 17:21, $0.263.
+
+Over the 21 sessions of 2026-11-25..12-24, every stock counted (no "traded enough that day" filter, which would
+have dropped the false alarms):
+
+| | a day | +10 % before -5 % | touches -5 % in 3 h | average after an hour |
+|---|---|---|---|---|
+| eb-1, $2-10k so far | 2.0 | 25.6 % | 67 % | -3.2 % |
+| eb-1, $10-30k so far | 4.5 | 24.5 % | 69 % | -0.9 % |
+| fb-1 | 34.5 | 12.8 % | 46 % | -0.9 % |
+
+About 137 cases, on sessions already looked at for other rules, with 24 settings tried: the proof is the
+sessions from 2026-12-29. Not a trade signal; at these dollars the spread and the size available decide more
+than the odds. +3 % instead of +5 % doubled the alerts for a lower share; four green minutes came later for no
+gain.
+
+It must not cost a later alert, so it counts as none: not in `Quiet`, not as the phone's 5-minute repeat, not
+as the stock's first of the day. The phone's wide-spread hold does not apply to it; the text says the spread.
+Splitting fb-1's shape out for it changed none of the 2,181 wk-1, fb-1 and fl-1 fires of those sessions.

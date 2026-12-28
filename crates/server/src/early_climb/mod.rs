@@ -43,6 +43,12 @@
 //! rang already, so [`Quiet`] neither holds it nor counts it. No edge either: 25 % reach +10 %
 //! before -5 %.
 //!
+//! eb-1 "early burst, thin volume" ([`NoticeKind::ThinBurst`], `v2.thinburst`; owner the same day,
+//! after JEM rang 41 s into its leg): fb-1's shape at its first three green minutes, on $2k-$30k.
+//! About 6 notices a day in those sessions; 25 % reach +10 % before -5 % and 68 % touch -5 %. A
+//! heads-up on a stock too thin to trade well, never a signal: [`Quiet`] holds it on a stock that
+//! rang, but it is no ring itself, so every later alert goes out as if it had not.
+//!
 //! A live day not watched from 04:00 ET (a restart) sends nothing, like the other v2 detectors:
 //! the row holds the day's high, low and volume, which a restart loses.
 
@@ -76,6 +82,9 @@ pub const BURST_VERSION: &str = "2026-12-28";
 /// The "flag break" rule and its version, the same way.
 pub const FLAG_ID: &str = "fl-1";
 pub const FLAG_VERSION: &str = "2026-12-28";
+/// The "early burst, thin volume" rule and its version, the same way.
+pub const THIN_ID: &str = "eb-1";
+pub const THIN_VERSION: &str = "2026-12-28";
 const SEC: i64 = 1_000_000_000;
 /// A bar is decided this long after it ends, seconds (its last prints are still arriving).
 const SETTLE_S: i64 = 1;
@@ -110,7 +119,7 @@ pub struct EarlyClimbNotice {
     pub emitted_ns: i64,
 }
 
-/// What a "waking up" or "burst from flat" notice says ([`NoticeDetail::Waking`]).
+/// What a "waking up", "burst from flat" or "early burst" notice says ([`NoticeDetail::Waking`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct WakingNotice {
     /// Above the flat range's top (0.06 = +6 %), and over how many minutes.
@@ -324,7 +333,7 @@ impl EarlyClimb {
         self.wake(now, date, t4, complete);
     }
 
-    /// wk-1, fb-1 and fl-1, once a minute: every minute that is over is decided ([`waking`]).
+    /// wk-1, fb-1, fl-1 and eb-1, once a minute: every minute that is over is decided ([`waking`]).
     fn wake(&mut self, now: i64, date: NaiveDate, t4: i64, complete: bool) {
         let s = now / SEC - SETTLE_S - t4;
         if s.div_euclid(60) == self.wake_minute {
@@ -343,6 +352,7 @@ impl EarlyClimb {
                     waking::Rule::Wake => (WAKE_ID, "wk", NoticeKind::Waking),
                     waking::Rule::Burst => (BURST_ID, "fb", NoticeKind::FlatBurst),
                     waking::Rule::Flag => (FLAG_ID, "fl", NoticeKind::Flag),
+                    waking::Rule::Thin => (THIN_ID, "eb", NoticeKind::ThinBurst),
                 };
                 let end = t4 + w.end * 60;
                 let sent = complete && now / SEC - end <= STALE_S && notices.len() < MAX_NOTICES;
@@ -419,7 +429,7 @@ pub struct Quiet {
 }
 
 impl Quiet {
-    /// Moves ec-1's, wk-1's, fb-1's and fl-1's notices out of `notices`, the rest kept in order.
+    /// Moves ec-1's, wk-1's, fb-1's, fl-1's and eb-1's notices out of `notices`, the rest kept in order.
     pub fn take(notices: &mut Vec<Notice>) -> Vec<Notice> {
         notices
             .extract_if(.., |n| {
@@ -429,6 +439,7 @@ impl Quiet {
                         | NoticeKind::Waking
                         | NoticeKind::FlatBurst
                         | NoticeKind::Flag
+                        | NoticeKind::ThinBurst
                 )
             })
             .collect()
@@ -472,7 +483,10 @@ impl Quiet {
                 if recent(&self.rang) || wake && recent(&self.early) {
                     return false;
                 }
-                self.early.insert(n.symbol.clone(), n.at_ns);
+                // An early burst comes before the money: the alert that follows it must still ring.
+                if n.kind != NoticeKind::ThinBurst {
+                    self.early.insert(n.symbol.clone(), n.at_ns);
+                }
                 true
             })
             .collect()

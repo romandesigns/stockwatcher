@@ -79,6 +79,7 @@ export const RUNNERS_NOTICE_KINDS = [
   "v2.wake",
   "v2.flatburst",
   "v2.flag",
+  "v2.thinburst",
 ] as const;
 export type RunnersNoticeKind = (typeof RUNNERS_NOTICE_KINDS)[number];
 
@@ -266,6 +267,7 @@ export const RUNNERS_NOTIFY_KEY: Readonly<Record<RunnersNoticeKind, keyof Runner
   "v2.wake": "modelPick",
   "v2.flatburst": "modelPick",
   "v2.flag": "modelPick",
+  "v2.thinburst": "modelPick",
   "v2.vwapr": "vwapReclaim",
   "v2.level": "levelBreak",
 });

@@ -308,6 +308,10 @@ pub enum NoticeKind {
     /// the first close over it on volume. Its facts in [`NoticeDetail::Flag`]; switches as
     /// [`NoticeKind::Waking`]'s (detector switch `fl-1`).
     Flag,
+    /// eb-1 "early burst, thin volume" (`crate::early_climb::waking`, owner 2026-12-28): fb-1's
+    /// first green minutes, before the money. Facts and switches as [`NoticeKind::Waking`]'s
+    /// (detector switch `eb-1`). It counts as no alert for the ones after it.
+    ThinBurst,
 }
 
 impl NoticeKind {
@@ -345,10 +349,11 @@ impl NoticeKind {
             NoticeKind::Waking => "waking",
             NoticeKind::FlatBurst => "flat_burst",
             NoticeKind::Flag => "flag",
+            NoticeKind::ThinBurst => "thin_burst",
         }
     }
 
-    pub const ALL: [NoticeKind; 32] = [
+    pub const ALL: [NoticeKind; 33] = [
         NoticeKind::New,
         NoticeKind::Breakout,
         NoticeKind::Burst,
@@ -381,6 +386,7 @@ impl NoticeKind {
         NoticeKind::Waking,
         NoticeKind::FlatBurst,
         NoticeKind::Flag,
+        NoticeKind::ThinBurst,
     ];
 }
 
@@ -436,7 +442,7 @@ pub enum NoticeDetail {
     LStack(crate::lstack::LStackNotice),
     /// [`NoticeKind::EarlyClimb`]: the climb and the model's score (`crate::early_climb`).
     EarlyClimb(crate::early_climb::EarlyClimbNotice),
-    /// [`NoticeKind::Waking`] / [`NoticeKind::FlatBurst`]: the climb out of the flat stretch (`crate::early_climb::waking`).
+    /// [`NoticeKind::Waking`] / [`NoticeKind::FlatBurst`] / [`NoticeKind::ThinBurst`]: the climb out of the flat stretch (`crate::early_climb::waking`).
     Waking(crate::early_climb::WakingNotice),
     /// [`NoticeKind::Flag`]: the pole, the flag and the break (`crate::early_climb::waking`).
     Flag(crate::early_climb::FlagNotice),

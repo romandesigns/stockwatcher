@@ -9,6 +9,11 @@
 //! pole), a short rest that gives back little of it (the flag), then the first close over the
 //! rest's high, on volume above the rest's.
 //!
+//! eb-1 ([`Sym::thin`], owner 2026-12-28 after JEM) is fb-1's shape BEFORE the money: three or more
+//! green minutes on a few thousand dollars. fb-1 waits for [`BURST_DOLLARS`], and JEM was up 34 % by
+//! then. The flat stretch is measured by its MEDIAN traded minute, because one block in it hides a
+//! small burst from the mean. It ends where fb-1 begins, so the two never ring for one minute.
+//!
 //! Decided once a minute, on one-minute bars (a quiet minute keeps the last price):
 //! - **flat**: for some climb length `f` in [`CLIMBS`], the [`FLAT`] minutes before it closed
 //!   within [`WIDTH`] (5th to 95th percentile, so one odd print does not matter) and traded in at
@@ -35,6 +40,14 @@ const BURST_DOLLARS: f64 = 30_000.0;
 /// The close is at most this far under the burst's high.
 const HOLDS: f64 = 0.985;
 const BURST_REFRACTORY: i64 = 60;
+
+/// eb-1: the climb, the green minutes, the dollars so far (at least; [`BURST_DOLLARS`] and over is
+/// fb-1's) and each minute's average over the flat stretch's median traded minute.
+const THIN_RISE: std::ops::RangeInclusive<f64> = 0.05..=0.15;
+const THIN_GREEN: usize = 3;
+const THIN_DOLLARS: f64 = 2_000.0;
+const THIN_VOLUME: f64 = 3.0;
+const THIN_REFRACTORY: i64 = 60;
 
 /// fl-1: the pole's top is the highest high of this many minutes, its bottom the lowest low of the
 /// [`POLE_MINUTES`] before the top.
@@ -93,13 +106,14 @@ struct Minute {
     last: i64,
 }
 
-/// Which of the three rules fired.
+/// Which of the four rules fired.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rule {
-    /// wk-1, fb-1 and fl-1.
+    /// wk-1, fb-1, fl-1 and eb-1.
     Wake,
     Burst,
     Flag,
+    Thin,
 }
 
 /// A moment a rule fires.
@@ -131,6 +145,19 @@ pub struct Sym {
     last_fire: Option<i64>,
     last_burst: Option<i64>,
     last_flag: Option<i64>,
+    last_thin: Option<i64>,
+}
+
+/// A move out of a very flat stretch, still climbing: what fb-1 and eb-1 both ask for.
+struct Shape {
+    /// Above the range's top, and the minutes since it left.
+    rise: f64,
+    minutes: usize,
+    green: usize,
+    dollars: f64,
+    /// Dollars a minute over the flat stretch's mean minute, and over its median traded one.
+    over_mean: f64,
+    over_median: f64,
 }
 
 /// The last [`SPAN`] minutes, the deciding one last: price carried over quiet minutes, highs,
@@ -236,6 +263,10 @@ impl Sym {
                 self.last_burst = Some(m);
                 on(w);
             }
+            if let Some(w) = self.thin(i) {
+                self.last_thin = Some(m);
+                on(w);
+            }
             if let Some(w) = self.flag(i) {
                 self.last_flag = Some(m);
                 on(w);
@@ -281,13 +312,52 @@ impl Sym {
 
     /// fb-1: very flat, then a burst that continues on growing volume.
     fn burst(&self, i: usize) -> Option<Wake> {
+        let m = self.bars[i].m;
+        if self.last_burst.is_some_and(|l| m - l < BURST_REFRACTORY) {
+            return None;
+        }
+        let s = self.shape(i)?;
+        let fires = BURST_RISE.contains(&s.rise)
+            && s.dollars >= BURST_DOLLARS
+            && s.over_mean >= BURST_VOLUME
+            && s.green >= GREEN;
+        fires.then(|| self.left(i, Rule::Burst, s.over_mean, &s))
+    }
+
+    /// eb-1: the same shape on its first green minutes, before the money.
+    fn thin(&self, i: usize) -> Option<Wake> {
+        let m = self.bars[i].m;
+        let recent = |l: Option<i64>, gap| l.is_some_and(|l| m - l < gap);
+        // fb-1 rang: the money is there, and so is its notice.
+        if recent(self.last_thin, THIN_REFRACTORY) || recent(self.last_burst, BURST_REFRACTORY) {
+            return None;
+        }
+        let s = self.shape(i)?;
+        let fires = THIN_RISE.contains(&s.rise)
+            && (THIN_DOLLARS..BURST_DOLLARS).contains(&s.dollars)
+            && s.over_median >= THIN_VOLUME
+            && s.green >= THIN_GREEN;
+        fires.then(|| self.left(i, Rule::Thin, s.over_median, &s))
+    }
+
+    fn left(&self, i: usize, rule: Rule, volume: f64, s: &Shape) -> Wake {
+        Wake {
+            rule,
+            end: self.bars[i].m + 1,
+            price: self.bars[i].c,
+            rise: s.rise,
+            minutes: s.minutes,
+            volume,
+            dollars: s.dollars,
+            dip: 0.0,
+        }
+    }
+
+    /// The move out of a very flat stretch that minute `i` is still carrying on, if there is one.
+    fn shape(&self, i: usize) -> Option<Shape> {
         let x = self.bars[i];
         let first = self.first?;
-        if x.n == 0
-            || !(0.1..=25.0).contains(&x.c)
-            || x.m >= LAST
-            || x.m < first + FLAT as i64 + 1
-            || self.last_burst.is_some_and(|l| x.m - l < BURST_REFRACTORY)
+        if x.n == 0 || !(0.1..=25.0).contains(&x.c) || x.m >= LAST || x.m < first + FLAT as i64 + 1
         {
             return None;
         }
@@ -332,8 +402,11 @@ impl Sym {
             }
             let rise = c / top - 1.0;
             let dollars: f64 = z.d[e..=t].iter().sum();
-            let volume =
-                dollars / f as f64 / (z.d[flat].iter().sum::<f64>() / FLAT as f64).max(1.0);
+            let mean = z.d[flat.clone()].iter().sum::<f64>() / FLAT as f64;
+            let mut traded: Vec<f64> = flat.filter(|&k| z.on[k]).map(|k| z.d[k]).collect();
+            traded.sort_unstable_by(f64::total_cmp);
+            let n = traded.len(); // at least BURST_ACTIVE
+            let median = (traded[(n - 1) / 2] + traded[n / 2]) / 2.0;
             let green = (e..=t).filter(|&k| z.px[k] > z.px[k - 1]).count();
             let high = z.hi[e..=t].iter().fold(0.0, |a: f64, b| a.max(*b));
             let half = f.div_ceil(2);
@@ -341,23 +414,17 @@ impl Sym {
                 z.d[e..e + half].iter().sum(),
                 z.d[t + 1 - half..=t].iter().sum(),
             );
-            let fires = BURST_RISE.contains(&rise)
-                && dollars >= BURST_DOLLARS
-                && volume >= BURST_VOLUME
-                && green >= GREEN
-                && green as f64 >= GREEN_SHARE * f as f64
+            let holds = green as f64 >= GREEN_SHARE * f as f64
                 && c >= HOLDS * high
                 && late >= early
                 && rising(&z.d[e..=t], f) >= BURST_STEADY;
-            return fires.then_some(Wake {
-                rule: Rule::Burst,
-                end: x.m + 1,
-                price: c,
+            return holds.then(|| Shape {
                 rise,
                 minutes: f,
-                volume,
+                green,
                 dollars,
-                dip: 0.0,
+                over_mean: dollars / f as f64 / mean.max(1.0),
+                over_median: dollars / f as f64 / median.max(1.0),
             });
         }
         None
@@ -646,6 +713,50 @@ mod tests {
         let w = bursts(&burst_day(120, &up));
         assert_eq!(w.len(), 1, "{w:?}");
         assert_eq!((w[0].end, w[0].minutes), (123, 3));
+    }
+
+    /// JEM, 2026-12-28 17:18-17:22: its flat stretch (one $41k block in it), then $7,900 in five
+    /// green minutes before the leg.
+    #[test]
+    fn jem_rings_on_its_third_green_minute_before_the_money() {
+        let mut v: Vec<_> = (0..120)
+            .map(|k| {
+                (
+                    0.2476 + 0.001 * (k % 2) as f64,
+                    if k == 60 { 41_000.0 } else { 300.0 },
+                )
+            })
+            .collect();
+        v.extend([
+            (0.2547, 155.0),
+            (0.2599, 257.0),
+            (0.263, 2_412.0),
+            (0.272, 2_167.0),
+            (0.29, 3_092.0),
+        ]);
+        v.push((0.3343, 52_345.0));
+        assert!(
+            bursts(&v).is_empty(),
+            "past fb-1's 15 % by the time it has $30k"
+        );
+        let w = only(&v, Rule::Thin);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert_eq!((w[0].end, w[0].minutes, w[0].price), (123, 3, 0.263));
+    }
+
+    #[test]
+    fn an_early_burst_needs_green_minutes_rising_dollars_and_less_than_fb_1s() {
+        let thin = |up: &[(f64, f64)]| only(&burst_day(120, up), Rule::Thin).len();
+        let up = [(0.02, 0.8e3), (0.04, 1.6e3), (0.06, 3e3)];
+        assert_eq!(thin(&up), 0, "3x the flat stretch's $800 a minute");
+        assert_eq!(thin(&up.map(|(r, d)| (r, d * 2.0))), 1);
+        assert_eq!(thin(&[(0.02, 4e3), (0.06, 9e3)]), 0, "two green minutes");
+        assert_eq!(thin(&[(0.02, 9e3), (0.04, 5e3), (0.06, 3e3)]), 0, "fading");
+        assert_eq!(
+            thin(&up.map(|(r, d)| (r, d * 9.0))),
+            0,
+            "the money is there: fb-1's"
+        );
     }
 
     #[test]

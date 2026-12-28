@@ -402,6 +402,7 @@ pub fn kind_label(notice: &str) -> &str {
         "v2.wake" => "Waking up",
         "v2.flatburst" => "Burst from flat",
         "v2.flag" => "Flag break",
+        "v2.thinburst" => "Early burst, thin volume",
         "price.alert" => "Price alert",
         other => other,
     }

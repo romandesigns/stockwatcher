@@ -366,7 +366,13 @@ fn decision_line(
     }
     if let Some(crate::rocket::NoticeDetail::Waking(x)) = &n.detail {
         let burst = n.kind == crate::rocket::NoticeKind::FlatBurst;
-        (line["detector"], line["detector_version"]) = if burst {
+        let thin = n.kind == crate::rocket::NoticeKind::ThinBurst;
+        (line["detector"], line["detector_version"]) = if thin {
+            (
+                json!(crate::early_climb::THIN_ID),
+                json!(crate::early_climb::THIN_VERSION),
+            )
+        } else if burst {
             (
                 json!(crate::early_climb::BURST_ID),
                 json!(crate::early_climb::BURST_VERSION),

@@ -248,6 +248,7 @@ const KIND: Record<string, { group: NoticeGroup; label: string }> = {
   "v2.wake": { group: "shadow", label: "Waking up" },
   "v2.flatburst": { group: "shadow", label: "Burst from flat" },
   "v2.flag": { group: "shadow", label: "Flag break" },
+  "v2.thinburst": { group: "shadow", label: "Early burst, thin volume" },
   "model.pick": { group: "shadow", label: "Model pick" },
   "price.alert": { group: "price", label: "Price alert" },
 };
