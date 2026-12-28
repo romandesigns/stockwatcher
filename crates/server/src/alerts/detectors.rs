@@ -67,6 +67,8 @@
 //!   picks from the stack's own unsent notices (`model.pick`, its own kind), on by default.
 //! - **`ec-1`** ([`EC_1`]): "early climb" (`crate::early_climb`, owner 2026-12-27), its own kind
 //!   (`v2.early`), on by default. Off holds it live; the replay's practice notices keep coming.
+//! - **`wk-1`** ([`WK_1`]): "waking up" (`crate::early_climb::waking`, owner 2026-12-28), its own
+//!   kind (`v2.wake`), on by default, the same way.
 
 use serde_json::Value;
 
@@ -204,7 +206,16 @@ pub const EC_1: Detector = Detector {
     default_on: true,
 };
 
-pub const ALL: [Detector; 13] = [
+/// wk-1, a gradual climb out of a long flat stretch ([`NoticeKind::Waking`],
+/// `crate::early_climb::waking`).
+pub const WK_1: Detector = Detector {
+    id: crate::early_climb::WAKE_ID,
+    version: crate::early_climb::WAKE_VERSION,
+    kinds: &[NoticeKind::Waking],
+    default_on: true,
+};
+
+pub const ALL: [Detector; 14] = [
     RUN,
     F1U,
     X_HALT_1,
@@ -218,6 +229,7 @@ pub const ALL: [Detector; 13] = [
     RW2_LEVEL_1,
     L_STACK_1,
     EC_1,
+    WK_1,
 ];
 
 /// The detector that sends `kind`, if it is switchable.
@@ -289,6 +301,7 @@ mod tests {
             NoticeKind::LevelBreak,
             NoticeKind::LStack,
             NoticeKind::EarlyClimb,
+            NoticeKind::Waking,
         ];
         // Only the listed kinds are switchable: the follow-up a Run path makes is not held, and
         // a Signals crossing is gated by rw-mp5-1 in the alerts task, not here.

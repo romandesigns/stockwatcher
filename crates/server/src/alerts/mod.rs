@@ -441,6 +441,8 @@ impl DeskKinds {
             K::LStack => self.model_pick,
             // So is ec-1 (`crate::early_climb`).
             K::EarlyClimb => self.model_pick,
+            // And wk-1 (`crate::early_climb::waking`).
+            K::Waking => self.model_pick,
         }
     }
 }

@@ -25,6 +25,14 @@
 //! phone. A seek rebuilds the day without ticking, so the first tick after it decides many old
 //! bars: a fire older than [`STALE_S`] only starts its stock's hour, it is not news.
 //!
+//! # wk-1 "waking up" (owner, 2026-12-28)
+//!
+//! The second rule here, [`waking`]: flat for a long stretch, then a gradual climb with volume
+//! building under it ([`NoticeKind::Waking`], `v2.wake`). It shares this detector's day, facts and
+//! quiet hour, nothing else. Over the same 21 sessions, 62 % of the 1,064 such climbs never rang at
+//! all; caught before +10 %: 26 % without it, 60 % with it, for about 72 more notices a day. It is
+//! an earlier look too: 9 % reach +10 % before -5 %. `docs/research/waking-up.md`.
+//!
 //! A live day not watched from 04:00 ET (a restart) sends nothing, like the other v2 detectors:
 //! the row holds the day's high, low and volume, which a restart loses.
 
@@ -44,10 +52,14 @@ use crate::rocket::{Notice, NoticeDetail, NoticeKind};
 pub mod logic;
 #[cfg(test)]
 mod tests;
+pub mod waking;
 
 pub const ID: &str = "ec-1";
 /// The model's sha256, first 12 hex digits (checked against the embedded file in `tests.rs`).
 pub const VERSION: &str = "ed5c607ad2ae";
+/// The "waking up" rule and its version (fixed rules: a change of any number is a new one).
+pub const WAKE_ID: &str = "wk-1";
+pub const WAKE_VERSION: &str = "2026-12-28";
 const SEC: i64 = 1_000_000_000;
 /// A bar is decided this long after it ends, seconds (its last prints are still arriving).
 const SETTLE_S: i64 = 1;
@@ -82,10 +94,24 @@ pub struct EarlyClimbNotice {
     pub emitted_ns: i64,
 }
 
+/// What a "waking up" notice says ([`NoticeDetail::Waking`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WakingNotice {
+    /// Above the flat range's top (0.06 = +6 %), and over how many minutes.
+    pub rise: f64,
+    pub minutes: usize,
+    /// Dollars a minute in the climb over the flat stretch's.
+    pub volume: f64,
+    pub dollars: f64,
+    pub emitted_ns: i64,
+}
+
 #[derive(Default)]
 struct Entry {
     sym: logic::Sym,
     queued: bool,
+    wake: waking::Sym,
+    wake_queued: bool,
 }
 
 #[derive(Default)]
@@ -100,6 +126,9 @@ pub struct EarlyClimb {
     syms: HashMap<Arc<str>, Entry>,
     /// Stocks with a bar not decided yet.
     queue: Vec<Arc<str>>,
+    /// Stocks with a minute wk-1 has not decided yet, and the last minute it ran for.
+    wake_queue: Vec<Arc<str>>,
+    wake_minute: i64,
     notices: Vec<Notice>,
     fires: u32,
 }
@@ -134,6 +163,8 @@ impl EarlyClimb {
         self.day = Some((date, t4));
         self.syms.clear();
         self.queue.clear();
+        self.wake_queue.clear();
+        self.wake_minute = 0;
         self.fires = 0;
         self.facts = self.facts.take().filter(|f| f.date == Some(date));
         Some(t4)
@@ -171,6 +202,18 @@ impl EarlyClimb {
             counted.ohlc,
             counted.volume,
         );
+        e.wake.apply(
+            ns / SEC - t4,
+            ns,
+            t.price.to_f64(),
+            t.size as f64,
+            counted.ohlc,
+            counted.volume,
+        );
+        if !e.wake_queued && e.wake.pending() {
+            e.wake_queued = true;
+            self.wake_queue.push(key.clone());
+        }
         if !e.queued && e.sym.pending() {
             e.queued = true;
             self.queue.push(key);
@@ -250,6 +293,57 @@ impl EarlyClimb {
             }
         }
         self.queue = keep;
+        self.wake(now, date, t4, complete);
+    }
+
+    /// wk-1, once a minute: every minute that is over is decided ([`waking`]).
+    fn wake(&mut self, now: i64, date: NaiveDate, t4: i64, complete: bool) {
+        let s = now / SEC - SETTLE_S - t4;
+        if s.div_euclid(60) == self.wake_minute {
+            return;
+        }
+        self.wake_minute = s.div_euclid(60);
+        let mut keep = Vec::new();
+        for key in std::mem::take(&mut self.wake_queue) {
+            // Removed when the table said it is not a stock.
+            let Some(e) = self.syms.get_mut(&key) else {
+                continue;
+            };
+            let notices = &mut self.notices;
+            e.wake.decide(s, |w| {
+                let end = t4 + w.end * 60;
+                let sent = complete && now / SEC - end <= STALE_S && notices.len() < MAX_NOTICES;
+                tracing::info!(symbol = %key, t = end, price = w.price, rise = w.rise, minutes = w.minutes, volume = w.volume, sent, "wk-1: fire");
+                if !sent {
+                    return;
+                }
+                notices.push(Notice {
+                    spread_bp: None,
+                    no_quote: false,
+                    kind: NoticeKind::Waking,
+                    alert_id: format!("{date}-{key}-wk-{end}"),
+                    symbol: key.to_string(),
+                    at_ns: end * SEC,
+                    price: w.price,
+                    from_flag_pct: None,
+                    reasons: Vec::new(),
+                    since_start_min: None,
+                    exec_ns: None,
+                    detail: Some(NoticeDetail::Waking(WakingNotice {
+                        rise: w.rise,
+                        minutes: w.minutes,
+                        volume: w.volume,
+                        dollars: w.dollars,
+                        emitted_ns: now,
+                    })),
+                });
+            });
+            e.wake_queued = e.wake.pending();
+            if e.wake_queued {
+                keep.push(key);
+            }
+        }
+        self.wake_queue = keep;
     }
 
     pub fn take_notices(&mut self) -> Vec<Notice> {
@@ -277,13 +371,17 @@ impl EarlyClimb {
 #[derive(Debug, Default)]
 pub struct Quiet {
     rang: HashMap<String, i64>,
+    /// When ec-1 last went out: only wk-1 asks (ec-1 was measured alone).
+    early: HashMap<String, i64>,
 }
 
 impl Quiet {
-    /// Moves ec-1's notices out of `notices`, the rest kept in order.
+    /// Moves ec-1's and wk-1's notices out of `notices`, the rest kept in order.
     pub fn take(notices: &mut Vec<Notice>) -> Vec<Notice> {
         notices
-            .extract_if(.., |n| n.kind == NoticeKind::EarlyClimb)
+            .extract_if(.., |n| {
+                matches!(n.kind, NoticeKind::EarlyClimb | NoticeKind::Waking)
+            })
             .collect()
     }
 
@@ -296,6 +394,9 @@ impl Quiet {
     ) -> Vec<Notice> {
         if self.rang.len() > 20_000 {
             self.rang.clear();
+        }
+        if self.early.len() > 20_000 {
+            self.early.clear();
         }
         for n in others {
             let status = matches!(
@@ -310,10 +411,18 @@ impl Quiet {
             .into_iter()
             .filter(|n| {
                 // A replay sought backwards leaves later times behind: not "the last hour".
-                !self
-                    .rang
-                    .get(&n.symbol)
-                    .is_some_and(|&t| (0..=QUIET_NS).contains(&(n.at_ns - t)))
+                let recent = |m: &HashMap<String, i64>| {
+                    m.get(&n.symbol)
+                        .is_some_and(|&t| (0..=QUIET_NS).contains(&(n.at_ns - t)))
+                };
+                let wake = n.kind == NoticeKind::Waking;
+                if recent(&self.rang) || wake && recent(&self.early) {
+                    return false;
+                }
+                if !wake {
+                    self.early.insert(n.symbol.clone(), n.at_ns);
+                }
+                true
             })
             .collect()
     }

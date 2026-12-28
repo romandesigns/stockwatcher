@@ -238,3 +238,60 @@ fn quiet_holds_ec_1_after_a_ring_and_keeps_the_other_streams_whole() {
     assert_eq!(q.admit(&[], later(990 + 3_601), rings).len(), 1);
     assert_eq!(q.admit(&[], later(900), rings).len(), 1, "sought backwards");
 }
+
+/// wk-1 through the wrapper: flat from 04:00 to 07:00, then +8 % in an hour on building volume.
+fn waking(sym: &str) -> Vec<Trade> {
+    (0..240)
+        .map(|m| {
+            let up = (m as f64 - 180.0).max(0.0) / 60.0;
+            let px = if up > 0.0 {
+                2.02 * (1.0 + 0.08 * up)
+            } else {
+                2.0
+            };
+            let size = if up > 0.0 {
+                1_000 + (4_000.0 * up) as u64
+            } else {
+                400
+            };
+            tr(sym, at(4, 0, 30) + m * 60 * SEC, px, size)
+        })
+        .collect()
+}
+
+#[test]
+fn a_flat_stock_that_wakes_up_gives_one_notice() {
+    let mut e = EarlyClimb::new();
+    e.tick(at(4, 0, 0));
+    e.set_facts(Arc::new(FactsTable {
+        date: Some(day()),
+        ..FactsTable::default()
+    }));
+    let mut out = Vec::new();
+    for t in waking("WAKE") {
+        e.apply_trade(&t, BOTH);
+        e.tick(t.event_ts.0 + 35 * SEC);
+        out.extend(e.take_notices());
+    }
+    let w: Vec<_> = out
+        .iter()
+        .filter(|n| n.kind == NoticeKind::Waking)
+        .collect();
+    assert_eq!(w.len(), 1, "{out:?}");
+    assert!(w[0].at_ns > at(7, 20, 0) && w[0].at_ns < at(8, 0, 0));
+}
+
+#[test]
+fn waking_up_is_silent_after_an_early_climb_but_never_silences_one() {
+    let n = |kind, h, m| Notice {
+        kind,
+        at_ns: at(h, m, 0),
+        ..Notice::test(kind, "AAA")
+    };
+    let mut q = Quiet::default();
+    let (early, wake) = (NoticeKind::EarlyClimb, NoticeKind::Waking);
+    assert_eq!(q.admit(&[], vec![n(wake, 9, 0)], |_| true).len(), 1);
+    assert_eq!(q.admit(&[], vec![n(early, 9, 10)], |_| true).len(), 1);
+    assert_eq!(q.admit(&[], vec![n(wake, 9, 30)], |_| true).len(), 0);
+    assert_eq!(q.admit(&[], vec![n(wake, 10, 30)], |_| true).len(), 1);
+}

@@ -76,6 +76,7 @@ export const RUNNERS_NOTICE_KINDS = [
   // ec-1 "early climb" (owner, 2026-12-27; crates/server/src/early_climb): a model's pick as well, so
   // it shares that switch.
   "v2.early",
+  "v2.wake",
 ] as const;
 export type RunnersNoticeKind = (typeof RUNNERS_NOTICE_KINDS)[number];
 
@@ -260,6 +261,7 @@ export const RUNNERS_NOTIFY_KEY: Readonly<Record<RunnersNoticeKind, keyof Runner
   "v2.xctx": "xCtx",
   "model.pick": "modelPick",
   "v2.early": "modelPick",
+  "v2.wake": "modelPick",
   "v2.vwapr": "vwapReclaim",
   "v2.level": "levelBreak",
 });
