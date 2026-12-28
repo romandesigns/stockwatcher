@@ -207,7 +207,7 @@ async fn wait_for_replay(ws: &mut Ws) {
 /// chart taken during it is followed by the clock that says so (the snapshot's own does not).
 #[tokio::test]
 async fn a_chart_opened_while_the_day_loads_says_it_is_loading() {
-    let s = stack(&[("REPLAY_START", "15:55"), ("REPLAY_AUTOPLAY", "0")]).await;
+    let s = stack(&[("REPLAY_AUTOPLAY", "0")]).await;
     let (_, before) = get(&s.app, "/api/replay/state").await;
     assert_eq!(before["asleep"], true);
     let mut ws = connect(&s.url).await;
