@@ -25,11 +25,13 @@ test("the page dot follows the swipe, and the end is the last page", () => {
   expect(stripPage(50, 310, 310, 1)).toBe(0);
 });
 
-test("every practice panel has its card once, then time and sales; Runners first", () => {
+test("every practice panel has its card once, then time and sales; by priority", () => {
   const practice = [...SIDE_PANELS, ...BOTTOM_PANELS].filter((p) => p !== "ai" && p !== "watch");
   const ids: string[] = STRIP_CARDS.map((c) => c.id);
   expect([...ids].sort()).toEqual([...practice, "tape"].sort());
-  expect(ids[0]).toBe("rocket");
+  // The cover screen's first row: what needs a look now, and the owner's trades.
+  expect(ids.slice(0, 5)).toEqual(["rocket", "halt", "hod", "signals", "trades"]);
+  expect(ids.at(-1)).toBe("tape");
   // An icon of its own: it is all a card has to say which panel it is.
   expect(new Set(STRIP_CARDS.map((c) => c.icon)).size).toBe(STRIP_CARDS.length);
   // And its content: each panel is drawn by PracticePanel.

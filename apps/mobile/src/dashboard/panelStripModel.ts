@@ -7,21 +7,22 @@ export type StripPanel = Exclude<DashboardPanel, "ai" | "watch">;
 export type StripCard = StripPanel | "tape";
 
 /**
- * Each card's icon, in the strip's order, most used first: Runners, which the one bar
- * used to name, then the owner's trades and what is urgent. The panel's own header has its full name.
+ * Each card's icon, by priority (owner, 2026-12-28): what needs a look now (running, near a halt, a
+ * new high, a signal), then the owner's own trades, then setups and news, then the lists to browse.
+ * A fixed order: cards that swapped places by their counts would move under a thumb.
  */
 export const STRIP_CARDS: readonly { id: StripCard; icon: IconName }[] = [
   { id: "rocket", icon: "flame" },
-  { id: "trades", icon: "trades" },
   { id: "halt", icon: "gauge" },
   { id: "hod", icon: "spike" },
   { id: "signals", icon: "bell" },
+  { id: "trades", icon: "trades" },
   { id: "opportunities", icon: "trade" },
   { id: "ross", icon: "check" },
+  { id: "pending", icon: "news" },
   { id: "gainers", icon: "trend" },
   { id: "hot", icon: "insights" },
   { id: "favorites", icon: "star" },
-  { id: "pending", icon: "news" },
   { id: "tape", icon: "menu" },
 ];
 

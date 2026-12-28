@@ -12,7 +12,12 @@ import { NO_TAB_VIEW, sameTabView, tabChange, tabLinePath, tabMark, tickerTabVie
 
 /** How often a tab looks at its candles. At a glance, not a ticker: nothing here is traded on. */
 const EVERY_MS = 1000;
-const LINE_H = 14;
+const TAB_H = 38;
+const LINE_H = 26;
+const PAD = 8;
+/** The words' own room, where the line stands beside them (from this tab width up). */
+const TEXT_W = 62;
+const BESIDE_MIN = 120;
 
 /**
  * The practice panel's charts as tabs, each saying what its stock is doing (owner, 2026-12-28: the
@@ -90,6 +95,8 @@ const MARK_LABEL = { halt: ", near a halt", running: ", running" } as const;
 const TickerTab = memo(function TickerTab({ index, symbol, on, view, mark, onSelect }: { index: number; symbol: string; on: boolean; view: TickerTabView; mark: "halt" | "running" | null; onSelect: (i: number) => void }) {
   useThemeVersion();
   const [width, setWidth] = useState(0);
+  const beside = width >= BESIDE_MIN;
+  const lineW = beside ? width - TEXT_W - PAD * 2 : Math.max(0, width - PAD * 2);
   const change = tabChange(view.change);
   const down = change.startsWith("-");
   const tone = change === "" ? UI.textFaint : down ? UI.critical : UI.good;
@@ -99,33 +106,32 @@ const TickerTab = memo(function TickerTab({ index, symbol, on, view, mark, onSel
       accessibilityState={{ selected: on }}
       accessibilityLabel={`Chart ${index + 1}: ${symbol}${change ? `, ${change} today` : ""}${mark ? MARK_LABEL[mark] : ""}`}
       onPress={() => onSelect(index)}
+      hitSlop={{ top: 3, bottom: 3 }}
+      onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
       style={({ pressed }) => [styles.tab, (on || pressed) && styles.tabOn]}
     >
+      {/* Behind the words where the tab is narrow, beside them where there is room. */}
+      {width > 0 && (
+        <Svg width={lineW} height={LINE_H} style={[styles.line, { opacity: beside ? 0.9 : 0.35 }]} pointerEvents="none">
+          <Path d={tabLinePath(view.line, lineW, LINE_H)} fill="none" stroke={tone} strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" />
+        </Svg>
+      )}
       <Text numberOfLines={1} style={[styles.symbol, on && styles.symbolOn]}>{symbol || `Chart ${index + 1}`}</Text>
-      <Text numberOfLines={1} style={[styles.change, { color: tone }]}>{change || " "}</Text>
-      {/* The mark shares the line's row: beside the ticker it cut the name short on the cover screen. */}
+      {/* The mark shares the change's row: beside the ticker it cut the name short on the cover screen. */}
       <View style={styles.foot}>
-        <View style={styles.line} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
-          {width > 0 && (
-            <Svg width={width} height={LINE_H} style={styles.svg}>
-              <Path d={tabLinePath(view.line, width, LINE_H)} fill="none" stroke={tone} strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" opacity={on ? 1 : 0.7} />
-            </Svg>
-          )}
-        </View>
-        {mark && <Icon name={mark === "halt" ? "gauge" : "flame"} color={mark === "halt" ? UI.warning : colors.flame} size={14} />}
+        <Text numberOfLines={1} style={[styles.change, { color: tone }]}>{change || " "}</Text>
+        {mark && <Icon name={mark === "halt" ? "gauge" : "flame"} color={mark === "halt" ? UI.warning : colors.flame} size={12} />}
       </View>
     </Pressable>
   );
 });
 
 const styles = themed(() => StyleSheet.create({
-  tab: { flex: 1, minWidth: 0, height: 60, borderRadius: 14, justifyContent: "center", paddingHorizontal: 9, backgroundColor: UI.panel },
+  tab: { flex: 1, minWidth: 0, height: TAB_H, borderRadius: 11, justifyContent: "center", paddingHorizontal: PAD, backgroundColor: UI.panel, overflow: "hidden" },
   tabOn: { backgroundColor: UI.raised },
   symbol: { color: UI.textDim, fontFamily: fonts.semibold, fontSize: 12, lineHeight: 15 },
   symbolOn: { color: UI.text },
-  change: { fontFamily: fonts.semibold, fontSize: 12, lineHeight: 15, fontVariant: ["tabular-nums"] },
-  foot: { flexDirection: "row", alignItems: "center", gap: 4, height: LINE_H, marginTop: 2 },
-  line: { flex: 1, minWidth: 0, height: LINE_H },
-  // Out of the layout, so an old width never holds the row open when the mark arrives.
-  svg: { position: "absolute", left: 0, top: 0 },
+  foot: { flexDirection: "row", alignItems: "center", gap: 3, height: 14 },
+  change: { flexShrink: 1, fontFamily: fonts.semibold, fontSize: 11, lineHeight: 14, fontVariant: ["tabular-nums"] },
+  line: { position: "absolute", right: PAD, top: (TAB_H - LINE_H) / 2 },
 }));
