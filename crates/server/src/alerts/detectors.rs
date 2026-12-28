@@ -69,7 +69,7 @@
 //!   (`v2.early`), on by default. Off holds it live; the replay's practice notices keep coming.
 //! - **`wk-1`** ([`WK_1`]): "waking up" (`crate::early_climb::waking`, owner 2026-12-28), its own
 //!   kind (`v2.wake`), on by default, the same way. **`fb-1`** ([`FB_1`]): its sudden twin "burst from
-//!   flat" (`v2.flatburst`).
+//!   flat" (`v2.flatburst`). **`fl-1`** ([`FL_1`]): "flag break" (`v2.flag`).
 
 use serde_json::Value;
 
@@ -224,7 +224,15 @@ pub const FB_1: Detector = Detector {
     default_on: true,
 };
 
-pub const ALL: [Detector; 15] = [
+/// fl-1, a flag broken on volume ([`NoticeKind::Flag`], the same module).
+pub const FL_1: Detector = Detector {
+    id: crate::early_climb::FLAG_ID,
+    version: crate::early_climb::FLAG_VERSION,
+    kinds: &[NoticeKind::Flag],
+    default_on: true,
+};
+
+pub const ALL: [Detector; 16] = [
     RUN,
     F1U,
     X_HALT_1,
@@ -240,6 +248,7 @@ pub const ALL: [Detector; 15] = [
     EC_1,
     WK_1,
     FB_1,
+    FL_1,
 ];
 
 /// The detector that sends `kind`, if it is switchable.
@@ -313,6 +322,7 @@ mod tests {
             NoticeKind::EarlyClimb,
             NoticeKind::Waking,
             NoticeKind::FlatBurst,
+            NoticeKind::Flag,
         ];
         // Only the listed kinds are switchable: the follow-up a Run path makes is not held, and
         // a Signals crossing is gated by rw-mp5-1 in the alerts task, not here.

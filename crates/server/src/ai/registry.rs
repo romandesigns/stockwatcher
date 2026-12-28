@@ -20,7 +20,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::bgood::XgbModel;
 
@@ -280,28 +280,10 @@ pub fn spawn_poller(archive_root: PathBuf) {
         });
 }
 
-/// The panel's model line.
-pub fn model_json() -> Value {
-    let a = active();
-    json!({
-        "id": crate::bgood::PICK_ID,
-        "version": a.version,
-        "source": a.source,
-        "since": a.since,
-        "why": a.why,
-        "theta": a.model.theta,
-        "number": a.number,
-        "label": format!("v{}", a.number),
-        "trained_through": a.trained_through,
-        "from_number": a.from_number,
-        "rolled_back": a.rolled_back,
-        "tooltip": format!("AI model version: goes up by one each time it upgrades itself. Trained on data through {}.", a.trained_through),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn embedded_is_the_frozen_finalist() {

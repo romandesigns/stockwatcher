@@ -5,6 +5,10 @@
 //! Its sudden twin is fb-1 ([`Sym::burst`], owner the same day): a VERY flat stretch, then a burst
 //! whose green candles keep coming on growing volume.
 //!
+//! fl-1 ([`Sym::flag`], owner the same day) is another shape on the same bars: a fast climb (the
+//! pole), a short rest that gives back little of it (the flag), then the first close over the
+//! rest's high, on volume above the rest's.
+//!
 //! Decided once a minute, on one-minute bars (a quiet minute keeps the last price):
 //! - **flat**: for some climb length `f` in [`CLIMBS`], the [`FLAT`] minutes before it closed
 //!   within [`WIDTH`] (5th to 95th percentile, so one odd print does not matter) and traded in at
@@ -31,6 +35,20 @@ const BURST_DOLLARS: f64 = 30_000.0;
 /// The close is at most this far under the burst's high.
 const HOLDS: f64 = 0.985;
 const BURST_REFRACTORY: i64 = 60;
+
+/// fl-1: the pole's top is the highest high of this many minutes, its bottom the lowest low of the
+/// [`POLE_MINUTES`] before the top.
+const FLAG_BACK: usize = 30;
+const POLE_MINUTES: usize = 10;
+const POLE: f64 = 0.15;
+const POLE_DOLLARS: f64 = 50_000.0;
+/// The flag's minutes, and how much of the pole it gives back at most.
+const FLAG_MINUTES: std::ops::RangeInclusive<usize> = 3..=15;
+const DIP: f64 = 0.4;
+/// The breaking minute's dollars over the flag's average minute: volume confirms the break. (That
+/// the flag's own volume dries up was tried too, and scored worse.)
+const BREAK_VOLUME: f64 = 1.5;
+const FLAG_REFRACTORY: i64 = 30;
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -66,28 +84,40 @@ const SPAN: usize = FLAT + 90 + 1;
 struct Minute {
     /// Minutes since 04:00 ET.
     m: i64,
-    /// Close and high; 0: no print moved the price.
+    /// Close, high and low; 0: no print moved the price.
     c: f64,
     h: f64,
+    l: f64,
     d: f64,
     n: u32,
     last: i64,
 }
 
-/// A moment the rule fires.
+/// Which of the three rules fired.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rule {
+    /// wk-1, fb-1 and fl-1.
+    Wake,
+    Burst,
+    Flag,
+}
+
+/// A moment a rule fires.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Wake {
-    /// fb-1's burst, not wk-1's gradual climb.
-    pub burst: bool,
+    pub rule: Rule,
     /// The minute's end, in minutes since 04:00 ET.
     pub end: i64,
     pub price: f64,
-    /// Above the flat range's top (0.06 = +6 %), over how many minutes.
+    /// Above the flat range's top (0.06 = +6 %), over how many minutes. A flag's: the pole's
+    /// climb, and the flag's minutes.
     pub rise: f64,
     pub minutes: usize,
-    /// Dollars a minute in the climb over the flat stretch's.
+    /// Dollars a minute in the climb over the flat stretch's (a flag's: the break over the flag).
     pub volume: f64,
     pub dollars: f64,
+    /// The share of the pole a flag gave back; 0 for the others.
+    pub dip: f64,
 }
 
 /// One stock's day.
@@ -100,14 +130,16 @@ pub struct Sym {
     first: Option<i64>,
     last_fire: Option<i64>,
     last_burst: Option<i64>,
+    last_flag: Option<i64>,
 }
 
 /// The last [`SPAN`] minutes, the deciding one last: price carried over quiet minutes, highs,
-/// dollars and whether it traded. `start` is the first one's minute.
+/// lows (a quiet minute's: 0), dollars and whether it traded. `start` is the first one's minute.
 struct Dense {
     start: i64,
     px: [f64; SPAN],
     hi: [f64; SPAN],
+    lo: [f64; SPAN],
     d: [f64; SPAN],
     on: [bool; SPAN],
 }
@@ -172,6 +204,7 @@ impl Sym {
         let b = &mut self.bars[i];
         if ohlc {
             b.h = b.h.max(px);
+            b.l = if b.l == 0.0 { px } else { b.l.min(px) };
             if b.c == 0.0 || ns >= b.last {
                 (b.c, b.last) = (px, ns);
             }
@@ -203,6 +236,10 @@ impl Sym {
                 self.last_burst = Some(m);
                 on(w);
             }
+            if let Some(w) = self.flag(i) {
+                self.last_flag = Some(m);
+                on(w);
+            }
             // One bar at or before the window's start stays: its price carries into the window.
             while self.done > 1 && self.bars[1].m <= m + 1 - SPAN as i64 && self.bars[1].c > 0.0 {
                 self.bars.pop_front();
@@ -217,6 +254,7 @@ impl Sym {
             start,
             px: [0.0; SPAN],
             hi: [0.0; SPAN],
+            lo: [0.0; SPAN],
             d: [0.0; SPAN],
             on: [false; SPAN],
         };
@@ -229,7 +267,8 @@ impl Sym {
                 continue;
             }
             let k = (b.m - start) as usize;
-            (z.px[k], z.hi[k], z.d[k], z.on[k]) = (b.c, b.h, b.d, b.n > 0);
+            (z.px[k], z.hi[k], z.lo[k]) = (b.c, b.h, b.l);
+            (z.d[k], z.on[k]) = (b.d, b.n > 0);
         }
         for p in &mut z.px {
             if *p == 0.0 {
@@ -311,16 +350,96 @@ impl Sym {
                 && late >= early
                 && rising(&z.d[e..=t], f) >= BURST_STEADY;
             return fires.then_some(Wake {
-                burst: true,
+                rule: Rule::Burst,
                 end: x.m + 1,
                 price: c,
                 rise,
                 minutes: f,
                 volume,
                 dollars,
+                dip: 0.0,
             });
         }
         None
+    }
+
+    /// fl-1: the first close over a flag's high, after a pole, on more volume than the flag's.
+    fn flag(&self, i: usize) -> Option<Wake> {
+        let x = self.bars[i];
+        let first = self.first?;
+        if x.n == 0
+            || !(0.1..=25.0).contains(&x.c)
+            || x.m >= LAST
+            || x.m < first + 15
+            || self.last_flag.is_some_and(|l| x.m - l < FLAG_REFRACTORY)
+        {
+            return None;
+        }
+        // Cheap first: a pole needs highs well above the lows of the same 40 minutes.
+        let (mut high, mut low) = (0f64, f64::MAX);
+        for z in self.bars.range(..i).rev().filter(|z| z.c > 0.0) {
+            (high, low) = (high.max(z.h), low.min(z.l));
+            if x.m - z.m > (FLAG_BACK + POLE_MINUTES) as i64 {
+                break;
+            }
+        }
+        if high < (1.0 + POLE) * low {
+            return None;
+        }
+        let mut z = self.dense(i);
+        for k in 0..SPAN {
+            if z.lo[k] == 0.0 {
+                (z.hi[k], z.lo[k]) = (z.px[k], z.px[k]);
+            }
+        }
+        let t = SPAN - 1;
+        let c = z.px[t];
+        if c <= z.px[t - 1] {
+            return None;
+        }
+        // Nothing before the stock's first price.
+        let from = |k: usize| k.max((first - z.start).max(0) as usize);
+        let back = from(t - FLAG_BACK);
+        let mut top = back;
+        for k in back..t {
+            if z.hi[k] > z.hi[top] {
+                top = k;
+            }
+        }
+        let minutes = t - top - 1;
+        if top == back || !FLAG_MINUTES.contains(&minutes) {
+            return None;
+        }
+        let start = from(top.saturating_sub(POLE_MINUTES));
+        let mut foot = start;
+        for k in start..=top {
+            if z.lo[k] < z.lo[foot] {
+                foot = k;
+            }
+        }
+        let pole = z.hi[top] / z.lo[foot] - 1.0;
+        let dollars: f64 = z.d[foot..=top].iter().sum();
+        let flag = top + 1..t;
+        let high = z.hi[flag.clone()].iter().fold(0.0, |a: f64, b| a.max(*b));
+        let low = z.lo[flag.clone()].iter().fold(f64::MAX, |a, b| a.min(*b));
+        let dip = (z.hi[top] - low) / (z.hi[top] - z.lo[foot]);
+        let volume = z.d[t] / (z.d[flag].iter().sum::<f64>() / minutes as f64).max(1.0);
+        let fires = pole >= POLE
+            && dollars >= POLE_DOLLARS
+            && dip <= DIP
+            && c > high
+            && z.px[t - 1] <= high
+            && volume >= BREAK_VOLUME;
+        fires.then_some(Wake {
+            rule: Rule::Flag,
+            end: x.m + 1,
+            price: c,
+            rise: pole,
+            minutes,
+            volume,
+            dollars,
+            dip,
+        })
     }
 
     fn wake(&self, i: usize) -> Option<Wake> {
@@ -401,13 +520,14 @@ impl Sym {
                 continue;
             }
             return Some(Wake {
-                burst: false,
+                rule: Rule::Wake,
                 end: x.m + 1,
                 price: c,
                 rise,
                 minutes: f,
                 volume,
                 dollars,
+                dip: 0.0,
             });
         }
         None
@@ -419,11 +539,25 @@ mod tests {
     use super::*;
 
     fn run(day: &[(f64, f64)]) -> Vec<Wake> {
-        all(day).into_iter().filter(|w| !w.burst).collect()
+        only(day, Rule::Wake)
     }
 
     fn bursts(day: &[(f64, f64)]) -> Vec<Wake> {
-        all(day).into_iter().filter(|w| w.burst).collect()
+        only(day, Rule::Burst)
+    }
+
+    fn only(day: &[(f64, f64)], rule: Rule) -> Vec<Wake> {
+        all(day).into_iter().filter(|w| w.rule == rule).collect()
+    }
+
+    /// 20 quiet minutes at $2, a pole to $2.50 in 5, a flag down to `low` for `rest` minutes, then
+    /// a close at $2.52 on `last` dollars.
+    fn flag_day(low: f64, rest: usize, last: f64) -> Vec<(f64, f64)> {
+        let mut v = vec![(2.0, 5_000.0); 20];
+        v.extend((1..=5).map(|k| (2.0 + 0.1 * k as f64, 40_000.0)));
+        v.extend((0..rest).map(|k| (if k == rest / 2 { low } else { 2.45 }, 10_000.0)));
+        v.push((2.52, last));
+        v
     }
 
     /// Runs `(price, dollars)` a minute from 04:00, one print each; the fires.
@@ -512,6 +646,28 @@ mod tests {
         let w = bursts(&burst_day(120, &up));
         assert_eq!(w.len(), 1, "{w:?}");
         assert_eq!((w[0].end, w[0].minutes), (123, 3));
+    }
+
+    #[test]
+    fn a_flag_fires_on_the_first_close_over_it_with_volume() {
+        let w = only(&flag_day(2.40, 6, 20_000.0), Rule::Flag);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert_eq!((w[0].end, w[0].minutes), (32, 6));
+        assert!((w[0].rise - 0.25).abs() < 1e-9 && (w[0].dip - 0.2).abs() < 1e-9);
+        assert!((w[0].volume - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_flag_needs_the_volume_a_shallow_rest_and_a_few_minutes() {
+        let silent = |v: Vec<(f64, f64)>| only(&v, Rule::Flag).is_empty();
+        assert!(silent(flag_day(2.40, 6, 12_000.0)), "break on thin volume");
+        assert!(silent(flag_day(2.25, 6, 20_000.0)), "gave half of it back");
+        assert!(silent(flag_day(2.40, 2, 20_000.0)), "no rest yet");
+        assert!(silent(flag_day(2.40, 16, 20_000.0)), "rested too long");
+        let mut small = flag_day(2.40, 6, 20_000.0);
+        small[..20].iter_mut().for_each(|x| x.0 = 2.25);
+        small.drain(20..23);
+        assert!(silent(small), "pole too small");
     }
 
     #[test]

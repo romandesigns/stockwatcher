@@ -237,6 +237,67 @@ fn a_tag_waits_30_s_and_needs_complete_inputs() {
     }
 }
 
+/// l-stack-1's pick is a card of the AI panel, with its corrected odds, and followed to its
+/// outcome; b-good-2's day file does not get it.
+#[test]
+fn a_stack_pick_is_followed_on_the_panel() {
+    let d = day_of(NaiveDate::from_ymd_opt(2026, 11, 23).unwrap()).unwrap();
+    let both = Counted {
+        ohlc: true,
+        volume: true,
+    };
+    let mut b = BGoodLive::new();
+    b.tick(d.t0 - 20 * 60 * logic::SEC);
+    b.set_inputs(Inputs {
+        date: Some(d.date),
+        ..Default::default()
+    });
+    let t = d.t0 + 3600 * logic::SEC;
+    let run = |b: &mut BGoodLive, from: i64, to: i64, px: f64| {
+        for k in (from..to).step_by(5) {
+            b.apply_trade(&trade("XLAB", t + k * logic::SEC, px, 500), both);
+            b.tick(t + k * logic::SEC);
+        }
+    };
+    run(&mut b, 0, 300, 2.0);
+    let mut n = Notice::test(NoticeKind::LStack, "XLAB");
+    (n.at_ns, n.price) = (t + 299 * logic::SEC, 2.0);
+    n.detail = Some(NoticeDetail::LStack(crate::lstack::LStackNotice {
+        lane: 'A',
+        margin: -0.8,
+        prob: 0.31,
+        nth: 1,
+        source: NoticeKind::Breakout,
+        reasons: vec![("highs", "The signal it came from", 0.4)],
+        version: crate::lstack::version(),
+    }));
+    b.record_alert(&n);
+    run(&mut b, 300, 400, 2.0);
+    let panel =
+        |b: &BGoodLive| -> serde_json::Value { serde_json::from_str(&b.panel_frame()).unwrap() };
+    let f = panel(&b);
+    let (p, odds) = (&f["top"][0], f["top"][0]["prob"].as_f64().unwrap());
+    assert_eq!(
+        (&p["symbol"], &p["state"]),
+        (&"XLAB".into(), &"open".into())
+    );
+    assert!((odds - 0.265).abs() < 0.002, "{odds}");
+    assert_eq!(p["entry"], 2.0);
+    assert_eq!(f["model"]["id"], crate::lstack::ID);
+    assert!(f["check"].is_null(), "nothing finished yet");
+    run(&mut b, 400, 460, 2.25);
+    let f = panel(&b);
+    assert_eq!(f["picks"][0]["state"], "hit");
+    assert_eq!(
+        (&f["top"][0], &f["check"]["hits"]),
+        (&serde_json::Value::Null, &1.into())
+    );
+    b.tick(d.end + 60 * logic::SEC);
+    let files = b.take_ai_work(false).day_picks;
+    let cards: Vec<usize> = files.iter().map(|f| f.2.len()).collect();
+    assert_eq!(cards, [0, 1], "b-good-2's file, then the panel's");
+}
+
 /// An alert outside `universe-v1` (stale last print, out of band) is not a B0 row.
 #[test]
 fn universe_selects_b0_rows() {

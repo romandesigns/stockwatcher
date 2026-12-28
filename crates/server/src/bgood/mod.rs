@@ -484,6 +484,8 @@ struct SymLive {
     buckets: Vec<(u8, u64, u64, f64)>,
     /// The AI loop's open candidate outcomes ([`crate::ai::outcome`]), oldest first.
     tracks: Vec<Track>,
+    /// Open panel picks: the index into [`AiSide::stack`] and the outcome so far.
+    picks: Vec<(usize, crate::ai::outcome::Outcome)>,
 }
 
 /// One screened b-good-2 candidate waiting for its 30-minute outcome (the AI loop's training
@@ -531,13 +533,20 @@ impl Track {
     }
 }
 
+/// A picks file: its directory, date and cards.
+pub type DayPicks = (
+    fn(&std::path::Path) -> std::path::PathBuf,
+    String,
+    Vec<crate::ai::panel::PickCard>,
+);
+
 /// What the AI panel left for the market after a tick ([`BGoodLive::take_ai_work`]).
 #[derive(Default)]
 pub struct AiWork {
     /// Encoded training rows by date ([`crate::ai::rows::Writer`]).
     pub rows: Vec<(String, Vec<u8>)>,
-    /// A day's picks file to write ([`crate::ai::panel::write_day`]).
-    pub day_picks: Option<(String, Vec<crate::ai::panel::PickCard>)>,
+    /// A day's picks files to write ([`crate::ai::panel::write_day`]).
+    pub day_picks: Vec<DayPicks>,
     /// The track record to (re)load, before this date.
     pub history_wanted: Option<String>,
     /// A changed `ai.panel` frame.
@@ -552,6 +561,7 @@ impl SymLive {
             last_ohlc: None,
             buckets: Vec::new(),
             tracks: Vec::new(),
+            picks: Vec::new(),
         }
     }
 }
@@ -629,15 +639,17 @@ pub struct BGoodLive {
 
 #[derive(Default)]
 struct AiSide {
+    /// l-stack-1's picks today: what the panel shows.
+    stack: Vec<crate::ai::panel::PickCard>,
+    /// b-good-2's, for the nightly loop's drift check only.
     cards: Vec<crate::ai::panel::PickCard>,
     rows: Vec<(String, Vec<u8>)>,
-    day_picks: Option<(String, Vec<crate::ai::panel::PickCard>)>,
+    day_picks: Vec<DayPicks>,
     picks_written: Option<NaiveDate>,
     history: Arc<crate::ai::panel::History>,
     history_for: Option<NaiveDate>,
     history_wanted: Option<String>,
     dirty: bool,
-    generation: u64,
 }
 
 impl AiSide {
@@ -754,6 +766,7 @@ impl BGoodLive {
         self.inputs_late = false;
         self.wait_since = None;
         self.ai.cards.clear();
+        self.ai.stack.clear();
         self.ai.dirty = true;
         if self.ai.history_for != Some(date) {
             self.ai.history_for = Some(date);
@@ -869,6 +882,10 @@ impl BGoodLive {
     /// the HALT add-on). A B0-kind one inside `universe-v1` at its decision instant becomes a row
     /// of the day's alert context and a b-good-1 tag due 30 s later.
     pub fn record_alert(&mut self, n: &Notice) {
+        if let Some(NoticeDetail::LStack(d)) = &n.detail {
+            self.panel_pick(n, d);
+            return;
+        }
         let Some(kc) = logic::kind_code(n.kind.as_str()) else {
             return;
         };
@@ -993,9 +1010,8 @@ impl BGoodLive {
         let m2 = model2();
         let nan_facts = DayFacts::default();
         let mut cands: Vec<(Arc<str>, f32, f64)> = Vec::new();
-        // The AI panel's side updates (`crate::ai`): card outcomes and per-minute sparkline points.
-        let mut card_out: Vec<(usize, crate::ai::outcome::Outcome, f32)> = Vec::new();
-        let mut card_px: Vec<(usize, f32)> = Vec::new();
+        // The loop's side updates (`crate::ai`): b-good-2's card outcomes.
+        let mut card_out: Vec<(usize, crate::ai::outcome::Outcome)> = Vec::new();
         for (k, sym) in self.syms.iter_mut() {
             let bar = match sym.open.first() {
                 Some((bs, _)) if *bs == s => Some(sym.open.remove(0).1),
@@ -1023,10 +1039,7 @@ impl BGoodLive {
                     let t = &mut sym.tracks[i];
                     let done = t.out.step(s, bb.as_ref(), px_now) || t.out.resolved();
                     if let Some(c) = t.card {
-                        card_out.push((c, t.out, px_now));
-                        if s % 4 == 3 && !done {
-                            card_px.push((c, px_now));
-                        }
+                        card_out.push((c, t.out));
                     }
                     if done {
                         let t = sym.tracks.remove(i);
@@ -1035,6 +1048,23 @@ impl BGoodLive {
                         i += 1;
                     }
                 }
+            }
+            if !sym.picks.is_empty() {
+                let px_now = sym.feat.px();
+                sym.picks.retain_mut(|(c, out)| {
+                    let done = out.step(s, bb.as_ref(), px_now) || out.resolved();
+                    if let Some(card) = self.ai.stack.get_mut(*c) {
+                        card.outcome = *out;
+                        if px_now.is_finite() {
+                            card.last = px_now;
+                            if s % 4 == 3 && !done {
+                                card.post.push(px_now);
+                            }
+                        }
+                        self.ai.dirty |= done || s % 4 == 3;
+                    }
+                    !done
+                });
             }
             if !minute || !logic::screen(&sym.feat, last_bar) {
                 continue;
@@ -1067,21 +1097,9 @@ impl BGoodLive {
                 cands.push((k.clone(), m, sym.feat.px() as f64));
             }
         }
-        for (c, o, px) in card_out {
+        for (c, o) in card_out {
             if let Some(card) = self.ai.cards.get_mut(c) {
-                if o.state != card.outcome.state {
-                    self.ai.dirty = true;
-                }
                 card.outcome = o;
-                if px.is_finite() {
-                    card.last = px;
-                }
-            }
-        }
-        for (c, px) in card_px {
-            if let Some(card) = self.ai.cards.get_mut(c) {
-                card.post.push(px);
-                self.ai.dirty = true;
             }
         }
         // Tags due at this slot take its features now (the state is exactly at `s`).
@@ -1122,7 +1140,7 @@ impl BGoodLive {
             };
             tracing::info!(symbol = %k, t_ns = ns, price = px, margin = m, nth = detail.nth, sent = may, "b-good-2: pick");
             let sent = may && self.notices.len() < MAX_NOTICES;
-            self.ai_card(&k, ns, m, px, detail.nth, sent, &m2, s);
+            self.ai_card(&k, ns, m, px, detail.nth, sent, &m2);
             if !may || self.notices.len() >= MAX_NOTICES {
                 continue;
             }
@@ -1144,8 +1162,56 @@ impl BGoodLive {
         }
     }
 
-    /// A pick's card for the AI panel (`crate::ai::panel`): its candidate's track, the model's
-    /// own reasons and the sparkline lead-in. Side data only.
+    /// l-stack-1's pick `n` becomes a card of the AI panel: its odds, the stock's facts and price
+    /// path from the bars kept here, and its outcome from 30 s on. Side data only.
+    fn panel_pick(&mut self, n: &Notice, d: &crate::lstack::LStackNotice) {
+        let Some(day) = self.day else { return };
+        let a = n.at_ns.max(self.now);
+        if a < day.t0 || a >= day.end {
+            return;
+        }
+        let inputs = self.inputs.clone().filter(|i| i.date == Some(day.date));
+        let Some((key, sym)) = self
+            .syms
+            .get_key_value(n.symbol.as_str())
+            .map(|(k, _)| k.clone())
+            .and_then(|k| Some((k.clone(), self.syms.get_mut(&k)?)))
+        else {
+            return;
+        };
+        let facts = inputs.as_deref().and_then(|i| i.facts.get(&*key));
+        let x = sym.feat.features(
+            facts.unwrap_or(&DayFacts::default()),
+            inputs.as_deref().map(|i| i.tod.get(&*key)),
+        );
+        let s = logic::slot_for_ns(a, day.t0);
+        let outcome = crate::ai::outcome::Outcome::new(s, day.t0);
+        sym.picks.push((self.ai.stack.len(), outcome));
+        let px = n.price as f32;
+        self.ai.stack.push(crate::ai::panel::PickCard {
+            symbol: key,
+            ns: n.at_ns,
+            px,
+            last: px,
+            prev_close: facts.map_or(f32::NAN, |f| f.c1 as f32),
+            facts: crate::ai::panel::facts(&x),
+            margin: d.margin,
+            prob: crate::lstack::odds(d.margin),
+            nth: d.nth,
+            sent: true,
+            version: d.version.clone(),
+            reasons: d.reasons.clone(),
+            pre: (0..=crate::ai::panel::SPARK_PRE as i64)
+                .rev()
+                .map(|j| sym.feat.px_back(self.decided - 4 * j))
+                .collect(),
+            post: Vec::new(),
+            outcome,
+        });
+        self.ai.dirty = true;
+    }
+
+    /// b-good-2's own pick, for the day file the nightly loop's drift check reads. Side data only.
     #[allow(clippy::too_many_arguments)]
     fn ai_card(
         &mut self,
@@ -1156,48 +1222,37 @@ impl BGoodLive {
         nth: u32,
         sent: bool,
         m2: &XgbModel,
-        s: i64,
     ) {
         let idx = self.ai.cards.len();
-        let prev_close = self
-            .inputs_today()
-            .and_then(|i| i.facts.get(&**k))
-            .map(|f| f.c1 as f32)
-            .unwrap_or(f32::NAN);
-        let Some(sym) = self.syms.get_mut(k) else {
-            return;
-        };
-        let Some(t) = sym.tracks.iter_mut().rev().find(|t| t.ns == ns) else {
+        let Some(t) = self
+            .syms
+            .get_mut(k)
+            .and_then(|s| s.tracks.iter_mut().rev().find(|t| t.ns == ns))
+        else {
             return;
         };
         t.card = Some(idx);
-        let reasons = crate::ai::panel::reasons(m2, &t.x);
-        let pre = (0..=crate::ai::panel::SPARK_PRE as i64)
-            .rev()
-            .map(|j| sym.feat.px_back(s - 4 * j))
-            .collect();
         self.ai.cards.push(crate::ai::panel::PickCard {
             symbol: k.clone(),
             ns,
             px: px as f32,
             last: px as f32,
-            prev_close,
-            facts: crate::ai::panel::facts(&t.x),
+            prev_close: f32::NAN,
+            facts: Vec::new(),
             margin: m,
             prob: XgbModel::prob(m),
             nth,
             sent,
             version: version(m2),
-            reasons,
-            pre,
+            reasons: Vec::new(),
+            pre: Vec::new(),
             post: Vec::new(),
             outcome: t.out,
         });
-        self.ai.dirty = true;
     }
 
     /// The day's end (its last slot decided, or the roll): every open outcome closed out and
-    /// logged, and the day's picks file handed over once.
+    /// logged, and the day's picks files handed over once.
     fn ai_close_day(&mut self, date: NaiveDate) {
         for (k, sym) in self.syms.iter_mut() {
             for mut t in std::mem::take(&mut sym.tracks) {
@@ -1209,10 +1264,20 @@ impl BGoodLive {
                 }
                 self.ai.push_row(date, &t.row(k));
             }
+            for (c, mut out) in std::mem::take(&mut sym.picks) {
+                out.close_out();
+                if let Some(card) = self.ai.stack.get_mut(c) {
+                    card.outcome = out;
+                }
+            }
         }
         if self.ai.picks_written != Some(date) {
             self.ai.picks_written = Some(date);
-            self.ai.day_picks = Some((date.to_string(), self.ai.cards.clone()));
+            use crate::ai::panel::{panel_dir, picks_dir};
+            self.ai.day_picks = vec![
+                (picks_dir, date.to_string(), self.ai.cards.clone()),
+                (panel_dir, date.to_string(), self.ai.stack.clone()),
+            ];
         }
         self.ai.dirty = true;
     }
@@ -1220,12 +1285,10 @@ impl BGoodLive {
     /// The AI panel's whole frame ([`crate::ai::panel::frame`]).
     pub fn panel_frame(&self) -> String {
         crate::ai::panel::frame(
-            &self.ai.cards,
+            &self.ai.stack,
             &crate::ai::panel::FrameCtx {
                 day: self.day.map(|d| d.date.to_string()),
                 now_ns: self.now,
-                readiness: self.readiness().to_json(),
-                may_send: self.may_send(),
                 history: &self.ai.history,
             },
         )
@@ -1234,11 +1297,6 @@ impl BGoodLive {
     /// The AI panel's work for the market after a tick: rows for the writer, a finished day's
     /// picks, the track record to load, and the frame when it changed and someone listens.
     pub fn take_ai_work(&mut self, want_frame: bool) -> AiWork {
-        let g = crate::ai::registry::generation();
-        if g != self.ai.generation {
-            self.ai.generation = g;
-            self.ai.dirty = true;
-        }
         let frame = if self.ai.dirty && want_frame {
             Some(self.panel_frame())
         } else {
@@ -1247,7 +1305,7 @@ impl BGoodLive {
         self.ai.dirty = false;
         AiWork {
             rows: std::mem::take(&mut self.ai.rows),
-            day_picks: self.ai.day_picks.take(),
+            day_picks: std::mem::take(&mut self.ai.day_picks),
             history_wanted: self.ai.history_wanted.take(),
             frame,
         }

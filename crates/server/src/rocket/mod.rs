@@ -304,6 +304,10 @@ pub enum NoticeKind {
     /// burst that continues on growing volume. Facts and switches as [`NoticeKind::Waking`]'s
     /// (detector switch `fb-1`).
     FlatBurst,
+    /// fl-1 "flag break" (`crate::early_climb::waking`, owner 2026-12-28): a pole, a short rest,
+    /// the first close over it on volume. Its facts in [`NoticeDetail::Flag`]; switches as
+    /// [`NoticeKind::Waking`]'s (detector switch `fl-1`).
+    Flag,
 }
 
 impl NoticeKind {
@@ -340,10 +344,11 @@ impl NoticeKind {
             NoticeKind::EarlyClimb => "early_climb",
             NoticeKind::Waking => "waking",
             NoticeKind::FlatBurst => "flat_burst",
+            NoticeKind::Flag => "flag",
         }
     }
 
-    pub const ALL: [NoticeKind; 31] = [
+    pub const ALL: [NoticeKind; 32] = [
         NoticeKind::New,
         NoticeKind::Breakout,
         NoticeKind::Burst,
@@ -375,6 +380,7 @@ impl NoticeKind {
         NoticeKind::EarlyClimb,
         NoticeKind::Waking,
         NoticeKind::FlatBurst,
+        NoticeKind::Flag,
     ];
 }
 
@@ -432,6 +438,8 @@ pub enum NoticeDetail {
     EarlyClimb(crate::early_climb::EarlyClimbNotice),
     /// [`NoticeKind::Waking`] / [`NoticeKind::FlatBurst`]: the climb out of the flat stretch (`crate::early_climb::waking`).
     Waking(crate::early_climb::WakingNotice),
+    /// [`NoticeKind::Flag`]: the pole, the flag and the break (`crate::early_climb::waking`).
+    Flag(crate::early_climb::FlagNotice),
 }
 
 /// An exchange halt's or resumption's facts, from the trading-status feed and the stock's own

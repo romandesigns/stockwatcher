@@ -303,6 +303,9 @@ fn waking_up_is_silent_after_an_early_climb_but_never_silences_one() {
     assert_eq!(q.admit(&[], vec![n(wake, 9, 30)], |_| true).len(), 0);
     assert_eq!(q.admit(&[], vec![n(wake, 10, 30)], |_| true).len(), 1);
     let burst = NoticeKind::FlatBurst;
+    // A flag passes and leaves no trace.
+    let flag = NoticeKind::Flag;
+    assert_eq!(q.admit(&[], vec![n(flag, 10, 31)], |_| true).len(), 1);
     assert_eq!(q.admit(&[], vec![n(burst, 10, 40)], |_| true).len(), 0);
     assert_eq!(q.admit(&[], vec![n(burst, 11, 40)], |_| true).len(), 1);
     assert_eq!(q.admit(&[], vec![n(early, 11, 50)], |_| true).len(), 1);

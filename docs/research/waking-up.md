@@ -92,3 +92,36 @@ every 30 seconds at 10 times the flat volume: same catch, 15.9 % against 14.3 % 
 (31 % earlier, 17 % later), bursts in time 76 % against 77 %, 13 % -> 14 % follow-through (90 % range of
 the all-fires difference -0.4 to +3.0 points, so it may be chance), 25 new alerts a day against 28.
 Being earlier was the point, so the minute stays.
+
+## Flag break (fl-1), 2026-12-28
+
+The owner asked for flags confirmed by volume. The old `bull_flag_v0` was superseded on 2026-10-21 and
+nothing replaced it, so flags only rang by accident, through other alerts.
+
+Rule (`waking.rs` `Sym::flag`), at a one-minute close: a pole of at least 15 % within 10 minutes on
+$50K or more; 3 to 15 minutes of rest giving back at most 40 % of it; the first close over the rest's
+high; the breaking minute's dollars at least 1.5 times the rest's average minute. Once per 30 minutes.
+
+Chosen from 36 settings on 84 sessions of 2021-10..2024-06, then looked at once on the 21 sessions of
+2026-11-25..12-24:
+
+| | a day | +10 % before -5 % | -5 % first | average |
+|---|---|---|---|---|
+| 2021-2024 | 5.1 | 30.7 % | 61.9 % | -0.01 % |
+| 2026 | 14.9 | 25.3 % (90 % range 22-29 %) | | -0.39 % |
+
+Better than the other alerts' 17 %, still not an edge. 77 % of them come within 2 minutes of some other
+alert, but only 13 % within 2 minutes of a pullback trigger: what is new is that the notice says it is a
+flag. Requiring the flag's own volume to dry up scored worse (25-27 %) on 2021-2024, so it is not asked.
+The Rust rule on raw prints fired at the study's minutes for 55 of 56 on three days, plus 2 of its own.
+
+## The AI panel's model, 2026-12-28
+
+b-good-2 said 40-46 % and 17.6 % of 165 picks came true (12-17..12-24), the same as those stocks at
+other times. l-stack-1's 365 picks: 23.0 % against 14.4 %. By the panel's own outcome rule (no slippage)
+26.6 % of 384 (90 % range 22-30 %), where its raw score said 31 %.
+
+The panel now shows l-stack-1's picks with `lstack::odds`. The fit is nearly flat (slope 0.26, 90 % range
+-0.16 to 0.64): fitted on one half of the sessions and tested on the other, one flat rate did as well.
+So the odds are honest on average, and the order of the picks says little. These sessions also set the
+odds, so only days from 2026-12-29 can confirm them.

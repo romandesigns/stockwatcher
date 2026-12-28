@@ -38,6 +38,11 @@
 //! rang by +10 % without it (19 % never), 77 % with it, for about 28 more notices a day.
 //! Both demand volume that rises steadily with the candles (owner: no confirmation, no alert).
 //!
+//! fl-1 "flag break" ([`NoticeKind::Flag`], `v2.flag`; owner the same day: flags, confirmed by
+//! volume) reads the same minutes too: about 15 notices a day. A flag follows a climb that mostly
+//! rang already, so [`Quiet`] neither holds it nor counts it. No edge either: 25 % reach +10 %
+//! before -5 %.
+//!
 //! A live day not watched from 04:00 ET (a restart) sends nothing, like the other v2 detectors:
 //! the row holds the day's high, low and volume, which a restart loses.
 
@@ -68,6 +73,9 @@ pub const WAKE_VERSION: &str = "2026-12-28";
 /// The "burst from flat" rule and its version, the same way.
 pub const BURST_ID: &str = "fb-1";
 pub const BURST_VERSION: &str = "2026-12-28";
+/// The "flag break" rule and its version, the same way.
+pub const FLAG_ID: &str = "fl-1";
+pub const FLAG_VERSION: &str = "2026-12-28";
 const SEC: i64 = 1_000_000_000;
 /// A bar is decided this long after it ends, seconds (its last prints are still arriving).
 const SETTLE_S: i64 = 1;
@@ -111,6 +119,18 @@ pub struct WakingNotice {
     /// Dollars a minute in the climb over the flat stretch's.
     pub volume: f64,
     pub dollars: f64,
+    pub emitted_ns: i64,
+}
+
+/// What a "flag break" notice says ([`NoticeDetail::Flag`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlagNotice {
+    /// The pole's climb (0.22 = +22 %), the flag's minutes and the share of the pole it gave back.
+    pub pole: f64,
+    pub minutes: usize,
+    pub dip: f64,
+    /// The breaking minute's dollars over the flag's average minute.
+    pub volume: f64,
     pub emitted_ns: i64,
 }
 
@@ -304,7 +324,7 @@ impl EarlyClimb {
         self.wake(now, date, t4, complete);
     }
 
-    /// wk-1 and fb-1, once a minute: every minute that is over is decided ([`waking`]).
+    /// wk-1, fb-1 and fl-1, once a minute: every minute that is over is decided ([`waking`]).
     fn wake(&mut self, now: i64, date: NaiveDate, t4: i64, complete: bool) {
         let s = now / SEC - SETTLE_S - t4;
         if s.div_euclid(60) == self.wake_minute {
@@ -319,21 +339,22 @@ impl EarlyClimb {
             };
             let notices = &mut self.notices;
             e.wake.decide(s, |w| {
+                let (id, tag, kind) = match w.rule {
+                    waking::Rule::Wake => (WAKE_ID, "wk", NoticeKind::Waking),
+                    waking::Rule::Burst => (BURST_ID, "fb", NoticeKind::FlatBurst),
+                    waking::Rule::Flag => (FLAG_ID, "fl", NoticeKind::Flag),
+                };
                 let end = t4 + w.end * 60;
                 let sent = complete && now / SEC - end <= STALE_S && notices.len() < MAX_NOTICES;
-                tracing::info!(symbol = %key, t = end, price = w.price, rise = w.rise, minutes = w.minutes, volume = w.volume, sent, "{}: fire", if w.burst { BURST_ID } else { WAKE_ID });
+                tracing::info!(symbol = %key, t = end, price = w.price, rise = w.rise, minutes = w.minutes, volume = w.volume, sent, "{id}: fire");
                 if !sent {
                     return;
                 }
                 notices.push(Notice {
                     spread_bp: None,
                     no_quote: false,
-                    kind: if w.burst {
-                        NoticeKind::FlatBurst
-                    } else {
-                        NoticeKind::Waking
-                    },
-                    alert_id: format!("{date}-{key}-{}-{end}", if w.burst { "fb" } else { "wk" }),
+                    kind,
+                    alert_id: format!("{date}-{key}-{tag}-{end}"),
                     symbol: key.to_string(),
                     at_ns: end * SEC,
                     price: w.price,
@@ -341,13 +362,23 @@ impl EarlyClimb {
                     reasons: Vec::new(),
                     since_start_min: None,
                     exec_ns: None,
-                    detail: Some(NoticeDetail::Waking(WakingNotice {
-                        rise: w.rise,
-                        minutes: w.minutes,
-                        volume: w.volume,
-                        dollars: w.dollars,
-                        emitted_ns: now,
-                    })),
+                    detail: Some(if kind == NoticeKind::Flag {
+                        NoticeDetail::Flag(FlagNotice {
+                            pole: w.rise,
+                            minutes: w.minutes,
+                            dip: w.dip,
+                            volume: w.volume,
+                            emitted_ns: now,
+                        })
+                    } else {
+                        NoticeDetail::Waking(WakingNotice {
+                            rise: w.rise,
+                            minutes: w.minutes,
+                            volume: w.volume,
+                            dollars: w.dollars,
+                            emitted_ns: now,
+                        })
+                    }),
                 });
             });
             e.wake_queued = e.wake.pending();
@@ -388,13 +419,16 @@ pub struct Quiet {
 }
 
 impl Quiet {
-    /// Moves ec-1's, wk-1's and fb-1's notices out of `notices`, the rest kept in order.
+    /// Moves ec-1's, wk-1's, fb-1's and fl-1's notices out of `notices`, the rest kept in order.
     pub fn take(notices: &mut Vec<Notice>) -> Vec<Notice> {
         notices
             .extract_if(.., |n| {
                 matches!(
                     n.kind,
-                    NoticeKind::EarlyClimb | NoticeKind::Waking | NoticeKind::FlatBurst
+                    NoticeKind::EarlyClimb
+                        | NoticeKind::Waking
+                        | NoticeKind::FlatBurst
+                        | NoticeKind::Flag
                 )
             })
             .collect()
@@ -430,6 +464,10 @@ impl Quiet {
                     m.get(&n.symbol)
                         .is_some_and(|&t| (0..=QUIET_NS).contains(&(n.at_ns - t)))
                 };
+                // A flag is news about a climb already on screen: never held, never a ring.
+                if n.kind == NoticeKind::Flag {
+                    return true;
+                }
                 let wake = n.kind != NoticeKind::EarlyClimb;
                 if recent(&self.rang) || wake && recent(&self.early) {
                     return false;

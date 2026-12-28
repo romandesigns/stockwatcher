@@ -86,6 +86,7 @@ describe("runners notices", () => {
       ["v2.early", "modelPick"],
       ["v2.wake", "modelPick"],
       ["v2.flatburst", "modelPick"],
+      ["v2.flag", "modelPick"],
     ]);
     for (const k of RUNNERS_NOTICE_KINDS) expect(runnersNotifyKey(k) in DEFAULT_RUNNERS_NOTIFY).toBe(true);
   });

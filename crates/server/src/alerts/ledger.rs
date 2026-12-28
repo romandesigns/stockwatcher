@@ -356,6 +356,14 @@ fn decision_line(
         line["margin"] = json!(b.margin);
         line["nth"] = json!(b.nth);
     }
+    if let Some(crate::rocket::NoticeDetail::Flag(x)) = &n.detail {
+        line["detector"] = json!(crate::early_climb::FLAG_ID);
+        line["detector_version"] = json!(crate::early_climb::FLAG_VERSION);
+        line["flag"] = json!({
+            "pole": x.pole, "minutes": x.minutes, "dip": x.dip, "volume": x.volume,
+            "emitted_ns": x.emitted_ns,
+        });
+    }
     if let Some(crate::rocket::NoticeDetail::Waking(x)) = &n.detail {
         let burst = n.kind == crate::rocket::NoticeKind::FlatBurst;
         (line["detector"], line["detector_version"]) = if burst {

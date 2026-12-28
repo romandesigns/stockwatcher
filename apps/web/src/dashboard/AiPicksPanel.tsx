@@ -221,7 +221,7 @@ function Track({ panel }: { panel: AiPanelMessage }) {
               last {t.of} sessions{t.sessions < t.of ? ` (${t.sessions} so far)` : ""}
             </span>
           </h3>
-          <div className="grid grid-cols-5 gap-2.5">
+          <div className="grid auto-cols-fr grid-flow-col gap-2.5">
             {t.calib.map((c) => (
               <CalibCol key={c.lo} c={c} />
             ))}
@@ -287,7 +287,7 @@ function Header({ id, panel }: { id: string; panel: AiPanelMessage }) {
 
 /**
  * AI picks (owner, approved design 2026-12-16; C:\wavystack\outputs\stockwatcher-ai-panel\design):
- * the frozen b-good-2 model's (or its automatic successor's) top five stocks right now, ranked by
+ * the l-stack-1 model's top five stocks right now, ranked by
  * the odds it gives each of +10% before −5% within 30 minutes. Everything is computed and pushed
  * by the server (crates/server/src/ai/panel.rs); this only lays it out. Two bars on top say what
  * the AI said and what happened; a row shows its odds as a bar only. Hovering a row shows the

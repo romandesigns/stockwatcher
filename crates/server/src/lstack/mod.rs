@@ -132,6 +132,39 @@ pub fn model_b() -> &'static XgbModel {
 /// digits (`tests.rs` checks it against the embedded model).
 pub const VERSION: &str = "7e5e53ac540e";
 
+/// What the odds rest on: the 384 live picks of 2026-12-07..12-24 (18 sessions) by the panel's own
+/// outcome rule (`crate::ai::outcome`), 26.6 % of which came true (90 % range 22-30 %).
+pub const ODDS_PICKS: usize = 384;
+pub const ODDS_RATE: f32 = 0.266;
+
+/// The odds the AI panel shows for a pick: its margin on the scale of what really happened. The raw
+/// score said 31 % on average, and picks scored 0.42 did little better than picks scored 0.22, so
+/// the fitted line is nearly flat (slope 0.26, 90 % range -0.16 to 0.64). The pick rule and the
+/// ledger keep the raw score.
+pub fn odds(margin: f32) -> f32 {
+    XgbModel::prob(-0.807 + 0.264 * margin)
+}
+
+/// Reason groups over [`NAMES`]' columns ([`crate::ai::panel::attribution`]); the ids are the
+/// panel's icons.
+const REASONS: [(&str, &str, &[usize]); 5] = [
+    ("highs", "The signal it came from", &[0, 4]),
+    (
+        "momentum",
+        "Its move since the first alert",
+        &[3, 19, 20, 21, 22, 23],
+    ),
+    (
+        "history",
+        "Its alerts so far today",
+        &[
+            5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 24, 25, 26,
+        ],
+    ),
+    ("volume", "How busy the market is", &[27, 28]),
+    ("time", "Price and time of day", &[1, 2]),
+];
+
 pub fn version() -> String {
     VERSION.to_owned()
 }
@@ -147,6 +180,8 @@ pub struct LStackNotice {
     pub nth: u32,
     /// The notice it was picked from.
     pub source: NoticeKind,
+    /// Why, by the model's own attribution (the AI panel).
+    pub reasons: Vec<crate::ai::panel::Reason>,
     pub version: String,
 }
 
@@ -397,6 +432,11 @@ impl LStack {
             prob: XgbModel::prob(margin),
             nth,
             source: n.kind,
+            reasons: crate::ai::panel::attribution(
+                |x| if lane == 'B' { model_b() } else { model_a() }.margin(x),
+                x,
+                &REASONS,
+            ),
             version: version(),
         };
         let mut p = n.clone();

@@ -682,6 +682,7 @@ pub fn data_kind(kind: NoticeKind) -> &'static str {
         // wk-1 (`crate::early_climb::waking`), under the same switch.
         NoticeKind::Waking => "v2.wake",
         NoticeKind::FlatBurst => "v2.flatburst",
+        NoticeKind::Flag => "v2.flag",
     }
 }
 
@@ -1299,6 +1300,30 @@ fn panel_message(n: &Notice) -> (String, String, Value) {
                 format!("volume {volume} and building"),
             ];
             (format!("{s} · {name}{p}"), parts.join(" · "))
+        }
+        // "YMAT · Flag break · $2.71" / "+22% climb, then 6 min of rest that gave back 28% · volume
+        // 3x on the break": fl-1 (`crate::early_climb::waking`). About 1 in 4 reach +10 % before
+        // -5 %, so never called a trade.
+        (NoticeKind::Flag, Some(NoticeDetail::Flag(x))) => {
+            data["detector"] = json!(crate::early_climb::FLAG_ID);
+            data["version"] = json!(crate::early_climb::FLAG_VERSION);
+            data["gain"] = json!((x.pole * 1000.0).round() / 1000.0);
+            data["emitted_at"] = json!(x.emitted_ns / 1_000_000);
+            let volume = if x.volume >= 20.0 {
+                "20x+".to_owned()
+            } else {
+                format!("{:.1}x", x.volume)
+            };
+            let parts = [
+                format!(
+                    "{:+.0}% climb, then {} min of rest that gave back {:.0}%",
+                    x.pole * 100.0,
+                    x.minutes,
+                    x.dip * 100.0
+                ),
+                format!("volume {volume} on the break"),
+            ];
+            (format!("{s} · Flag break{p}"), parts.join(" · "))
         }
         // A notice without its facts (never expected): its name and price only.
         _ => (
@@ -2403,6 +2428,7 @@ Alert $2.41 · +5% = $2.53"
                 prob: 0.31,
                 nth: 3,
                 source: NoticeKind::SignalsTrigger,
+                reasons: Vec::new(),
                 version: "v".into(),
             })),
             NoticeKind::Waking => Some(NoticeDetail::Waking(crate::early_climb::WakingNotice {
@@ -2417,6 +2443,13 @@ Alert $2.41 · +5% = $2.53"
                 minutes: 4,
                 volume: 31.0,
                 dollars: 84_000.0,
+                emitted_ns: 1,
+            })),
+            NoticeKind::Flag => Some(NoticeDetail::Flag(crate::early_climb::FlagNotice {
+                pole: 0.22,
+                minutes: 6,
+                dip: 0.28,
+                volume: 3.04,
                 emitted_ns: 1,
             })),
             NoticeKind::EarlyClimb => Some(NoticeDetail::EarlyClimb(
@@ -2674,6 +2707,14 @@ Alert $2.41 · +5% = $2.53"
             (
                 "YMAT · Burst from flat · $2.71".into(),
                 "+5% in 4 min out of a very flat stretch · volume 20x+ and building".into()
+            )
+        );
+        assert_eq!(
+            t(NoticeKind::Flag),
+            (
+                "YMAT · Flag break · $2.71".into(),
+                "+22% climb, then 6 min of rest that gave back 28% · volume 3.0x on the break"
+                    .into()
             )
         );
         assert_eq!(
