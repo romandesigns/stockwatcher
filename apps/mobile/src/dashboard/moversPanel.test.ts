@@ -62,7 +62,7 @@ test("Top Gainers has the session picker on the sort row: shared picks and view,
   // The full-width switch is gone (owner, 2026-12-08).
   expect(panel).not.toContain("SessionSwitch");
   const picker = read("SessionPicker.tsx");
-  for (const fn of ["liveSession(", "GAINERS_PICK_SHORT[pick]", "GAINERS_PICKS.map", "onRequestClose={close}", "popoverTiming"]) expect(picker).toContain(fn);
+  for (const fn of ["liveSession(", "GAINERS_PICK_SHORT[pick]", "GAINERS_PICKS.map", "onRequestClose={close}", "springOpen(true, reducedMotion)"]) expect(picker).toContain(fn);
   // The cell is the sort track's look, 32 dp drawn + 3 dp track padding + 4 dp hit slop (46 dp);
   // each popover row 44 dp; picked = raised (no accent fill), the live dot good-green.
   expect(picker).toMatch(/hitSlop=\{4\}/);

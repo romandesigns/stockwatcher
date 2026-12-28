@@ -1,8 +1,8 @@
 import { ChartStore, type ChartMessage, type SelectedChart } from "@stockwatcher/chart-core";
-import { Icon, themed, UI, useThemeVersion } from "@stockwatcher/chart-native";
+import { Icon, PressSpring, SlidingPill, themed, UI, useThemeVersion } from "@stockwatcher/chart-native";
 import { runnersBySymbol } from "@stockwatcher/shared";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 import Svg, { Path } from "react-native-svg";
 
 import { usePressureBoard, useRocket } from "../feed/hooks";
@@ -15,6 +15,7 @@ const EVERY_MS = 1000;
 const TAB_H = 38;
 const LINE_H = 26;
 const PAD = 8;
+const GAP = 6;
 /** The words' own room, where the line stands beside them (from this tab width up). */
 const TEXT_W = 62;
 const BESIDE_MIN = 120;
@@ -28,7 +29,7 @@ const BESIDE_MIN = 120;
  * the server takes four charts a connection, which is what the panel holds, so a tab must never
  * open a fifth. The ones on screen are read from what the screen already has.
  */
-export function TickerTabs({ symbols, selected, visible, feed, bin, store, onSelect }: { symbols: readonly string[]; selected: number; /** The charts on screen: they hold their own subscription. */ visible: readonly number[]; feed: MobileFeed; bin: number; store: SelectedChart; onSelect: (i: number) => void }) {
+export function TickerTabs({ symbols, selected, visible, feed, bin, store, onSelect, reducedMotion }: { symbols: readonly string[]; selected: number; /** The charts on screen: they hold their own subscription. */ visible: readonly number[]; feed: MobileFeed; bin: number; store: SelectedChart; onSelect: (i: number) => void; reducedMotion: boolean }) {
   const board = usePressureBoard(feed.pressure);
   const rocket = useRocket(feed.rocket);
   const runners = useMemo(() => runnersBySymbol(rocket), [rocket]);
@@ -59,13 +60,19 @@ export function TickerTabs({ symbols, selected, visible, feed, bin, store, onSel
       off();
     };
   }, [store, report]);
+  const [width, setWidth] = useState(0);
   return (
-    <>
+    <View style={styles.row} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
+      {/* The tabs' own surfaces, then the raised one, which springs to the chosen tab under its words. */}
+      <View style={[StyleSheet.absoluteFill, styles.row]} pointerEvents="none">
+        {symbols.map((_, i) => <View key={i} style={styles.base} />)}
+      </View>
+      <SlidingPill index={selected} count={symbols.length} width={width} gap={GAP} reducedMotion={reducedMotion} style={styles.pill} />
       {symbols.map((s, i) => (
-        <TickerTab key={i} index={i} symbol={s} on={i === selected} view={views[s] ?? NO_TAB_VIEW} mark={s ? tabMark(s, board, runners.get(s)) : null} onSelect={onSelect} />
+        <TickerTab key={i} index={i} symbol={s} on={i === selected} view={views[s] ?? NO_TAB_VIEW} mark={s ? tabMark(s, board, runners.get(s)) : null} onSelect={onSelect} reducedMotion={reducedMotion} />
       ))}
       {symbols.map((s, i) => (s && !visible.includes(i) ? <TabFeed key={`${i}-${s}`} slot={`d${i}`} symbol={s} feed={feed} bin={bin} onView={report} /> : null))}
-    </>
+    </View>
   );
 }
 
@@ -92,7 +99,7 @@ function TabFeed({ slot, symbol, feed, bin, onView }: { slot: string; symbol: st
 
 const MARK_LABEL = { halt: ", near a halt", running: ", running" } as const;
 
-const TickerTab = memo(function TickerTab({ index, symbol, on, view, mark, onSelect }: { index: number; symbol: string; on: boolean; view: TickerTabView; mark: "halt" | "running" | null; onSelect: (i: number) => void }) {
+const TickerTab = memo(function TickerTab({ index, symbol, on, view, mark, onSelect, reducedMotion }: { index: number; symbol: string; on: boolean; view: TickerTabView; mark: "halt" | "running" | null; onSelect: (i: number) => void; reducedMotion: boolean }) {
   useThemeVersion();
   const [width, setWidth] = useState(0);
   const beside = width >= BESIDE_MIN;
@@ -101,14 +108,16 @@ const TickerTab = memo(function TickerTab({ index, symbol, on, view, mark, onSel
   const down = change.startsWith("-");
   const tone = change === "" ? UI.textFaint : down ? UI.critical : UI.good;
   return (
-    <Pressable
+    <PressSpring
+      outer={styles.slot}
+      reducedMotion={reducedMotion}
       accessibilityRole="tab"
       accessibilityState={{ selected: on }}
       accessibilityLabel={`Chart ${index + 1}: ${symbol}${change ? `, ${change} today` : ""}${mark ? MARK_LABEL[mark] : ""}`}
       onPress={() => onSelect(index)}
       hitSlop={{ top: 3, bottom: 3 }}
       onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
-      style={({ pressed }) => [styles.tab, (on || pressed) && styles.tabOn]}
+      style={styles.tab}
     >
       {/* Behind the words where the tab is narrow, beside them where there is room. */}
       {width > 0 && (
@@ -122,13 +131,16 @@ const TickerTab = memo(function TickerTab({ index, symbol, on, view, mark, onSel
         <Text numberOfLines={1} style={[styles.change, { color: tone }]}>{change || " "}</Text>
         {mark && <Icon name={mark === "halt" ? "gauge" : "flame"} color={mark === "halt" ? UI.warning : colors.flame} size={12} />}
       </View>
-    </Pressable>
+    </PressSpring>
   );
 });
 
 const styles = themed(() => StyleSheet.create({
-  tab: { flex: 1, minWidth: 0, height: TAB_H, borderRadius: 11, justifyContent: "center", paddingHorizontal: PAD, backgroundColor: UI.panel, overflow: "hidden" },
-  tabOn: { backgroundColor: UI.raised },
+  row: { flex: 1, flexDirection: "row", gap: GAP },
+  slot: { flex: 1, minWidth: 0 },
+  base: { flex: 1, borderRadius: 11, backgroundColor: UI.panel },
+  pill: { top: 0, height: TAB_H, borderRadius: 11, backgroundColor: UI.raised },
+  tab: { height: TAB_H, borderRadius: 11, justifyContent: "center", paddingHorizontal: PAD, overflow: "hidden" },
   symbol: { color: UI.textDim, fontFamily: fonts.semibold, fontSize: 12, lineHeight: 15 },
   symbolOn: { color: UI.text },
   foot: { flexDirection: "row", alignItems: "center", gap: 3, height: 14 },

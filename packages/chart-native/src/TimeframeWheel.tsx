@@ -3,7 +3,8 @@ import { type Timeframe, TIMEFRAMES, withAlpha } from "@stockwatcher/chart-core"
 import { useEffect, useRef } from "react";
 import { StyleSheet, View } from "react-native";
 import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
-import Animated, { Extrapolation, interpolate, ReduceMotion, useAnimatedStyle, useSharedValue, withTiming, type SharedValue } from "react-native-reanimated";
+import Animated, { Extrapolation, interpolate, useAnimatedStyle, useSharedValue, type SharedValue } from "react-native-reanimated";
+import { springTo } from "./motion.ts";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import { playHaptic, UI } from "./ui.tsx";
 
@@ -50,18 +51,17 @@ export function TimeframeWheel({ value, onChange, haptics = true, reducedMotion 
   const pos = useSharedValue(index);
   const start = useRef(index);
   const shown = useRef(index);
-  const timing = { duration: reducedMotion ? 0 : 160, reduceMotion: ReduceMotion.System };
 
   // Follow the value when it changes from elsewhere (a restored preference, a symbol switch).
   useEffect(() => {
     shown.current = index;
-    pos.value = withTiming(index, timing);
+    pos.value = springTo(index, reducedMotion, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [index]);
 
   const settle = (to: number) => {
     const target = Math.min(last, Math.max(0, Math.round(to)));
-    pos.value = withTiming(target, timing);
+    pos.value = springTo(target, reducedMotion, true);
     if (target !== index) onChange(TIMEFRAMES[target]!);
   };
 

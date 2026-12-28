@@ -12,16 +12,15 @@
  * the five picks with their ET ranges, the live one marked by the same green dot, the picked one on
  * the raised surface with an accent check (the one accent). Picking closes it and applies the pick;
  * tapping outside or the Android back closes it. It fades and scales from its corner on
- * popoverTiming; with reduced motion it snaps. A transparent Modal, so it draws above every panel
+ * the app's spring; with reduced motion it snaps. A transparent Modal, so it draws above every panel
  * and the back button reaches it (no native picker).
  */
-import { Icon, UI, themed, useThemeVersion } from "@stockwatcher/chart-native";
+import { Icon, UI, themed, useThemeVersion, springOpen, uiExit } from "@stockwatcher/chart-native";
 import { GAINERS_PICK_LABEL, GAINERS_PICK_SHORT, GAINERS_PICKS, gainersRange, liveSession, type GainersPick, type MoversState } from "@stockwatcher/shared";
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
 import { Modal, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
 
-import { popoverTiming } from "../motion/transitions";
 import { fonts } from "../theme";
 
 /** The popover's width and its distance from the window's edges. */
@@ -52,7 +51,7 @@ export function SessionPicker({ pick, state, onPick, reducedMotion }: { pick: Ga
       setAt({ top: y + h + 6, right });
       setShown(true);
       setOpen(true);
-      progress.set(reducedMotion ? 1 : withTiming(1, popoverTiming));
+      progress.set(springOpen(true, reducedMotion));
     });
   }, [winW, reducedMotion, progress]);
   const close = useCallback(() => {
@@ -62,9 +61,9 @@ export function SessionPicker({ pick, state, onPick, reducedMotion }: { pick: Ga
       setShown(false);
       return;
     }
-    progress.set(withTiming(0, popoverTiming));
+    progress.set(withTiming(0, uiExit));
     if (unmount.current) clearTimeout(unmount.current);
-    unmount.current = setTimeout(() => setShown(false), popoverTiming.duration);
+    unmount.current = setTimeout(() => setShown(false), uiExit.duration);
   }, [reducedMotion, progress]);
 
   const popStyle = useAnimatedStyle(() => ({ opacity: progress.get(), transform: [{ scale: 0.94 + 0.06 * progress.get() }] }));

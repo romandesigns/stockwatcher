@@ -17,17 +17,17 @@
  * `gap` is the parent's gap: a closed Collapse would still take one, so it is cancelled by a
  * negative margin and given back as padding while open.
  */
+import { springOpen } from "@stockwatcher/chart-native";
 import { useEffect, useState, type ReactNode } from "react";
 import { View } from "react-native";
-import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
+import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 
-import { collapseTiming } from "./transitions";
 
 export function Collapse({ open, reducedMotion, gap = 0, children }: { open: boolean; reducedMotion: boolean; gap?: number; children: ReactNode }) {
   const height = useSharedValue(0);
   const progress = useSharedValue(open ? 1 : 0);
   useEffect(() => {
-    progress.set(reducedMotion ? (open ? 1 : 0) : withTiming(open ? 1 : 0, collapseTiming));
+    progress.set(springOpen(open, reducedMotion));
   }, [open, reducedMotion, progress]);
   // The last open children, drawn while closing ("state from the previous render").
   const [held, setHeld] = useState<ReactNode>(open ? children : null);

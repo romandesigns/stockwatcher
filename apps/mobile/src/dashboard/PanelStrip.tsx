@@ -1,14 +1,13 @@
 import { formatSize, withAlpha, type IconName } from "@stockwatcher/chart-core";
 import { money } from "@stockwatcher/app-state";
-import { Icon, Sheet, themed, UI, useThemeVersion } from "@stockwatcher/chart-native";
+import { Icon, PressSpring, Sheet, springTo, themed, UI, uiPress, uiSpring, useThemeVersion } from "@stockwatcher/chart-native";
 import { PANEL_LABEL } from "@stockwatcher/shared";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from "react-native";
-import Animated, { useAnimatedStyle, useSharedValue, withDelay, withSequence, withTiming } from "react-native-reanimated";
+import { ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from "react-native";
+import Animated, { useAnimatedStyle, useSharedValue, withDelay, withSequence, withSpring, withTiming } from "react-native-reanimated";
 
 import { usePracticeTrades } from "../feed/hooks";
 import type { MobileFeed } from "../feed/serverFeed";
-import { collapseTiming } from "../motion/transitions";
 import { tone } from "../practice/parts";
 import { colors, fonts } from "../theme";
 import { PANEL_CARD_GAP, STRIP_CARDS, stripLayout, stripPage, type StripCard, type StripPanel } from "./panelStripModel";
@@ -117,24 +116,30 @@ const PanelCard = memo(function PanelCard({ id, icon, shown, size, count, result
   const last = id === "tape";
   const w = useSharedValue(target);
   useEffect(() => {
-    w.set(reducedMotion ? target : withTiming(target, collapseTiming));
+    w.set(springTo(target, reducedMotion, target === 0));
   }, [target, reducedMotion, w]);
   const slot = useAnimatedStyle(() => {
     const p = Math.min(1, w.get() / Math.max(1, size));
     return { width: w.get(), marginRight: last ? 0 : PANEL_CARD_GAP * p, opacity: p };
   });
   const glow = useSharedValue(0);
+  const pop = useSharedValue(0);
   const before = useRef(count);
   useEffect(() => {
     const rose = count !== null && before.current !== null && count > before.current;
     before.current = count;
-    if (rose && !reducedMotion) glow.set(withSequence(withTiming(1, { duration: 160 }), withDelay(GLOW_MS, withTiming(0, { duration: 600 }))));
-  }, [count, reducedMotion, glow]);
+    if (!rose || reducedMotion) return;
+    glow.set(withSequence(withTiming(1, { duration: 160 }), withDelay(GLOW_MS, withTiming(0, { duration: 600 }))));
+    pop.set(withSequence(withTiming(1, uiPress), withSpring(0, uiSpring)));
+  }, [count, reducedMotion, glow, pop]);
+  // The number swells and springs back as it rises.
+  const swell = useAnimatedStyle(() => ({ transform: [{ scale: 1 + pop.get() * 0.18 }] }));
   const lit = useAnimatedStyle(() => ({ opacity: glow.get() }));
   const tint = id === "rocket" ? colors.flame : id === "halt" ? UI.warning : UI.textDim;
   return (
     <Animated.View style={[styles.slot, { height: size }, slot]} pointerEvents={shown ? "auto" : "none"} accessibilityElementsHidden={!shown} importantForAccessibility={shown ? "auto" : "no-hide-descendants"}>
-      <Pressable
+      <PressSpring
+        reducedMotion={reducedMotion}
         accessibilityRole="button"
         accessibilityLabel={id === "tape" ? "Time and sales" : `${PANEL_LABEL[id]}, ${count ?? 0}${result === null ? "" : `, total ${money(result)}`}`}
         accessibilityHint="Opens the panel"
@@ -146,9 +151,9 @@ const PanelCard = memo(function PanelCard({ id, icon, shown, size, count, result
         {result !== null ? (
           <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={[styles.value, styles.result, { color: tone(result) }]}>{money(result)}</Text>
         ) : (
-          count !== null && <Text style={styles.value}>{formatSize(count)}</Text>
+          count !== null && <Animated.Text style={[styles.value, swell]}>{formatSize(count)}</Animated.Text>
         )}
-      </Pressable>
+      </PressSpring>
     </Animated.View>
   );
 });

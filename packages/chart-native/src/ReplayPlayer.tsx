@@ -39,7 +39,9 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View, type GestureResponderEvent, type LayoutChangeEvent, type StyleProp, type ViewStyle } from "react-native";
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
+import { PressSpring } from "./PressSpring.tsx";
 import { Sheet } from "./sheets.tsx";
+import { SlidingPill } from "./SlidingPill.tsx";
 import { Icon, playHaptic, UI } from "./ui.tsx";
 
 // The phone's replay controls: chart-web's ReplayPlayer for React Native, the same workflow (owner,
@@ -305,7 +307,8 @@ export function ReplayPlayer(p: ReplayPlayerProps) {
           <Text style={s.whenTime} numberOfLines={1}>{clockText}</Text>
           <Text style={[s.whenDay, !!p.offline && { color: UI.critical }]} numberOfLines={1}>{p.offline ? "Offline" : p.loadingDay ? "Loading…" : p.day ? formatDayKey(p.day) : "Set up"}</Text>
         </Pressable>
-        <Pressable
+        <PressSpring
+          reducedMotion={p.reducedMotion}
           accessibilityRole="button"
           accessibilityLabel={playing ? "Pause replay" : "Play replay"}
           accessibilityState={{ disabled: !controllable, busy: p.play.pending }}
@@ -315,7 +318,7 @@ export function ReplayPlayer(p: ReplayPlayerProps) {
           style={({ pressed }) => [s.round, { backgroundColor: UI.accent }, pressed && { opacity: 0.8 }, !controllable && s.disabled]}
         >
           <Icon name={playing ? "pause" : "play"} color={UI.accentFg} size={16} />
-        </Pressable>
+        </PressSpring>
       </View>
       <Sheet open={open} onClose={() => onOpenChange(false)} title="Replay" reducedMotion={p.reducedMotion}>
         {/* Scrolls only where it does not fit (a phone on its side). */}
@@ -356,6 +359,7 @@ function Controls(p: ReplayPlayerProps & { alerts: readonly ReplayAlert[]; span:
     { key: "next", label: `Next alert${any}`, a11y: next ? `Next alert: ${alertLabel(next, true)}` : "No later alert", dot: REPLAY_ALERT_COLOR.fast, target: next?.t ?? null, sym: scope.any ? next?.symbol : undefined },
   ];
   const speed = clock?.speed ?? 1;
+  const [speedsW, setSpeedsW] = useState(0);
   // The day and the ticker: a row of their own on the cover screen, beside the clock where there is room.
   const fields = (
     <View style={[s.fields, !cover && s.fieldsBeside]}>
@@ -386,7 +390,8 @@ function Controls(p: ReplayPlayerProps & { alerts: readonly ReplayAlert[]; span:
   return (
     <>
       <View style={s.sheetRow}>
-        <Pressable
+        <PressSpring
+          reducedMotion={p.reducedMotion}
           accessibilityRole="button"
           accessibilityLabel={playing ? "Pause replay" : "Play replay"}
           accessibilityState={{ disabled: !controllable, busy: p.play.pending }}
@@ -395,7 +400,7 @@ function Controls(p: ReplayPlayerProps & { alerts: readonly ReplayAlert[]; span:
           style={({ pressed }) => [s.play, pressed && { opacity: 0.8 }, !controllable && s.disabled]}
         >
           <Icon name={playing ? "pause" : "play"} color={UI.accentFg} size={20} />
-        </Pressable>
+        </PressSpring>
         <View style={s.grow} accessible accessibilityLabel={clock ? `${time} Eastern, ${progress}` : "Clock not started"}>
           <Text style={s.time}>{time}</Text>
           <Text style={s.progress} numberOfLines={1}>{progress}</Text>
@@ -433,7 +438,8 @@ function Controls(p: ReplayPlayerProps & { alerts: readonly ReplayAlert[]; span:
       </View>
       <View style={s.group}>
         <Text style={s.label}>Speed</Text>
-        <View style={s.speeds} accessibilityRole="radiogroup" accessibilityLabel="Replay speed">
+        <View style={s.speeds} accessibilityRole="radiogroup" accessibilityLabel="Replay speed" onLayout={(e) => setSpeedsW(e.nativeEvent.layout.width)}>
+          <SlidingPill index={REPLAY_SPEEDS.findIndex((v) => v === speed)} count={REPLAY_SPEEDS.length} width={speedsW - 6} gap={2} inset={3} reducedMotion={p.reducedMotion} style={[s.speedPill, { backgroundColor: RB.chosen }]} />
           {REPLAY_SPEEDS.map((v) => {
             const on = v === speed;
             return (
@@ -445,7 +451,7 @@ function Controls(p: ReplayPlayerProps & { alerts: readonly ReplayAlert[]; span:
                 disabled={!controllable}
                 onPress={() => !on && p.onSpeedChange(v)}
                 hitSlop={{ top: 4, bottom: 4 }}
-                style={[s.speed, on && { backgroundColor: RB.chosen }, !controllable && s.disabled]}
+                style={[s.speed, !controllable && s.disabled]}
               >
                 <Text style={[s.speedText, { color: on ? UI.text : UI.textDim }]}>{replaySpeedLabel(v)}</Text>
               </Pressable>
@@ -488,6 +494,7 @@ const s = themed(() => StyleSheet.create({
   chipText: { color: RB.secondaryText, fontFamily: SANS, fontSize: 13, flexShrink: 1 },
   speeds: { flexDirection: "row", padding: 3, gap: 2, backgroundColor: RB.control, borderRadius: 12, alignSelf: "stretch" },
   speed: { flex: 1, height: 38, alignItems: "center", justifyContent: "center", borderRadius: 9 },
+  speedPill: { top: 3, height: 38, borderRadius: 9 },
   speedText: { fontFamily: SANS_SEMI, fontSize: 13, fontVariant: ["tabular-nums"] },
   scrubber: { position: "relative" },
   empty: { borderRadius: 8, backgroundColor: RB.control, alignItems: "center", justifyContent: "center" },

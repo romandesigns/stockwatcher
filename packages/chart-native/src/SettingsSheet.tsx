@@ -2,8 +2,9 @@ import { themed, useThemeVersion } from "./liveTheme.ts";
 import { SETTINGS_NAV_ROOT, settingsBack, settingsNavReduce, type IconName } from "@stockwatcher/chart-core";
 import { useEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { AccessibilityInfo, Pressable, ScrollView, StyleSheet, Text, View, type HostInstance, type LayoutChangeEvent } from "react-native";
-import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
+import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { Sheet } from "./sheets.tsx";
+import { springTo } from "./motion.ts";
 import { Icon, UI } from "./ui.tsx";
 
 /** One section of the sheet: the phone's twin of chart-web's SettingsDialogSection. */
@@ -30,8 +31,6 @@ export interface SettingsSheetSection {
   onOpen?: () => void;
 }
 
-/** The push / pop slide: long enough to read as movement, short enough not to wait on. */
-const SLIDE_MS = 250;
 /** How far the root list drifts left under an incoming section (the iOS push's parallax). */
 const ROOT_DRIFT = 0.25;
 
@@ -70,8 +69,8 @@ const ROOT_DRIFT = 0.25;
  *   a pop. The screen not showing is hidden from accessibility and touch.
  * - There is no two-column branch here: settingsLayout(_, "phone") is
  *   always "single-column", so the phone never draws the rail.
- * - Motion: Reanimated on the UI thread, the same timing on both
- *   platforms; with reduced motion the slide is instant.
+ * - Motion: Reanimated on the UI thread, the app's spring without
+ *   its overshoot (motion.ts), the same on both platforms; with reduced motion the slide is instant.
  */
 export function SettingsSheet({ open, onClose, sections, footer, reducedMotion }: { open: boolean; onClose: () => void; sections: readonly SettingsSheetSection[]; /** Under the root list, e.g. the app's version. */ footer?: ReactNode; reducedMotion?: boolean }) {
   useThemeVersion();
@@ -98,7 +97,7 @@ export function SettingsSheet({ open, onClose, sections, footer, reducedMotion }
   const at = useSharedValue(0);
   useEffect(() => {
     const target = inSection ? 1 : 0;
-    at.value = snap.current || reducedMotion ? target : withTiming(target, { duration: SLIDE_MS, easing: Easing.out(Easing.cubic) });
+    at.value = snap.current || reducedMotion ? target : springTo(target, false, true);
     snap.current = false;
   }, [inSection, reducedMotion, at]);
   const rootStyle = useAnimatedStyle(() => ({ opacity: 1 - at.value, transform: [{ translateX: -at.value * width * ROOT_DRIFT }] }));

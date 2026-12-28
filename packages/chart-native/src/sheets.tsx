@@ -1,16 +1,21 @@
 import { themed, useChartTheme, useThemeVersion } from "./liveTheme.ts";
 import { allLevelsOn, brokerLabel, brokerOf, canAddIndicator, type ChartLayers, type ChartTheme, type FillMark, formatEtTime, formatPrice, formatSize, INDICATOR_GLYPHS, INDICATOR_PLACEMENT, INDICATOR_PRESETS, type IndicatorColorActions, indicatorInfo, indicatorLabel, indicatorMenuColor, type IndicatorSpec, LAYER_IDS, LAYER_INFO, LAYER_SWATCHES, type LayerId, MAX_OVERLAYS, MAX_PANES, type OrderPlace, type OrderSide, type OrderType, orderTypeAt, type PaperState, priceDecimals, type PriceScaleType, type ProfileWire, replaceIndicator, shownLayers, snapPrice, toggleAllLevels, toggleIndicator, toggleLayer, TRADE_SIZES, withAlpha } from "@stockwatcher/chart-core";
-import { useEffect, useState, type ReactNode } from "react";
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
+import Animated, { runOnJS, useAnimatedStyle, useSharedValue, withSpring, withTiming } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Icon, Segmented, ToolButton, UI } from "./ui.tsx";
 import { AccountBadge, BuyingPower } from "./AccountBadge.tsx";
 import { IndicatorSettings } from "./IndicatorSettings.tsx";
+import { reducedFade, uiExit, uiSpringSheet } from "./motion.ts";
+
+/** How long a sheet's size must hold before it is shown. */
+const SETTLE_MS = 50;
 
 /**
  * A bottom sheet on a dimmed backdrop. Tapping the backdrop or the system
- * back closes it. RN's Modal "slide" is the same motion on both platforms;
- * with reduced motion the host passes reducedMotion and it only fades.
+ * back closes it. It rises on the app's spring (motion.ts) and leaves
+ * quickly; with reduced motion the host passes reducedMotion and it only fades.
  * An empty `title` leaves the title row out: the content brings its own header.
  * `tall` makes it a full-height sheet (the Settings sheet): a fixed 92 %
  * height, so the backdrop still shows above it and it still reads as a
@@ -24,20 +29,80 @@ export function Sheet({ open, onClose, onBack, title, badge, children, reducedMo
   // The modal draws under Android's translucent navigation bar: pad by its real height, so the last row
   // is never under the gesture handle.
   const insets = useSafeAreaInsets();
+  // Kept up while it leaves, showing what it last held: its owner has often cleared that already.
+  const [shown, setShown] = useState(open);
+  if (open && !shown) setShown(true);
+  const held = useRef({ title, badge, children, tall });
+  if (open) held.current = { title, badge, children, tall };
+  const now = open ? { title, badge, children, tall } : held.current;
+  const { height: screen } = useWindowDimensions();
+  // Until the UI thread has the sheet's height it is well off the screen, never at 0 (in place).
+  const away = screen * 2;
+  // 0 under the screen's edge, 1 in place. It waits for its height, or it would start half way up.
+  const at = useSharedValue(0);
+  const height = useSharedValue(0);
+  const [measured, setMeasured] = useState(false);
+  // Android lays a Modal out once in a window of no height before the real one: a sheet measured
+  // there is a sliver, and would start its rise already in place. So only a layout in a window of
+  // about the screen's height counts.
+  const laid = useRef({ window: 0, sheet: 0 });
+  // And only once the size has held for a moment: the first layout can come before the content, and a
+  // sheet shown then flashed in place as an empty strip before it rose.
+  const settle = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(settle.current), []);
+  const measure = (part: Partial<{ window: number; sheet: number }>) => {
+    laid.current = { ...laid.current, ...part };
+    if (laid.current.window < screen / 2 || laid.current.sheet <= 0) return;
+    height.set(laid.current.sheet);
+    clearTimeout(settle.current);
+    settle.current = setTimeout(() => setMeasured(true), SETTLE_MS);
+  };
+  useEffect(() => {
+    if (open && measured) at.set(reducedMotion ? withTiming(1, reducedFade) : withSpring(1, uiSpringSheet));
+    if (!open && shown)
+      at.set(
+        withTiming(0, reducedMotion ? reducedFade : uiExit, (done) => {
+          "worklet";
+          if (done) runOnJS(gone)();
+        }),
+      );
+    function gone() {
+      setShown(false);
+      setMeasured(false);
+      clearTimeout(settle.current);
+      laid.current = { window: 0, sheet: 0 };
+    }
+  }, [open, shown, measured, reducedMotion, at, height]);
+  const rise = useAnimatedStyle(() => (reducedMotion ? { opacity: at.get(), transform: [{ translateY: 0 }] } : { opacity: 1, transform: [{ translateY: height.get() > 0 ? (1 - at.get()) * height.get() : away }] }));
+  const dim = useAnimatedStyle(() => ({ opacity: at.get() }));
   return (
-    <Modal visible={open} transparent animationType={reducedMotion ? "fade" : "slide"} onRequestClose={onBack ?? onClose} statusBarTranslucent navigationBarTranslucent>
-      <Pressable style={s.backdrop} onPress={onClose} accessibilityLabel="Close" accessibilityRole="button" />
-      <View style={[s.sheet, tall && s.tall, { paddingBottom: Math.max(20, insets.bottom + 14) }]} accessibilityViewIsModal>
-        <View style={s.grabber} />
-        {(!!title || !!badge) && (
-          <View style={s.titleRow}>
-            <Text style={s.title} accessibilityRole="header">
-              {title}
-            </Text>
-            {badge}
-          </View>
-        )}
-        {children}
+    <Modal visible={shown} transparent animationType="none" onRequestClose={onBack ?? onClose} statusBarTranslucent navigationBarTranslucent>
+      {/* Unseen until it is measured, by a plain style: Android can draw a frame before the animated ones
+          arrive, and the sheet flashed in place and then rose. */}
+      <View style={{ flex: 1, opacity: measured ? 1 : 0 }}>
+        {/* The dim fades where it is; only the sheet travels. */}
+        <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: UI.scrim }, dim]} pointerEvents="none" onLayout={(e) => measure({ window: e.nativeEvent.layout.height })} />
+        <Pressable style={s.backdrop} onPress={onClose} accessibilityLabel="Close" accessibilityRole="button" />
+        <Animated.View
+          style={[s.sheet, now.tall && s.tall, { paddingBottom: Math.max(20, insets.bottom + 14) }, rise]}
+          // Leaving, it takes no more taps.
+          pointerEvents={open ? "auto" : "none"}
+          accessibilityViewIsModal
+          onLayout={(e) => measure({ sheet: e.nativeEvent.layout.height })}
+        >
+          {/* Its own colour under the edge, for the moment it rises a little past its place. */}
+          <View pointerEvents="none" style={s.tail} />
+          <View style={s.grabber} />
+          {(!!now.title || !!now.badge) && (
+            <View style={s.titleRow}>
+              <Text style={s.title} accessibilityRole="header">
+                {now.title}
+              </Text>
+              {now.badge}
+            </View>
+          )}
+          {now.children}
+        </Animated.View>
       </View>
     </Modal>
   );
@@ -468,7 +533,8 @@ export function OrderTicketSheet({
 }
 
 const s = themed(() => StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: UI.scrim },
+  backdrop: { flex: 1 },
+  tail: { position: "absolute", left: 0, right: 0, bottom: -40, height: 41, backgroundColor: UI.panel },
   sheet: { backgroundColor: UI.panel, borderTopLeftRadius: 16, borderTopRightRadius: 16, paddingHorizontal: 16, paddingTop: 8, paddingBottom: 28, maxHeight: "75%" },
   tall: { height: "92%", maxHeight: "92%" },
   grabber: { alignSelf: "center", width: 36, height: 4, borderRadius: 2, backgroundColor: UI.raised, marginBottom: 10 },

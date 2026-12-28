@@ -53,7 +53,7 @@ test("Collapse animates real height (taps stay true), honours reduced motion, ke
   const src = read("../motion/Collapse.tsx");
   expect(src).not.toMatch(/LinearTransition|layout=\{/);
   expect(src).toContain("height: height.get() * progress.get()");
-  expect(src).toContain("reducedMotion ? (open ? 1 : 0) : withTiming(open ? 1 : 0, collapseTiming)");
+  expect(src).toContain("springOpen(open, reducedMotion)");
   expect(src).toContain("if (open && held !== children) setHeld(children);");
   expect(src).toContain('pointerEvents={open ? "auto" : "none"}');
   expect(src).toContain("marginBottom: -gap");

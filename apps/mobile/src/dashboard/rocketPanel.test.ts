@@ -95,9 +95,8 @@ test("each row ends its marks line with the fire-time spread chip, in status col
   // Never the accent, never a border: fills from the status tokens.
   expect(chip).not.toMatch(/UI\.accent|colors\.accent|border(Width|Color)/);
   for (const token of ["UI.warning", "colors.warningBg", "UI.critical", "colors.criticalBg", "UI.raised"]) expect(chip).toContain(token);
-  // It opens by animating its width on the motion module's timing, and snaps with reduced motion.
-  expect(chip).toContain("withTiming(open ? 1 : 0, collapseTiming)");
-  expect(chip).toContain("reducedMotion ? (open ? 1 : 0)");
+  // It opens by animating its width on the app's spring, and snaps with reduced motion.
+  expect(chip).toContain("springOpen(open, reducedMotion)");
 });
 
 test("rows draw the shared glyphs (visual, not numeric, 2026-12-06): change, fresh, progress, momentum, race", () => {

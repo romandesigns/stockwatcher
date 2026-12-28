@@ -258,7 +258,7 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
 
       {switcher && (
         <View style={styles.switcher} accessibilityRole="tablist" accessibilityLabel="Practice charts">
-          <TickerTabs symbols={shown} selected={selected} visible={visible} feed={feed} bin={bin} store={selectedChart} onSelect={select} />
+          <TickerTabs symbols={shown} selected={selected} visible={visible} feed={feed} bin={bin} store={selectedChart} onSelect={select} reducedMotion={reducedMotion} />
           {countButton}
         </View>
       )}

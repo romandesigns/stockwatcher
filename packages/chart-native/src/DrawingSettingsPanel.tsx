@@ -14,7 +14,8 @@ import {
 } from "@stockwatcher/chart-core";
 import { useEffect, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import Animated, { interpolateColor, useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
+import Animated, { interpolateColor, useAnimatedStyle, useSharedValue } from "react-native-reanimated";
+import { springTo } from "./motion.ts";
 import { DrawingToolbox } from "./DrawingToolbox.tsx";
 import type { SettingsSheetSection } from "./SettingsSheet.tsx";
 import { Icon, UI } from "./ui.tsx";
@@ -140,7 +141,7 @@ function Toggle({ on, disabled, reducedMotion }: { on: boolean; disabled?: boole
   useThemeVersion();
   const v = useSharedValue(on ? 1 : 0);
   useEffect(() => {
-    v.value = withTiming(on ? 1 : 0, { duration: reducedMotion ? 0 : 150 });
+    v.value = springTo(on ? 1 : 0, reducedMotion ?? false);
   }, [on, reducedMotion, v]);
   // Plain strings into the worklets: UI is a live proxy (liveTheme.ts), which cannot cross to the
   // UI thread; read per render, so a theme change rebuilds them.

@@ -1,10 +1,9 @@
-import { themed, Icon, UI, useThemeVersion } from "@stockwatcher/chart-native";
+import { themed, Icon, UI, useThemeVersion, springOpen } from "@stockwatcher/chart-native";
 import type { QuoteWarningView } from "@stockwatcher/shared";
 import { useEffect, useState } from "react";
 import { StyleSheet, Text } from "react-native";
-import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
+import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 
-import { collapseTiming } from "../motion/transitions";
 import { colors, fonts } from "../theme";
 
 /** The widest the chip gets (icon + "No live quote" at 10 dp): the open width's animation target. */
@@ -27,7 +26,7 @@ export function NoQuoteChip({ warning, reducedMotion, compact = false }: { warni
   const open = warning !== null;
   const progress = useSharedValue(open ? 1 : 0);
   useEffect(() => {
-    progress.set(reducedMotion ? (open ? 1 : 0) : withTiming(open ? 1 : 0, collapseTiming));
+    progress.set(springOpen(open, reducedMotion));
   }, [open, reducedMotion, progress]);
   // The last warning, drawn while the chip closes ("state from the previous render").
   const [held, setHeld] = useState<QuoteWarningView | null>(warning);

@@ -7,11 +7,9 @@
 // fallback (a short cross-fade, no movement, no gesture) is decided in one
 // place instead of per screen.
 
+import { uiSpringFirm } from "@stockwatcher/chart-native";
 import { Easing, interpolate } from "react-native-reanimated";
-import Transition, {
-  type ScreenStyleInterpolator,
-  type TransitionSpec,
-} from "react-native-screen-transitions";
+import type { ScreenStyleInterpolator, TransitionSpec } from "react-native-screen-transitions";
 import type { BottomTabNavigationOptions } from "@react-navigation/bottom-tabs";
 import type { BlankStackNavigationOptions } from "react-native-screen-transitions/react-navigation";
 
@@ -24,16 +22,10 @@ export type TabMotionSpec = Pick<BottomTabNavigationOptions, "animation">;
 
 // --- timing ----------------------------------------------------------------
 
-const navSpring: TransitionSpec = {
-  open: Transition.Specs.DefaultSpec,
-  close: Transition.Specs.DefaultSpec,
-};
-
-/**
- * In-screen open/close of a card or section (Collapse): its real height and opacity. Matches the
- * web's 300 ms ease-out (Reveal), so a panel appearing reads the same on both.
- */
-export const collapseTiming = { duration: 300, easing: Easing.out(Easing.cubic) };
+// The app's spring (chart-native motion.ts: uiSpring, uiSpringFirm, uiExit) is the one curve for
+// anything that moves. Inside a screen it is used by name from there; screens travel on its firm
+// member, because passing the end would show the page under the edge.
+const navSpring: TransitionSpec = { open: uiSpringFirm, close: uiSpringFirm };
 
 /**
  * The open chart modal switching to another ticker (a notification tapped while it shows one,
@@ -41,13 +33,6 @@ export const collapseTiming = { duration: 300, easing: Easing.out(Easing.cubic) 
  * and the new one fades in over the page background. Short, because the modal itself does not move.
  */
 export const chartSwapTiming = { duration: 160, easing: Easing.out(Easing.cubic) };
-
-/**
- * A popover opening from (and closing back into) the control it is anchored to: a short fade and a
- * slight scale from its anchored corner. The web's shadcn popover does the same in 100-150 ms.
- * Reduced motion: it appears and goes at once.
- */
-export const popoverTiming = { duration: 140, easing: Easing.out(Easing.cubic) };
 
 const fadeTiming: TransitionSpec = {
   open: { duration: 180 },
