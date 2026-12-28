@@ -38,23 +38,22 @@ import {
 } from "@stockwatcher/chart-core";
 import { useEffect, useMemo, useState } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View, type GestureResponderEvent, type LayoutChangeEvent, type StyleProp, type ViewStyle } from "react-native";
-import Animated, { Easing, FadeIn, useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
+import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
 import { Sheet } from "./sheets.tsx";
 import { Icon, playHaptic, UI } from "./ui.tsx";
 
 // The phone's replay controls: chart-web's ReplayPlayer for React Native, the same workflow (owner,
 // 2026-12-28: "reproduce the same workflow for the replay playback implemented on the web/desktop"),
-// from the same chart-core maths (replayBar.ts). One slim row holds one of two things:
+// from the same chart-core maths (replayBar.ts), in two parts:
 //
-// - stopped: a quiet button with the day and the time, that opens the setup sheet;
-// - running (playing or paused): play/pause (the accent), stop, and the day, the clock and the
-//   day's progress, which is one button that opens the same sheet.
+// - in the page's header, as on the web: the day and the time (one button, which opens the sheet),
+//   play/pause (the accent) and stop. Nothing else: the day's progress is in the sheet (owner,
+//   2026-12-28, on the row under the chart that also drew it).
+// - the sheet: day (with "This stock / Whole market"), ticker, the timeline, the jumps, the speeds,
+//   and Start while stopped.
 //
-// The sheet holds everything else: day (with "This stock / Whole market"), ticker, the full
-// timeline, the jumps, the speeds, and Start while stopped. Until then the phone had a two-row bar
-// (scrubber strip, play, alert jumps, speed, more) that took the chart's height. The row sits under
-// the chart, in reach of the thumb, where the web has it in the header. Every target is at least
-// 44 dp; the timeline's tooltip shows while dragging (touch has no hover).
+// Stopped, play opens the sheet instead of resuming: Stop ends a practice, Pause only holds it.
+// Every target is at least 44 dp; the timeline's tooltip shows while dragging (touch has no hover).
 
 // The app embeds Geist (apps/mobile theme.ts `fonts`, the expo-font plugin's names); no mono face
 // is embedded, so the clock uses the platform's monospace with tabular figures.
@@ -106,7 +105,9 @@ export interface ReplayPlayerProps {
   onStop: () => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** The row's width in dp; the sheet's labels and ticks follow it (< 600 the cover screen's). */
+  /** The connection is down: said on the day button, in words. */
+  offline?: string | null;
+  /** The screen's width in dp: seconds on the clock where there is room, and the sheet's labels and ticks follow it (< 600 the cover screen's). */
   width: number;
   reducedMotion?: boolean;
   style?: StyleProp<ViewStyle>;
@@ -263,26 +264,6 @@ function Scrubber({
   );
 }
 
-/** The player's progress: the day as a thin line in its three session colours, the played part in the accent, the alerts above. */
-function ProgressLine({ segments, dots, frac }: { segments: readonly ScrubberSegment[]; dots: readonly AlertDot[]; frac: number | null }) {
-  useThemeVersion();
-  const pct = (f: number) => `${f * 100}%` as const;
-  return (
-    <View style={s.progressLine} pointerEvents="none" importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
-      <View style={s.lineTrack}>
-        {segments.map((seg) => (
-          <View key={seg.kind} style={{ flex: seg.to - seg.from, backgroundColor: RB.line[seg.kind] }} />
-        ))}
-      </View>
-      {frac !== null && <View style={[s.linePlayed, { width: pct(frac) }]} />}
-      {dots.map((d) => (
-        <View key={`${d.alert.symbol}-${d.alert.kind}-${d.alert.t}`} style={[s.lineDot, { left: pct(d.frac), backgroundColor: REPLAY_ALERT_COLOR[d.alert.kind] }]} />
-      ))}
-      {frac !== null && <View style={[s.lineHead, { left: pct(frac) }]} />}
-    </View>
-  );
-}
-
 /** A jump of the sheet. `dot`: the session it lands in, or an alert's colour. */
 function Chip({ label, a11y, dot, disabled, onPress, inline }: { label: string; a11y: string; dot: string; disabled: boolean; onPress: () => void; inline: boolean }) {
   useThemeVersion();
@@ -313,64 +294,47 @@ export function ReplayPlayer(p: ReplayPlayerProps) {
   const segments = useMemo(() => scrubberSegments(bands), [bands]);
   const dots = useMemo(() => (span ? alertDots(alertsForSymbol(alerts, symbol), span) : []), [alerts, symbol, span]);
   const time = clock ? formatEtTime(clock.now, true) : "--:--:--";
-  const entering = p.reducedMotion ? undefined : FadeIn.duration(180);
+  // The header has room for the seconds from here up; the sheet always shows them.
+  const clockText = clock ? (p.width >= SECONDS_MIN ? time : formatEtTime(clock.now)) : "--:--";
 
   return (
     <>
-      {stopped ? (
-        <Animated.View key="stopped" entering={entering} style={p.style}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Replay stopped${p.dayLabel ? `, ${p.dayLabel}` : ""}, ${time} Eastern. Set up practice`}
-            onPress={() => onOpenChange(true)}
-            style={({ pressed }) => [s.row, s.setup, pressed && { backgroundColor: UI.row }]}
-          >
-            <Icon name="replay" color={UI.textDim} size={16} />
-            {p.loadingDay ? (
-              <Text style={s.setupText}>Loading {p.loadingDay}…</Text>
-            ) : (
-              <>
-                <Text style={s.setupText}>{p.dayLabel ?? "Set up practice"}</Text>
-                {clock && <Text style={s.setupTime}>{formatEtTime(clock.now)}</Text>}
-              </>
-            )}
-          </Pressable>
-        </Animated.View>
-      ) : (
-        <Animated.View key="player" entering={entering} style={[s.row, s.player, p.style]}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={playing ? "Pause replay" : "Play replay"}
-            accessibilityState={{ disabled: !controllable, busy: p.play.pending }}
-            disabled={!controllable}
-            onPress={p.onPlayPause}
-            style={({ pressed }) => [s.round, { backgroundColor: UI.accent }, pressed && { opacity: 0.8 }, !controllable && s.disabled]}
-          >
-            <Icon name={playing ? "pause" : "play"} color={UI.accentFg} size={18} />
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Stop practice"
-            accessibilityState={{ disabled: !controllable }}
-            disabled={!controllable}
-            onPress={p.onStop}
-            style={({ pressed }) => [s.round, pressed && { backgroundColor: UI.row }, !controllable && s.disabled]}
-          >
-            <Icon name="stop" color={UI.textDim} size={18} />
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Replay controls: ${p.dayLabel ?? "no day"}, ${time} Eastern`}
-            accessibilityState={{ expanded: open }}
-            onPress={() => onOpenChange(true)}
-            style={({ pressed }) => [s.info, pressed && { backgroundColor: UI.row }]}
-          >
-            <Text style={s.infoDay} numberOfLines={1}>{p.loadingDay ? `Loading ${p.loadingDay}…` : p.day ? formatDayKey(p.day) : "—"}</Text>
-            <Text style={s.infoTime} numberOfLines={1}>{time}</Text>
-            <ProgressLine segments={segments} dots={dots} frac={span && clock ? scrubberFraction(span, clock.now) : null} />
-          </Pressable>
-        </Animated.View>
-      )}
+      <View style={[s.header, p.style]}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${p.offline ? `Connection ${p.offline}. ` : ""}Replay ${stopped ? "stopped" : playing ? "playing" : "paused"}${p.dayLabel ? `, ${p.dayLabel}` : ""}, ${time} Eastern. Day, ticker and speed`}
+          accessibilityState={{ expanded: open }}
+          onPress={() => onOpenChange(true)}
+          hitSlop={HIT}
+          style={({ pressed }) => [s.when, pressed && { backgroundColor: UI.row }]}
+        >
+          <Text style={s.whenTime} numberOfLines={1}>{clockText}</Text>
+          <Text style={[s.whenDay, !!p.offline && { color: UI.critical }]} numberOfLines={1}>{p.offline ? "Offline" : p.loadingDay ? "Loading…" : p.day ? formatDayKey(p.day) : "Set up"}</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={stopped ? "Set up practice" : playing ? "Pause replay" : "Play replay"}
+          accessibilityState={{ disabled: !controllable, busy: p.play.pending }}
+          disabled={!controllable}
+          onPress={stopped ? () => onOpenChange(true) : p.onPlayPause}
+          hitSlop={HIT}
+          style={({ pressed }) => [s.round, { backgroundColor: UI.accent }, pressed && { opacity: 0.8 }, !controllable && s.disabled]}
+        >
+          <Icon name={playing ? "pause" : "play"} color={UI.accentFg} size={16} />
+        </Pressable>
+        {/* It keeps its place while stopped, so the header never shifts under a thumb. */}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Stop practice"
+          accessibilityState={{ disabled: !controllable || stopped }}
+          disabled={!controllable || stopped}
+          onPress={p.onStop}
+          hitSlop={HIT}
+          style={({ pressed }) => [s.round, { backgroundColor: pressed ? UI.row : UI.panel }, (!controllable || stopped) && s.disabled]}
+        >
+          <Icon name="stop" color={UI.text} size={16} />
+        </Pressable>
+      </View>
       <Sheet open={open} onClose={() => onOpenChange(false)} title={stopped ? "Set up practice" : "Replay"} reducedMotion={p.reducedMotion}>
         {/* Scrolls only where it does not fit (a phone on its side). */}
         <ScrollView style={s.sheetScroll} contentContainerStyle={[s.sheetBody, cover && s.sheetBodyCover]} showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} alwaysBounceVertical={false}>
@@ -397,6 +361,10 @@ export function ReplayPlayer(p: ReplayPlayerProps) {
     </>
   );
 }
+/** The header's 36 dp buttons, padded to 44. */
+const HIT = 4;
+/** From this screen width (dp) the header's clock shows its seconds. */
+const SECONDS_MIN = 390;
 const NO_ALERTS: readonly ReplayAlert[] = [];
 
 /** What the sheet holds, in the web dialog's order. Mounted (and computed) only while it is open. */
@@ -527,20 +495,11 @@ function Controls(p: ReplayPlayerProps & { alerts: readonly ReplayAlert[]; span:
 }
 
 const s = themed(() => StyleSheet.create({
-  row: { height: 48, borderRadius: 24, backgroundColor: UI.panel, flexDirection: "row", alignItems: "center" },
-  player: { padding: 2, gap: 2 },
-  setup: { justifyContent: "center", gap: 8, paddingHorizontal: 16 },
-  setupText: { color: UI.text, fontFamily: SANS_SEMI, fontSize: 13 },
-  setupTime: { color: UI.textDim, fontFamily: MONO, fontSize: 13, fontVariant: ["tabular-nums"] },
-  round: { width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center" },
-  info: { flex: 1, minWidth: 0, height: 44, borderRadius: 22, flexDirection: "row", alignItems: "center", gap: 10, paddingLeft: 6, paddingRight: 16 },
-  infoDay: { color: UI.textDim, fontFamily: SANS_SEMI, fontSize: 12 },
-  infoTime: { color: UI.text, fontFamily: MONO, fontWeight: "600", fontSize: 14, fontVariant: ["tabular-nums"] },
-  progressLine: { flex: 1, minWidth: 0, height: 16 },
-  lineTrack: { position: "absolute", left: 0, right: 0, top: 6, height: 4, borderRadius: 2, overflow: "hidden", flexDirection: "row", gap: 1 },
-  linePlayed: { position: "absolute", left: 0, top: 6, height: 4, borderTopLeftRadius: 2, borderBottomLeftRadius: 2, backgroundColor: UI.accent },
-  lineDot: { position: "absolute", top: 0, width: 4, height: 4, marginLeft: -2, borderRadius: 2 },
-  lineHead: { position: "absolute", top: 2, width: 3, height: 12, marginLeft: -1.5, borderRadius: 1.5, backgroundColor: UI.text },
+  header: { flexDirection: "row", alignItems: "center", gap: 8 },
+  when: { minWidth: 52, height: 36, borderRadius: 12, paddingHorizontal: 8, alignItems: "center", justifyContent: "center", backgroundColor: UI.panel },
+  whenTime: { color: UI.text, fontFamily: SANS_SEMI, fontSize: 13, lineHeight: 16, fontVariant: ["tabular-nums"] },
+  whenDay: { color: UI.textDim, fontFamily: SANS, fontSize: 10, lineHeight: 12 },
+  round: { width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center" },
   sheetScroll: { flexGrow: 0, flexShrink: 1 },
   sheetBody: { gap: 18, paddingTop: 4 },
   sheetBodyCover: { gap: 12 },

@@ -32,6 +32,7 @@ import { useReplayPlay } from "../feed/useReplayPlay";
 import { useReducedMotion } from "../motion/useReducedMotion";
 import { usePracticeToasts } from "../notifications/practiceToasts";
 import { PracticeChart } from "../practice/PracticeChart";
+import { TickerTabs } from "../practice/TickerTabs";
 import { usePracticeTrading } from "../practice/usePracticeTrading";
 import { useReplayStopped } from "../practice/useReplayStopped";
 import { useSelectedChart } from "../practice/selectedChart";
@@ -65,11 +66,8 @@ const PANELS_BESIDE_MIN = 1000;
 const ROOM_CHART_FIRST = 1;
 const ROOM_BESIDE = 2;
 /**
- * Under this window width the header is compact. Its full row (ticker, price, change, star, the
- * tape button, the charts count, the gear) needs about 420 dp, so on the Fold's cover screen (322 dp
- * at the emulator's 968 px) and a 390 dp phone it was cut off at the right edge (backlog B6,
- * 2026-11-30). Compact: the change sits under the price, the gaps tighten, and the gear goes (the
- * tab bar's Settings, right below, opens the same sheet).
+ * Under this window width the change sits under the price and the gaps tighten, so the ticker, the
+ * star and the replay's three controls fit the Fold's cover screen (322 dp at the emulator's 968 px).
  */
 const HEADER_COMPACT_MAX = 440;
 const COUNTS = [1, 2, 3, 4] as const;
@@ -154,10 +152,10 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
   const searchOpen = useApp((s) => s.searchOpen);
   const recents = useApp((s) => s.searchRecents);
   const tapeOpen = useApp((s) => s.tapeOpen);
+  const bin = useApp((s) => s.bin);
   const reducedMotion = useReducedMotion();
   const { trading, confirm } = usePracticeTrading(usePaperTrading(feed), reducedMotion);
 
-  // The Fold's cover screen or unfolded: the replay sheet picks its artboard from this width.
   const { width: windowWidth } = useWindowDimensions();
   const panelsBeside = windowWidth >= PANELS_BESIDE_MIN;
   const compact = windowWidth < HEADER_COMPACT_MAX;
@@ -209,27 +207,42 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
     <View style={[styles.screen, { paddingTop: insets.top + 4, paddingBottom: 4 }]}>
       <View style={[styles.header, compact && styles.headerCompact]}>
         <SelectedQuote store={selectedChart} compact={compact} onSearch={() => app.setSearchOpen(true)} />
-        {/* Time and sales. */}
-        <Pressable accessibilityRole="button" accessibilityLabel="Time and sales" accessibilityState={{ expanded: tapeOpen }} onPress={() => app.setTapeOpen(true)} hitSlop={6} style={({ pressed }) => [styles.tapeButton, (pressed || tapeOpen) && { backgroundColor: colors.bgRow }]}>
-          <Icon name="menu" color={colors.textDim} size={15} />
-        </Pressable>
-        {!compact && !switcher && countButton}
-        {/* No "Practice" label (owner, 2026-12-28): the tab bar already says which page this is. The
-            chip is for what it does not say: the connection is down, or this market is live. */}
-        {(offline || live) && (
-          <View
-            style={[styles.chip, compact && styles.chipCompact, { backgroundColor: offline ? colors.criticalBg : colors.goodBg }]}
-            accessible
-            accessibilityRole="image"
-            accessibilityLabel={offline ? `Connection ${status}` : "Live market, simulated trading"}
-          >
-            {offline ? <Text style={[styles.chipText, { color: colors.critical }]}>{status}</Text> : <Icon name="live" color={colors.good} size={15} />}
-          </View>
+        {/* The replay's day, play and stop (owner, 2026-12-28), as in the web's header. The tab bar
+            says which page this is, so nothing here repeats "Practice". */}
+        <PracticeReplay
+          store={selectedChart}
+          feed={feed}
+          width={windowWidth}
+          offline={offline ? status : null}
+          picking={searchOpen || daysOpen}
+          // The ticker search sheet; its pick loads into the selected chart.
+          onTickerPress={() => app.setSearchOpen(true)}
+          day={replayDay}
+          dayLabel={replayDay ? (dayOptions.find((d) => d.value === replayDay)?.label ?? formatDayKey(replayDay)) : null}
+          loadingDay={loadingDay ? formatDayKey(loadingDay) : null}
+          onDayPress={
+            canPickDay
+              ? () => {
+                  replayDays.refresh();
+                  app.setDaysOpen(true);
+                }
+              : undefined
+          }
+          alerts={replayAlerts}
+          // An "any ticker" alert jump: that ticker loads into the selected chart, as a search pick would.
+          onOpenTicker={pick}
+          reducedMotion={reducedMotion}
+          style={styles.replay}
+        />
+        {/* A wide screen has room for the rest; a phone has time and sales among the panel cards and
+            Settings in the tab bar. */}
+        {panelsBeside && (
+          <Pressable accessibilityRole="button" accessibilityLabel="Time and sales" accessibilityState={{ expanded: tapeOpen }} onPress={() => app.setTapeOpen(true)} hitSlop={6} style={({ pressed }) => [styles.roundButton, (pressed || tapeOpen) && { backgroundColor: colors.bgRow }]}>
+            <Icon name="menu" color={colors.textDim} size={15} />
+          </Pressable>
         )}
-        {/* Settings (owner request 2026-10-18), at the header's right edge as on the web: the search button's
-            round 32 pt chip, neutral, raised while its sheet is open. Not in the compact header: the tab
-            bar's Settings sits right below it. */}
-        {!compact && (
+        {!switcher && countButton}
+        {panelsBeside && (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Settings"
@@ -245,21 +258,7 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
 
       {switcher && (
         <View style={styles.switcher} accessibilityRole="tablist" accessibilityLabel="Practice charts">
-          {shown.map((s, i) => {
-            const on = i === selected;
-            return (
-              <Pressable
-                key={i}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: on }}
-                accessibilityLabel={`Chart ${i + 1}: ${s}`}
-                onPress={() => select(i)}
-                style={({ pressed }) => [styles.segment, (on || pressed) && styles.segmentOn]}
-              >
-                <Text numberOfLines={1} style={[styles.segmentText, on && styles.segmentTextOn]}>{s || `Chart ${i + 1}`}</Text>
-              </Pressable>
-            );
-          })}
+          <TickerTabs symbols={shown} selected={selected} visible={visible} feed={feed} bin={bin} store={selectedChart} onSelect={select} />
           {/* The paperclip: link every chart to the next ticker (the web's LinkChartsToggle). */}
           <Pressable
             accessibilityRole="button"
@@ -307,34 +306,9 @@ function ChartView({ feed, token, status }: { feed: MobileFeed; token: string | 
         {panelsBeside && <PracticePanels feed={feed} token={token} onPick={pick} reducedMotion={reducedMotion} style={styles.side} />}
       </View>
 
-      {/* The replay's player, or its day button while stopped: the web's workflow (owner, 2026-12-28).
-          One for every chart: they all run on the one replay clock. */}
-      <PracticeReplay
-        store={selectedChart}
-        feed={feed}
-        width={windowWidth - 2 * SCREEN_PAD}
-        picking={searchOpen || daysOpen}
-        // The ticker search sheet; its pick loads into the selected chart.
-        onTickerPress={() => app.setSearchOpen(true)}
-        day={replayDay}
-        dayLabel={replayDay ? (dayOptions.find((d) => d.value === replayDay)?.label ?? formatDayKey(replayDay)) : null}
-        loadingDay={loadingDay ? formatDayKey(loadingDay) : null}
-        onDayPress={
-          canPickDay
-            ? () => {
-                replayDays.refresh();
-                app.setDaysOpen(true);
-              }
-            : undefined
-        }
-        alerts={replayAlerts}
-        // An "any ticker" alert jump: that ticker loads into the selected chart, as a search pick would.
-        onOpenTicker={pick}
-        reducedMotion={reducedMotion}
-      />
       {/* The dashboard's cards (beside the charts from PANELS_BESIDE_MIN): on a phone a strip with a
           card per panel, each opening its own sheet, in reach of the thumb. */}
-      {!panelsBeside && <PanelStrip feed={feed} token={token} onPick={pick} reducedMotion={reducedMotion} />}
+      {!panelsBeside && <PanelStrip feed={feed} token={token} onPick={pick} onTape={() => app.setTapeOpen(true)} reducedMotion={reducedMotion} />}
       <TickerSearchSheet
         open={searchOpen}
         onClose={() => app.setSearchOpen(false)}
@@ -480,22 +454,15 @@ const styles = themed(() => StyleSheet.create({
   quote: { flexDirection: "row", alignItems: "center", gap: 8 },
   quoteStacked: { gap: 0 },
   tickerButton: { flexDirection: "row", alignItems: "center", gap: 4 },
-  tapeButton: { marginLeft: "auto", width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: colors.bgPanel },
+  replay: { marginLeft: "auto" },
   roundButton: { width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: colors.bgPanel },
   countButton: { flexDirection: "row", alignItems: "center", gap: 4, height: 32, borderRadius: 16, paddingHorizontal: 10, backgroundColor: colors.bgPanel },
   countText: { color: colors.textDim, fontSize: 12, fontVariant: ["tabular-nums"] },
   symbol: { color: colors.text, fontFamily: fonts.semibold, fontSize: 16 },
   price: { color: colors.text, fontSize: 16, fontVariant: ["tabular-nums"] },
   change: { fontSize: 11, fontVariant: ["tabular-nums"] },
-  chip: { flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: colors.bgPanel, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4, alignSelf: "center" },
-  chipCompact: { paddingHorizontal: 8 },
-  chipText: { color: colors.textDim, fontSize: 11, fontWeight: "500" },
-  // The chart switcher: a segmented row (raised segment = selected), then the paperclip and the count.
+  // The chart tabs (practice/TickerTabs; the raised one is selected), then the paperclip and the count.
   switcher: { flexDirection: "row", alignItems: "center", gap: 6 },
-  segment: { flex: 1, minWidth: 0, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center", paddingHorizontal: 8, backgroundColor: colors.bgPanel },
-  segmentOn: { backgroundColor: colors.bgRow },
-  segmentText: { color: colors.textDim, fontFamily: fonts.semibold, fontSize: 12 },
-  segmentTextOn: { color: colors.text },
   // The charts, and on a wide screen the cards beside them (about 40 % of the width, at most 380 pt).
   body: { flex: 1, flexDirection: "row", gap: SCREEN_GAP },
   charts: { flex: 1, gap: SCREEN_GAP },

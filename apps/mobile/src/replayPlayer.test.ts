@@ -12,14 +12,17 @@ const web = readFileSync(join(import.meta.dir, "../../../packages/chart-web/src/
 const row = player.slice(player.indexOf("export function ReplayPlayer"), player.indexOf("<Sheet open={open}"));
 const sheet = player.slice(player.indexOf("function Controls("), player.indexOf("const s = themed("));
 
-test("the row is one slim line: play, stop and the info button, which opens the sheet; stopped, one button", () => {
-  expect(row).toContain('accessibilityLabel={playing ? "Pause replay" : "Play replay"}');
+test("the header has the day, play and stop, and no progress; stopped, play opens the sheet", () => {
+  expect(row).toContain('stopped ? "Set up practice" : playing ? "Pause replay" : "Play replay"');
+  expect(row).toContain("onPress={stopped ? () => onOpenChange(true) : p.onPlayPause}");
   expect(row).toContain('accessibilityLabel="Stop practice"');
-  expect(row).toContain("<ProgressLine");
-  expect(row.match(/onPress=\{\(\) => onOpenChange\(true\)\}/g)).toHaveLength(2);
-  expect(player).toMatch(/\n {2}row: \{ height: 48,/);
-  expect(player).toMatch(/round: \{ width: 44, height: 44,/);
-  expect(player).toMatch(/info: \{[^}]*height: 44,/);
+  expect(player).not.toContain("ProgressLine");
+  // 36 dp with 4 of hit slop all round: 44.
+  expect(player).toMatch(/round: \{ width: 36, height: 36,/);
+  expect(player).toContain("const HIT = 4;");
+  expect(row.match(/hitSlop=\{HIT\}/g)).toHaveLength(3);
+  // In the page's header, so the chart has its height.
+  expect(screen.indexOf("<PracticeReplay")).toBeLessThan(screen.indexOf("<View style={styles.body}>"));
 });
 
 test("the sheet holds everything the web's dialog does, ending in Start while stopped", () => {
@@ -55,5 +58,6 @@ test("Stop pauses a playing replay only; the ticker and day sheets give way to t
 test("the header says neither Practice nor how many charts on a phone (owner, 2026-12-28)", () => {
   expect(screen).not.toContain(">Practice</Text>");
   expect(screen).toContain("const countButton = panelsBeside && (");
-  expect(screen).toContain("{(offline || live) && (");
+  // The connection being down is said on the day button.
+  expect(screen).toContain("offline={offline ? status : null}");
 });
