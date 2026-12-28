@@ -223,6 +223,22 @@ pub fn picks_dir(archive_root: &Path) -> PathBuf {
 pub fn write_day(archive_root: &Path, date: &str, picks: &[PickCard]) -> std::io::Result<()> {
     let d = picks_dir(archive_root);
     std::fs::create_dir_all(&d)?;
+    // A restart starts its day with no picks and still closes it: on 2026-12-20 and 12-27 that
+    // replaced a finished day's 30 picks with none, and the track record lost both days.
+    let kept = std::fs::read(d.join(format!("{date}.json")))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v["picks"].as_array().map(Vec::len))
+        .unwrap_or(0);
+    if kept > picks.len() {
+        tracing::info!(
+            date,
+            kept,
+            now = picks.len(),
+            "ai panel: the day's fuller record is kept"
+        );
+        return Ok(());
+    }
     let body =
         json!({"day": date, "picks": picks.iter().map(PickCard::record).collect::<Vec<_>>()});
     let tmp = d.join(format!("{date}.json.tmp"));
@@ -531,6 +547,20 @@ mod tests {
         for f in FEATS {
             assert_eq!(GROUPS.iter().filter(|g| g.2.contains(&f)).count(), 1, "{f}");
         }
+    }
+
+    #[test]
+    fn a_restart_never_empties_a_days_record() {
+        let dir = std::env::temp_dir().join(format!("sw-picks-{}", std::process::id()));
+        let file = picks_dir(&dir).join("2026-12-24.json");
+        std::fs::create_dir_all(picks_dir(&dir)).unwrap();
+        let day = r#"{"day":"2026-12-24","picks":[{"sent":true,"prob":0.4,"state":"hit"}]}"#;
+        std::fs::write(&file, day).unwrap();
+        write_day(&dir, "2026-12-24", &[]).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), day);
+        write_day(&dir, "2026-12-25", &[]).unwrap();
+        assert!(picks_dir(&dir).join("2026-12-25.json").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
