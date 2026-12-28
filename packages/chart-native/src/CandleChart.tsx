@@ -123,6 +123,7 @@ import { AccessibilityInfo, Pressable, StyleSheet, Text, View, type LayoutChange
 import { GestureDetector, GestureStateManager, useManualGesture } from "react-native-gesture-handler";
 import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated";
 import { recordPicture } from "./drawSkia.ts";
+import { smallerPaneLegends } from "./paneLegend.ts";
 import { CandleInspector, READOUT_LINE_H, readoutLines } from "./CandleInspector.tsx";
 import { DrawingToolbox } from "./DrawingToolbox.tsx";
 import { PositionPlanPanel } from "./PositionPlanPanel.tsx";
@@ -617,7 +618,7 @@ export function CandleChart({
   stateRef.current = state;
   const sizeRef = useRef(size);
   sizeRef.current = size;
-  const picture = useMemo(() => (size.width > 0 && size.height > 0 ? recordPicture(layoutChart(model, state, theme), size.width, size.height) : null), [model, state, theme, size]);
+  const picture = useMemo(() => (size.width > 0 && size.height > 0 ? recordPicture(smallerPaneLegends(layoutChart(model, state, theme), model.geometry.panes), size.width, size.height) : null), [model, state, theme, size]);
 
   // If the inspected slot disappears (trimmed, or a new snapshot), fall back to latest.
   useEffect(() => {
