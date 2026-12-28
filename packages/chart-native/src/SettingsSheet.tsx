@@ -73,7 +73,7 @@ const ROOT_DRIFT = 0.25;
  * - Motion: Reanimated on the UI thread, the same timing on both
  *   platforms; with reduced motion the slide is instant.
  */
-export function SettingsSheet({ open, onClose, sections, reducedMotion }: { open: boolean; onClose: () => void; sections: readonly SettingsSheetSection[]; reducedMotion?: boolean }) {
+export function SettingsSheet({ open, onClose, sections, footer, reducedMotion }: { open: boolean; onClose: () => void; sections: readonly SettingsSheetSection[]; /** Under the root list, e.g. the app's version. */ footer?: ReactNode; reducedMotion?: boolean }) {
   useThemeVersion();
   const [nav, dispatch] = useReducer(settingsNavReduce, SETTINGS_NAV_ROOT);
   // Reset on every open, during render (React's "adjust state when a prop changes" pattern), and mark
@@ -158,6 +158,7 @@ export function SettingsSheet({ open, onClose, sections, reducedMotion }: { open
               <Icon name="chevronRight" color={UI.textDim} size={14} />
             </Pressable>
             ))}
+            {footer}
           </ScrollView>
         </Animated.View>
         {/* Section: slides in from the right over the root, on the sheet's own colour so it covers it. */}

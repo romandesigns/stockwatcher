@@ -9,6 +9,7 @@ import { rocketSection } from "./rocketWatch";
 import { tradingAccountSection } from "./tradingAccount";
 import { helpSection } from "../help/helpSection";
 import { openHelp } from "../navigation/ref";
+import { UpdateFooter } from "../updates/UpdateFooter";
 
 /**
  * The app's one Settings sheet, opened by the Settings tab (owner, 2026-10-19: the tab bar was
@@ -39,6 +40,7 @@ export function SettingsHost() {
         app.setSettingsOpen(false);
         openHelp();
       })]}
+      footer={<UpdateFooter />}
       reducedMotion={reducedMotion}
     />
   );

@@ -10,8 +10,7 @@ import { shouldCheckForUpdate } from "./policy";
 // the app alive for days still picks up OTA updates.
 //
 // A found update downloads in the background and is applied on the next
-// cold start. `restart` exists for a future "Restart to update" prompt; no
-// UI calls it yet (boilerplate: Hello world only).
+// cold start, or from the Restart at the foot of Settings (UpdateFooter).
 
 export interface ForegroundUpdates {
   /** A newer update is downloaded and will run after a restart. */
