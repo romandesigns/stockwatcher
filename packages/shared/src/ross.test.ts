@@ -416,3 +416,30 @@ test("an older server's UNKNOWN volume never becomes strong RVOL bars", () => {
   expect(rossRowView(r, cutoff, hhmm).rvol).toBe("—");
   expect(rossRowMarks(r, null, 0, () => "").rvol).toBeNull();
 });
+
+describe("Ross unranked evidence", () => {
+  test("pending and partial histories suppress diagnostic movement and high distance", () => {
+    for (const reason of ["history_pending", "coverage_partial"]) {
+      const r = row({ move_1m_bp: 300, from_high_bp: 0, momentum: { ...row().momentum, status: "unavailable", reason, r_primary_bp: 300, below_high_bp: 0 } });
+      const v = rossRowView(r, cutoff, hhmm);
+      expect(v.m1).toBe("—");
+      expect(v.fromHigh).toBe("—");
+      expect(rossRowMarks(r, null, 0, () => "").tail).toBeNull();
+      expect(rossSelectionLines(r, cutoff).some((l) => l.label === "Below known day high")).toBe(false);
+    }
+  });
+  test("a missing one-minute endpoint or halt does not erase a known high", () => {
+    for (const reason of ["no_one_minute_endpoint", "halted"]) {
+      const r = row({ move_1m_bp: 300, from_high_bp: 40, momentum: { ...row().momentum, status: "unavailable", reason, r_primary_bp: 300, below_high_bp: 40 } });
+      expect(rossRowView(r, cutoff, hhmm).m1).toBe("—");
+      expect(rossRowView(r, cutoff, hhmm).fromHigh).toBe("−0.4%");
+      expect(rossSelectionLines(r, cutoff).some((l) => l.label === "Below known day high")).toBe(true);
+    }
+  });
+});
+
+test("a halted reason does not mask a known coverage gap", () => {
+  const r = row({ from_high_bp: 0, momentum: { ...row().momentum, status: "unavailable", reason: "halted", coverage: "partial", below_high_bp: 0 } });
+  expect(rossRowView(r, cutoff, hhmm).fromHigh).toBe("—");
+  expect(rossSelectionLines(r, cutoff).some((l) => l.label === "Below known day high")).toBe(false);
+});

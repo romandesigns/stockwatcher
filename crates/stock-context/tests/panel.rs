@@ -373,3 +373,54 @@ fn selection_wire_uses_real_engine_facts_without_changing_membership_or_rank() {
         assert!(wire["float_rotation"]["milli"].is_number());
     }
 }
+
+#[test]
+fn retained_history_pending_row_does_not_publish_tail_momentum_or_a_fake_day_high() {
+    let mut e = engine();
+    evidence(&mut e, "SAFE", 5_000_000, 5_000_000);
+    walk(
+        &mut e,
+        "SAFE",
+        t(9, 30, 0),
+        t(9, 35, 0),
+        5_600_000,
+        5_900_000,
+    );
+    e.advance_to(UnixNanos(t(9, 35, 3)));
+    assert!(row(e.panel().unwrap(), "SAFE").rank.is_some());
+    e.set_history_pending("SAFE", true);
+    print(&mut e, "SAFE", t(9, 35, 14), 5_900_000, 1);
+    e.advance_to(UnixNanos(t(9, 35, 18)));
+    let r = row(e.panel().unwrap(), "SAFE");
+    assert!(r.membership.active().is_some());
+    assert_eq!(r.momentum.reason, "history_pending");
+    assert_eq!(r.rank, None);
+    assert_eq!(r.move_1m_bp, None);
+    assert_eq!(r.from_high_bp, None);
+    assert_eq!(r.momentum.below_high_bp, None);
+}
+
+#[test]
+fn a_halt_does_not_mask_partial_coverage_of_the_day_high() {
+    let mut e = engine();
+    evidence(&mut e, "GAPS", 5_000_000, 5_000_000);
+    walk(
+        &mut e,
+        "GAPS",
+        t(9, 30, 0),
+        t(9, 35, 0),
+        5_600_000,
+        5_900_000,
+    );
+    e.advance_to(UnixNanos(t(9, 35, 3)));
+    e.set_coverage("GAPS", Some((Coverage::Partial, "recorder_drops")));
+    print(&mut e, "GAPS", t(9, 35, 14), 5_900_000, 1);
+    e.set_halted("GAPS", true);
+    e.advance_to(UnixNanos(t(9, 35, 18)));
+    let r = row(e.panel().unwrap(), "GAPS");
+    assert_eq!(r.momentum.reason, "halted");
+    assert_eq!(r.momentum.coverage, Coverage::Partial);
+    assert_eq!(r.rank, None);
+    assert_eq!(r.from_high_bp, None);
+    assert_eq!(r.momentum.below_high_bp, None);
+}

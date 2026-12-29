@@ -2390,6 +2390,11 @@ impl Engine {
                 m.status = MomentumStatus::Unavailable;
                 m.reason = "history_pending";
             }
+            // A tail or known gap cannot establish the day's high. Clear the
+            // nested diagnostic too: older clients fall back to that field.
+            if s.history_pending || m.coverage == Coverage::Partial {
+                m.below_high_bp = None;
+            }
             let last = s.last.as_ref();
             let Some(decision) = last else {
                 continue;
@@ -2402,7 +2407,11 @@ impl Engine {
                 counts: last.map(|d| d.counts).unwrap_or_default(),
                 price: pillar(PillarId::Price).and_then(|p| p.value),
                 gain_bp: pillar(PillarId::Gain).and_then(|p| p.value),
-                move_1m_bp: m.r_primary_bp,
+                move_1m_bp: if m.status == MomentumStatus::Ready {
+                    m.r_primary_bp
+                } else {
+                    None
+                },
                 from_high_bp: m.below_high_bp,
                 momentum: m,
                 rank: None,

@@ -536,6 +536,8 @@ export interface RossSetupWire {
 }
 
 export interface RossMomentumWire {
+  /** Already emitted by the engine; absent from older producers. */
+  coverage?: "complete" | "partial" | "unverified";
   status: "ready" | "unavailable";
   reason: string;
   r_short_bp: number | null;

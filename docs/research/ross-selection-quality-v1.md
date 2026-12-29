@@ -87,3 +87,16 @@ replay, corrections, membership and history; new tests cover the observation
 helpers, a real engine panel, near-row serialization, and client unknown/bound
 wording. Separate fresh-session selection efficacy and installed-device review
 remain outstanding. No admission/ranking improvement is claimed by this patch.
+
+Second correctness slice: unranked rows do not advertise raw diagnostic recent
+returns as current momentum. A pending history or known partial coverage also
+withholds distance from the day high, including the nested legacy fallback.
+A missing one-minute endpoint alone preserves an independently known high.
+Halts hide current momentum; a halt does not override known partial coverage.
+Admission and ordering criteria remain unchanged.
+
+Open provenance audit: `window_untrusted` is broader than price momentum. The
+revision rebuild checks the earliest of the retained setup-bar and price-window
+starts. Do not use this coarse flag as a new ranking gate without distinguishing
+which endpoint history is actually unprovable. This patch does not claim to
+resolve that separate audit or establish forward selection efficacy.

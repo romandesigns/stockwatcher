@@ -461,6 +461,12 @@ export function rossRvol(r: Pick<RossRowWire, "rvol_milli" | "rvol_evidence"> & 
   return { ratio, lowerBound, text: displayed === null ? "—" : `${lowerBound ? "≥ " : ""}${displayed.toFixed(1)}×` };
 }
 
+/** A missing one-minute endpoint does not invalidate an otherwise known day high. */
+function rossHighDistance(r: RossRowWire): number | null {
+  if (r.momentum?.coverage === "partial" || ["history_pending", "coverage_partial"].includes(r.momentum?.reason)) return null;
+  return r.from_high_bp ?? r.momentum?.below_high_bp ?? null;
+}
+
 /** Selection facts in both clients' existing hover/hold values surface. No score or gating. */
 export function rossSelectionLines(r: RossRowWire, cutoff: number): { label: string; value: string }[] {
   const lines: { label: string; value: string }[] = [];
@@ -479,7 +485,8 @@ export function rossSelectionLines(r: RossRowWire, cutoff: number): { label: str
   }
   const favorability = r.catalyst_favorability === undefined ? "Not supplied by server" : r.catalyst_favorability === null ? "No qualifying news at this decision" : r.catalyst_favorability;
   lines.push({ label: "Catalyst favorability", value: `${favorability} · news presence alone is not bullish confirmation` });
-  if (r.from_high_bp != null) lines.push({ label: "Below known day high", value: `${(r.from_high_bp / 100).toFixed(1)}%` });
+  const fromHigh = rossHighDistance(r);
+  if (fromHigh !== null) lines.push({ label: "Below known day high", value: `${(fromHigh / 100).toFixed(1)}%` });
   return lines;
 }
 
@@ -490,8 +497,8 @@ export function rossRowView(r: RossRowWire, cutoff: number, formatTime: (epochNs
   const state: RossSetupState = setupWire?.state && setupWire.state in SETUP ? setupWire.state : "watching";
   const look = SETUP[state];
   const m = r.momentum;
-  const m1 = r.move_1m_bp ?? (m.status === "ready" ? m.r_primary_bp : null);
-  const fromHighBp = r.from_high_bp ?? m.below_high_bp;
+  const m1 = m.status === "ready" ? r.move_1m_bp ?? m.r_primary_bp : null;
+  const fromHighBp = rossHighDistance(r);
   const first = r.missing?.[0];
   const missing = first ? ([first.pillar, first.state] as const) : r.membership.nonpassing[0];
   let tag = "";

@@ -283,7 +283,7 @@ export function rossRowMarks(r: RossRowWire, joined: RocketRowWire | null | unde
   const runner = rowRunner(r.runner, joined ?? undefined);
   const missing = r.missing ?? r.membership.nonpassing.map(([pillar, state]) => ({ pillar, state }));
   const newsMissing = missing.some((m) => m.pillar === "news");
-  const m1 = r.move_1m_bp ?? (r.momentum.status === "ready" ? r.momentum.r_primary_bp : null);
+  const m1 = r.momentum?.status === "ready" ? r.move_1m_bp ?? r.momentum.r_primary_bp : null;
   const s = r.setup ?? null;
   return {
     flame: flameMark(burstOf(runner), r.price !== null ? r.price / 1_000_000 : null, nowMs),
