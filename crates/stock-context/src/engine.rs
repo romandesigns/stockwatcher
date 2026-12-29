@@ -1726,27 +1726,36 @@ impl Engine {
             .map(|(i, a)| (i, Price::from_micros(a.price), a.size))
             .collect();
         let i = match target.resolve(candidates) {
-            Resolution::Found(i) => i,
+            Resolution::Found(i) => Some(i),
             Resolution::NotFound => {
-                // Never admitted here, or past the ledger's horizon. Nothing is subtracted —
-                // but something the provider says is not there may still be in the count, by at
-                // most the target's size. The count is no longer a lower bound by itself; the
-                // count less every such size is, so that is what the RVOL pillar may pass on
-                // ([`Sym::unplaced`]). It used to make RVOL UNKNOWN for the rest of the date,
-                // and a ledger horizon is minutes on a runner while a bust can come later.
                 self.revisions.unknown_target += 1;
-                sym.integrity.volume_untrusted = true;
-                sym.unplaced = sym.unplaced.saturating_add(rev.target.size);
-                sym.dirty = true;
-                return out;
+                None
             }
             Resolution::Ambiguous => {
                 self.revisions.ambiguous += 1;
-                sym.integrity.volume_untrusted = true;
-                sym.unplaced = sym.unplaced.saturating_add(rev.target.size);
-                sym.dirty = true;
-                return out;
+                None
             }
+        };
+        let Some(i) = i else {
+            // Never admitted here, or past the ledger horizon: never subtract an
+            // unrelated print. The count may still include up to the target's size.
+            // The count less all such sizes is the conservative admission bound
+            // (Sym::unplaced), instead of UNKNOWN for the rest of the date: a
+            // runner's ledger lasts minutes and a bust can arrive much later.
+            sym.integrity.volume_untrusted = true;
+            sym.unplaced = sym.unplaced.saturating_add(rev.target.size);
+            // An unresolved bust/correction can invalidate the day's extremum too.
+            // Do not infer a replacement high from a price-only match. A lower
+            // target with no higher OHLC replacement leaves the known high intact.
+            if sym.day_high.is_some_and(|h| {
+                rev.target.price >= h
+                    || rev.corrected.is_some_and(|c| c.verdict.ohlc && c.price > h)
+            }) {
+                sym.integrity.high_untrusted = true;
+                self.revisions.day_high_unproven += 1;
+            }
+            sym.dirty = true;
+            return out;
         };
         // The date check applies to a print the aggregates already hold: those belong to
         // `sym.date`. A print still **queued** is revised whatever the symbol's date is — before

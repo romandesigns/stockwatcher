@@ -100,3 +100,11 @@ revision rebuild checks the earliest of the retained setup-bar and price-window
 starts. Do not use this coarse flag as a new ranking gate without distinguishing
 which endpoint history is actually unprovable. This patch does not claim to
 resolve that separate audit or establish forward selection efficacy.
+
+
+Revision-extremum follow-up: an unresolved correction or cancellation that
+could remove the known day high, or introduce a higher OHLC price, makes that
+extremum unreportable. It does not invent a replacement high. Lower-price busts
+and non-OHLC replacements do not taint an otherwise known high. Existing
+net-of-unplaced volume admission remains unchanged. The separate ledger-cap
+price-endpoint proof requires its own regression and investigation.

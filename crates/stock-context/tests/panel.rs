@@ -424,3 +424,59 @@ fn a_halt_does_not_mask_partial_coverage_of_the_day_high() {
     assert_eq!(r.from_high_bp, None);
     assert_eq!(r.momentum.below_high_bp, None);
 }
+
+#[test]
+fn unplaced_old_high_cancel_withholds_distance() {
+    let mut e = engine();
+    evidence(&mut e, "OLDH", 5_000_000, 5_000_000);
+    e.apply(
+        &Trade::new(
+            "OLDH",
+            UnixNanos(t(9, 30, 0)),
+            Price::from_micros(8_000_000),
+            1_000,
+            999,
+        ),
+        VOL,
+        UnixNanos(t(9, 30, 0) + 100_000_000),
+    );
+    walk(
+        &mut e,
+        "OLDH",
+        t(9, 30, 5),
+        t(9, 52, 0),
+        6_000_000,
+        6_000_000,
+    );
+    e.advance_to(UnixNanos(t(9, 52, 3)));
+    assert_eq!(row(e.panel().unwrap(), "OLDH").from_high_bp, Some(2500));
+    let old = Trade::new(
+        "OLDH",
+        UnixNanos(t(9, 30, 0)),
+        Price::from_micros(8_000_000),
+        1_000,
+        999,
+    );
+    e.apply_revision(
+        &PrintRevision {
+            symbol: "OLDH".into(),
+            target: RevisionTarget {
+                id: old.id(),
+                price: 8_000_000,
+                size: 1_000,
+            },
+            corrected: None,
+            last: None,
+            day_high: None,
+        },
+        UnixNanos(t(9, 52, 4)),
+    );
+    print(&mut e, "OLDH", t(9, 52, 5), 6_000_000, 1_000);
+    e.advance_to(UnixNanos(t(9, 52, 18)));
+    assert_eq!(e.revision_telemetry().unknown_target, 1);
+    assert_eq!(
+        row(e.panel().unwrap(), "OLDH").from_high_bp,
+        None,
+        "Cancelled old high must not remain a reportable day-high distance"
+    );
+}

@@ -136,9 +136,9 @@ pub struct RevisionTelemetry {
     /// Revisions whose reference fitted more than one retained print. Applying one would be a
     /// guess ([`market_events::Resolution::Ambiguous`]).
     pub ambiguous: u64,
-    /// Revisions applied to the volume side where no resolver could prove the date's high, so
-    /// this engine's day high (and the `below_high_bp` and setup levels derived from it) may
-    /// still reflect a print that is gone.
+    /// Revisions whose effect on the date's high cannot be proved: either a placed
+    /// revision without a complete resolver high, or an unresolved revision that
+    /// could change the extremum. The published distance from that high is withheld.
     pub day_high_unproven: u64,
     /// Revisions for a trading date the engine has moved on from: the facts they refer to are no
     /// longer the current ones and prior decisions are immutable.

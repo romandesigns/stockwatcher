@@ -775,3 +775,63 @@ fn the_last_print_fallback_keeps_its_execution_time_and_price_apart() {
         "and the execution time is the execution time"
     );
 }
+
+#[test]
+fn unresolved_revisions_only_taint_a_high_they_may_change() {
+    for (ambiguous, target_price, replacement, expected) in [
+        (false, 900, None, true),
+        (true, 900, None, true),
+        (false, 500, None, false),
+        (false, 500, Some((1000, VOL)), true),
+        (
+            false,
+            500,
+            Some((
+                1000,
+                Verdict {
+                    ohlc: false,
+                    volume: true,
+                },
+            )),
+            false,
+        ),
+    ] {
+        let mut e = engine();
+        print_seq(&mut e, 1, t(9, 30, 1), 900, 100);
+        if ambiguous {
+            print_seq(&mut e, 1, t(9, 30, 2), 900, 100);
+        }
+        e.advance_to(UnixNanos(t(9, 30, 20)));
+        let before = facts(&e);
+        let rev = PrintRevision {
+            symbol: "ABCD".into(),
+            target: target(if ambiguous { 1 } else { 999 }, target_price, 100),
+            corrected: replacement.map(|(p, verdict)| CorrectedPrint {
+                price: Price::from_cents(p).micros(),
+                size: 100,
+                verdict,
+            }),
+            last: None,
+            day_high: None,
+        };
+        e.apply_revision(&rev, UnixNanos(t(9, 30, 25)));
+        e.advance_to(UnixNanos(t(9, 30, 40)));
+        let d = e.current().next().unwrap();
+        assert!(d.volume.integrity.volume_untrusted);
+        assert_eq!(
+            facts(&e),
+            before,
+            "unresolved identity must not subtract volume"
+        );
+        assert_eq!(
+            d.volume.integrity.high_untrusted, expected,
+            "ambiguous={ambiguous}, target={target_price}, replacement={replacement:?}"
+        );
+        assert_eq!(
+            e.revision_telemetry().day_high_unproven,
+            u64::from(expected)
+        );
+        assert_eq!(e.revision_telemetry().ambiguous, u64::from(ambiguous));
+        assert_eq!(e.revision_telemetry().unknown_target, u64::from(!ambiguous));
+    }
+}
