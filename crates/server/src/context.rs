@@ -975,7 +975,16 @@ impl ContextBoard {
             of: d.pillars.len(),
             news: state(stock_context::PillarId::News).map(|(s, _)| s),
             news_kind: self.engine.news_kind(symbol).map(str::to_owned),
-            rvol_milli: state(stock_context::PillarId::Rvol).and_then(|(_, v)| v),
+            rvol_milli: stock_context::selection::rvol_reading(
+                d.pillars.iter().find(|p| p.pillar == PillarId::Rvol),
+                &d.volume,
+            )
+            .milli,
+            rvol_lower_bound: stock_context::selection::rvol_reading(
+                d.pillars.iter().find(|p| p.pillar == PillarId::Rvol),
+                &d.volume,
+            )
+            .lower_bound,
             member: d.membership.active().is_some(),
         })
     }
@@ -1448,6 +1457,7 @@ pub(crate) struct NearRow {
     pub(crate) gain_bp: Option<i64>,
     /// Daily-denominator RVOL, thousandths.
     pub(crate) rvol_milli: Option<i64>,
+    pub(crate) rvol_evidence: stock_context::selection::RvolReading,
     /// The pillars that could not be decided, with the reason (`float` / `news`).
     pub(crate) unknown: Vec<NearPillar>,
     /// The float figure when one is visible (even stale), for the row.
@@ -1503,7 +1513,8 @@ pub(crate) fn near_row(d: &Decision, news_optional: bool) -> Option<NearRow> {
         symbol: d.symbol.clone(),
         price: value(PillarId::Price),
         gain_bp: value(PillarId::Gain),
-        rvol_milli: value(PillarId::Rvol),
+        rvol_milli: stock_context::selection::rvol_reading(state(PillarId::Rvol), &d.volume).milli,
+        rvol_evidence: stock_context::selection::rvol_reading(state(PillarId::Rvol), &d.volume),
         unknown,
         float_shares: value(PillarId::Float),
         cutoff: d.cutoff,
@@ -1672,5 +1683,68 @@ mod restore_failure_tests {
             );
             assert!(board.engine.detection_snapshot().unwrap().active.is_empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod selection_wire_tests {
+    use super::*;
+    #[test]
+    fn near_row_does_not_publish_gross_untrusted_rvol() {
+        use market_events::{Price, Trade, UnixNanos};
+        use stock_context::{Coverage, Engine, Fidelity, Policy, RunInfo, Verdict};
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 10, 16).unwrap();
+        let at = market_events::session::et(date, 10, 0, 0, 0)
+            .unwrap()
+            .nanos();
+        let mut e = Engine::new(
+            Policy::current(),
+            RunInfo {
+                run_id: "wire".into(),
+                source: "replay".into(),
+                fidelity: Fidelity::SyntheticFixture,
+                numerator_coverage: Coverage::Complete,
+            },
+        );
+        e.apply(
+            &Trade::new(
+                "TEST",
+                UnixNanos(at),
+                Price::from_micros(5_000_000),
+                1000,
+                1,
+            ),
+            Verdict {
+                ohlc: true,
+                volume: true,
+            },
+            UnixNanos(at),
+        );
+        let mut d = e.advance_to(UnixNanos(at + 18_000_000_000)).pop().unwrap();
+        for p in &mut d.pillars {
+            p.state = if p.pillar == PillarId::Float {
+                Tri::Unknown
+            } else {
+                Tri::Pass
+            };
+            if p.pillar == PillarId::Rvol {
+                p.value = Some(9900);
+                p.reason = "at_or_above_min_net_of_unplaced";
+            }
+        }
+        d.volume.integrity.volume_untrusted = true;
+        let row = near_row(&d, false).unwrap();
+        let wire = serde_json::to_value(row).unwrap();
+        assert!(wire["rvol_milli"].is_null());
+        assert!(wire["rvol_evidence"]["milli"].is_null());
+        assert_eq!(
+            wire["rvol_evidence"]["reason"],
+            "at_or_above_min_net_of_unplaced"
+        );
+        d.volume.integrity.volume_untrusted = false;
+        d.volume.coverage = Coverage::Unverified;
+        let row = near_row(&d, false).unwrap();
+        assert_eq!(row.rvol_milli, Some(9900));
+        assert!(row.rvol_evidence.lower_bound);
     }
 }

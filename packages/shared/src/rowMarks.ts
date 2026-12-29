@@ -8,7 +8,7 @@
 import type { FavoriteRowWire } from "./favorites.ts";
 import type { RossRowWire, RowRunnerWire } from "./protocol.ts";
 import { rocketBreakoutTracking, type RocketRowWire, type RocketState } from "./rocket.ts";
-import { rossLineScale, rossNewsSource, rossPrice, type RossLineView, type RossTone } from "./ross.ts";
+import { rossLineScale, rossNewsSource, rossPrice, rossRvol, type RossLineView, type RossTone } from "./ross.ts";
 
 /** The five pillars in their fixed order (stock-context PillarId). */
 export const PILLAR_ORDER = ["price", "gain", "rvol", "float", "news"] as const;
@@ -288,7 +288,7 @@ export function rossRowMarks(r: RossRowWire, joined: RocketRowWire | null | unde
   return {
     flame: flameMark(burstOf(runner), r.price !== null ? r.price / 1_000_000 : null, nowMs),
     pillars: pillarsFromMissing(missing),
-    rvol: rvolMark(typeof r.rvol_milli === "number" ? r.rvol_milli / 1000 : null),
+    rvol: (() => { const rv = rossRvol(r); const mark = rvolMark(rv.ratio); return mark ? { ...mark, label: `Daily RVOL ${rv.text} · versus 30-session mean full-day shares` } : null; })(),
     // The source's time in ET like every other mark (`formatTime` takes epoch ms here).
     news: newsMark(!newsMissing && r.news_first_seen != null, r.news_kind, rossNewsSource(r.news_evidence, (ns) => formatTime(Math.round(ns / 1_000_000)))),
     path: runner ? pathMark(runner.kind ?? "runner", runner.at, nowMs, formatTime) : null,
@@ -345,7 +345,7 @@ export function favoriteRowMarks(r: FavoriteRowWire, runner: RocketRowWire | nul
   return {
     flame: flameMark(burstOf(runner), price !== null ? price / 1_000_000 : null, nowMs),
     pillars: p ? pillarsFromCount(p.passes, p.of) : null,
-    rvol: rvolMark(p?.rvol),
+    rvol: (() => { const mark = rvolMark(p?.rvol); return mark && p?.rvol_lower_bound ? { ...mark, label: `Daily RVOL ≥ ${(Math.floor(p.rvol! * 10) / 10).toFixed(1)}× · versus 30-session mean full-day shares` } : mark; })(),
     news: p ? newsMark(p.news === "pass", p.news_kind) : null,
     path: runner ? pathMark(runner.kind ?? "runner", runner.at, nowMs, formatTime) : fromWire,
     zone: null,

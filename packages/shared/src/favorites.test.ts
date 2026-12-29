@@ -56,7 +56,8 @@ describe("favoriteRowView", () => {
     expect(v.change).toBe("+9.52%");
     expect(v.changeTone).toBe("good");
     expect(v.volume).toBe("1.25M");
-    expect(v.rvol).toBe("7.4× RVOL");
+    expect(v.rvol).toBe("7.4× daily RVOL");
+    expect(favoriteRowView({ ...row, pillars: { ...row.pillars!, rvol_lower_bound: true } }, null, hhmm).rvol).toBe("≥ 7.4× daily RVOL");
     expect(v.fromHigh).toBe("−2.54% from high");
     expect(v.pmHigh).toBe("PM high 3.18");
     expect(v.chips.map((c) => c.label)).toEqual(["Burst 14:42 · 2 entries", "Pullback · trigger 3.42 · stop 3.21", "4/5 pillars", "News"]);

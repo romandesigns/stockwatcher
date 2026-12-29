@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { RossRowWire, RossSetupState, RossSetupWire } from "./protocol.ts";
-import { createRossChannel, mergeRossDayLines, rossAttention, rossDemoPanel, rossFreshness, rossLinePaths, rossNearView, rossNewsSource, rossOfferingFlag, rossPanelMode, rossPrice, rossReadinessView, rossRowView } from "./ross.ts";
+import { createRossChannel, mergeRossDayLines, rossAttention, rossDemoPanel, rossFreshness, rossLinePaths, rossNearView, rossNewsSource, rossOfferingFlag, rossPanelMode, rossPrice, rossReadinessView, rossRowView, rossSelectionLines } from "./ross.ts";
+
+import { rossRowMarks } from "./rowMarks.ts";
 
 const MIN = 60 * 1_000_000_000;
 const cutoff = 1_000 * MIN;
@@ -365,4 +367,52 @@ describe("news sources, offerings and the news-optional panel (owner, 2026-11-22
     expect(views(required).some((v) => v.flags.some((f) => f.kind === "no_news"))).toBe(false);
     expect(views(optional).some((v) => v.flags.some((f) => f.kind === "no_news"))).toBe(true);
   });
+});
+
+describe("Ross selection evidence", () => {
+  test("untrusted RVOL overrides a diagnostic gross number and suppresses bars", () => {
+    const r = row({ rvol_milli: 99000, rvol_evidence: { milli: null, lower_bound: false, reason: "volume_untrusted" } });
+    expect(rossRowView(r, cutoff, hhmm).rvol).toBe("—");
+    expect(rossRowMarks(r, null, 0, () => "").rvol).toBeNull();
+    expect(rossSelectionLines(r, cutoff).find((l) => l.label === "Daily RVOL")?.value).toContain("volume untrusted");
+  });
+  test("incomplete counts are explicitly lower bounds, including near rows", () => {
+    const r = row({ rvol_evidence: { milli: 7400, lower_bound: true, reason: "at_or_above_min" } });
+    expect(rossRowView(r, cutoff, hhmm).rvol).toBe("≥ 7.4×");
+    expect(rossRowMarks(r, null, 0, () => "").rvol?.label).toContain("Daily RVOL ≥ 7.4×");
+  });
+  test("retention, catalyst uncertainty and outstanding-only float stay distinct", () => {
+    const r = row({ float_rotation: { milli: null, lower_bound: false, reason: "outstanding_is_not_float", float_as_of: cutoff }, catalyst_favorability: "adverse" });
+    const lines = rossSelectionLines(r, cutoff);
+    expect(lines.find((l) => l.label === "Panel membership")?.value).toContain("Retained from an earlier admission");
+    expect(lines.find((l) => l.label === "Float rotation")?.value).toContain("outstanding is not float");
+    expect(lines.find((l) => l.label === "Catalyst favorability")?.value).toStartWith("adverse");
+    expect(lines.map((l) => l.value).join(" ")).not.toContain("high quality");
+  });
+  test("zero rotation is observed zero, absent and unsafe values are unavailable", () => {
+    const r = row({ float_rotation: { milli: 0, lower_bound: true, reason: "observed_volume_over_float", float_as_of: cutoff } });
+    expect(rossSelectionLines(r, cutoff).find((l) => l.label === "Float rotation")?.value).toStartWith("≥ 0.00×");
+    expect(rossSelectionLines(row(), cutoff).find((l) => l.label === "Float rotation")?.value).toStartWith("Unavailable");
+    r.float_rotation!.milli = Number.MAX_SAFE_INTEGER + 1;
+    expect(rossSelectionLines(r, cutoff).find((l) => l.label === "Float rotation")?.value).toStartWith("Unavailable");
+  });
+});
+
+test("missing catalyst classification, absent metadata and undetermined are separate", () => {
+  const catalyst = (r: RossRowWire) => rossSelectionLines(r, cutoff).find((l) => l.label === "Catalyst favorability")?.value;
+  expect(catalyst(row())).toStartWith("Not supplied by server");
+  expect(catalyst(row({ catalyst_favorability: null }))).toStartWith("No qualifying news");
+  expect(catalyst(row({ catalyst_favorability: "undetermined" }))).toStartWith("undetermined");
+});
+
+test("lower-bound formatting never rounds the evidence up", () => {
+  const r = row({ rvol_evidence: { milli: 7460, lower_bound: true, reason: "at_or_above_min" }, float_rotation: { milli: 1259, lower_bound: true, reason: "observed_volume_over_float", float_as_of: cutoff } });
+  expect(rossRowView(r, cutoff, hhmm).rvol).toBe("≥ 7.4×");
+  expect(rossSelectionLines(r, cutoff).find((l) => l.label === "Float rotation")?.value).toStartWith("≥ 1.25×");
+});
+
+test("an older server's UNKNOWN volume never becomes strong RVOL bars", () => {
+  const r = row({ rvol_milli: 99000, missing: [{ pillar: "rvol", state: "UNKNOWN", reason: "volume_untrusted" }] });
+  expect(rossRowView(r, cutoff, hhmm).rvol).toBe("—");
+  expect(rossRowMarks(r, null, 0, () => "").rvol).toBeNull();
 });

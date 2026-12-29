@@ -352,3 +352,24 @@ fn membership_and_ranking_replay_identically() {
     assert!(a.1.len() > 20, "panels {}", a.1.len());
     assert_eq!(a, b);
 }
+
+#[test]
+fn selection_wire_uses_real_engine_facts_without_changing_membership_or_rank() {
+    let mut e = engine();
+    scenario(&mut e);
+    let panel = e.panel().unwrap();
+    assert_eq!(panel.rows.len(), 2);
+    for r in &panel.rows {
+        assert!(r.membership.active().is_some());
+        // The fixture stops printing before its final 09:51 barrier: selection
+        // observations must not turn an unavailable momentum rank into a number.
+        assert_eq!(r.rank, None);
+        assert_eq!(r.rvol_milli, r.rvol_evidence.milli);
+        assert!(!r.rvol_evidence.lower_bound);
+        assert!(r.float_rotation.milli.is_some());
+        assert!(!r.float_rotation.lower_bound);
+        let wire = serde_json::to_value(r).unwrap();
+        assert!(wire["rvol_evidence"]["reason"].is_string());
+        assert!(wire["float_rotation"]["milli"].is_number());
+    }
+}

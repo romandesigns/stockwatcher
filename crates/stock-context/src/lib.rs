@@ -32,6 +32,7 @@ pub mod panel;
 pub mod pillar;
 pub mod policy;
 pub mod revision;
+pub mod selection;
 pub mod setup;
 
 pub use detect::{

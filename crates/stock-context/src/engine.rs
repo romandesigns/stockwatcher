@@ -644,6 +644,11 @@ pub struct PanelRow {
     pub from_high_bp: Option<i64>,
     /// The RVOL pillar's daily-denominator value, thousandths, when computed.
     pub rvol_milli: Option<i64>,
+    /// Presentation-safe reading; the frozen decision's diagnostic value is unchanged.
+    pub rvol_evidence: crate::selection::RvolReading,
+    pub float_rotation: crate::selection::FloatRotation,
+    /// Reported source evidence, never inferred from price or a positive news pillar.
+    pub catalyst_favorability: Option<crate::evidence::Favorability>,
     /// The float pillar's shares, when a float record is visible (even stale).
     pub float_shares: Option<u64>,
     /// That float record's `observed_at` (ns), so a row can say how old the figure is (pillars-v4
@@ -682,6 +687,7 @@ pub struct PanelRow {
 /// decision revision as the membership it reflects.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PanelSnapshot {
+    pub selection_evidence: &'static str,
     /// The engine's decision sequence at this barrier.
     pub revision: u64,
     pub run_id: String,
@@ -2385,6 +2391,9 @@ impl Engine {
                 m.reason = "history_pending";
             }
             let last = s.last.as_ref();
+            let Some(decision) = last else {
+                continue;
+            };
             let pillar = |p: PillarId| last.and_then(|d| d.pillars.iter().find(|x| x.pillar == p));
             rows.push(PanelRow {
                 symbol: s.name.clone(),
@@ -2398,7 +2407,20 @@ impl Engine {
                 momentum: m,
                 rank: None,
                 prev_rank: None,
-                rvol_milli: pillar(PillarId::Rvol).and_then(|p| p.value),
+                rvol_milli: last.and_then(|d| {
+                    crate::selection::rvol_reading(pillar(PillarId::Rvol), &d.volume).milli
+                }),
+                rvol_evidence: crate::selection::rvol_reading(
+                    pillar(PillarId::Rvol),
+                    &decision.volume,
+                ),
+                float_rotation: crate::selection::float_rotation(
+                    pillar(PillarId::Float),
+                    &decision.volume,
+                    tau,
+                    self.policy.body.float.stale_after_secs,
+                ),
+                catalyst_favorability: last.and_then(|d| d.news.favorability),
                 float_shares: pillar(PillarId::Float)
                     .filter(|p| p.reason != evaluate::BELOW_MAX_VIA_OUTSTANDING)
                     .and_then(|p| p.value)
@@ -2460,6 +2482,7 @@ impl Engine {
             return;
         }
         let snap = PanelSnapshot {
+            selection_evidence: "ross-evidence-v1",
             revision: self.seq,
             run_id: self.run.run_id.clone(),
             source: self.run.source.clone(),

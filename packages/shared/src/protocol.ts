@@ -559,6 +559,12 @@ export interface RossMembershipWire {
   nonpassing: [string, "PASS" | "FAIL" | "UNKNOWN", string][];
 }
 
+export interface RossRvolEvidence {
+  milli: number | null;
+  lower_bound: boolean;
+  reason: string;
+}
+
 export interface RossRowWire {
   symbol: string;
   /** Its Runners row today; null = none. Absent from a server without `rows.runner.v1`. */
@@ -577,6 +583,9 @@ export interface RossRowWire {
   missing?: { pillar: string; state: "FAIL" | "UNKNOWN"; reason: string }[];
   from_high_bp?: number | null;
   rvol_milli?: number | null;
+  rvol_evidence?: RossRvolEvidence;
+  float_rotation?: { milli: number | null; lower_bound: boolean; reason: string; float_as_of: number | null };
+  catalyst_favorability?: "favorable" | "adverse" | "mixed" | "undetermined" | null;
   float_shares?: number | null;
   /** When that float figure was observed (epoch ns); pillars-v4 keeps one for 4 days. */
   float_as_of?: number | null;
@@ -628,6 +637,7 @@ export interface RossRowWire {
 }
 
 export interface RossPanelWire {
+  selection_evidence?: string;
   revision: number;
   bar_end: number;
   cutoff: number;
@@ -699,6 +709,7 @@ export interface RossNearRowWire {
   price: number | null;
   gain_bp: number | null;
   rvol_milli: number | null;
+  rvol_evidence?: RossRvolEvidence;
   unknown: RossNearPillarWire[];
   float_shares: number | null;
   cutoff: number;

@@ -45,7 +45,7 @@ import type { FavoriteRowView, FavoriteRowWire } from "./favorites.ts";
 import { haltPause, bandLine, bandLineShort, type PressureCard } from "./pressure.ts";
 import type { AlertEventWire, MoverRowWire, RossRowWire } from "./protocol.ts";
 import type { RocketPanelWire, RocketRowView, RocketRowWire, RocketTone } from "./rocket.ts";
-import { ROSS_NEW_NS, type RossRowView, type RossTone } from "./ross.ts";
+import { ROSS_NEW_NS, rossSelectionLines, type RossRowView, type RossTone } from "./ross.ts";
 import type { PathKind, RowMarks, StageMark } from "./rowMarks.ts";
 import type { ZoneNoteView } from "./zones.ts";
 
@@ -329,7 +329,7 @@ export function rossRowGlyphs(w: RossRowWire, v: RossRowView, marks: RowMarks | 
   const ageNs = admitted !== undefined ? cutoffNs - admitted : null;
   const isNew = v.badge?.label === "NEW" && ageNs !== null ? timeRingGlyph(1 - ageNs / ROSS_NEW_NS, `joined ${Math.max(0, Math.floor(ageNs / 60e9))}m ago`, `New on the watchlist (NEW for ${ROSS_NEW_MS / 60_000} min)`) : null;
   const halted = v.badge?.label === "HALTED" ? haltedGlyph("Halted", "Trading paused") : null;
-  return { change, isNew, halted, values: [...priceLine(v.price !== "—" ? v.price : null), ...lines(change, isNew, halted), ...marksValueLines(marks)] };
+  return { change, isNew, halted, values: [...priceLine(v.price !== "—" ? v.price : null), ...lines(change, isNew, halted), ...marksValueLines(marks ? { ...marks, rvol: null } : null), ...rossSelectionLines(w, cutoffNs).map((line) => ({ glyph: null, ...line }))] };
 }
 
 /** The Ross row's detection link: family + stage glyphs (the line stays a button). */

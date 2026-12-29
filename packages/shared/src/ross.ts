@@ -451,6 +451,38 @@ const SETUP: Record<RossSetupState, { label: string; tone: RossTone; pulse: bool
 /** A member admitted within this long before the panel's cutoff is NEW. */
 export const ROSS_NEW_NS = 5 * 60 * 1_000_000_000;
 
+/** Daily shares / mean full-day shares, never same-time RVOL. Old servers lack bound metadata. */
+export function rossRvol(r: Pick<RossRowWire, "rvol_milli" | "rvol_evidence"> & Partial<Pick<RossRowWire, "missing" | "membership">>): { ratio: number | null; text: string; lowerBound: boolean } {
+  const legacyUnknown = r.rvol_evidence === undefined && (r.missing ?? r.membership?.nonpassing?.map(([pillar, state]) => ({ pillar, state })) ?? []).some((p) => p.pillar === "rvol" && p.state === "UNKNOWN");
+  const n = legacyUnknown ? null : r.rvol_evidence === undefined ? r.rvol_milli : r.rvol_evidence.milli;
+  const ratio = typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n / 1000 : null;
+  const lowerBound = r.rvol_evidence?.lower_bound === true;
+  const displayed = ratio === null ? null : lowerBound ? Math.floor(n! / 100) / 10 : ratio;
+  return { ratio, lowerBound, text: displayed === null ? "—" : `${lowerBound ? "≥ " : ""}${displayed.toFixed(1)}×` };
+}
+
+/** Selection facts in both clients' existing hover/hold values surface. No score or gating. */
+export function rossSelectionLines(r: RossRowWire, cutoff: number): { label: string; value: string }[] {
+  const lines: { label: string; value: string }[] = [];
+  if (r.counts) {
+    lines.push({ label: "Panel membership", value: r.membership.status === "retained" ? "Retained from an earlier admission under the selected panel policy" : "Member under the selected panel policy" });
+  }
+  const rv = rossRvol(r);
+  lines.push({ label: "Daily RVOL", value: `${rv.text} · today / 30-session mean full-day shares${r.rvol_evidence ? ` · ${r.rvol_evidence.reason.replace(/_/g, " ")}` : " · evidence bounds unavailable"}` });
+  const rotation = r.float_rotation;
+  const usable = rotation?.milli !== null && rotation?.milli !== undefined && Number.isSafeInteger(rotation.milli) && rotation.milli >= 0;
+  const rotationDisplay = usable ? (rotation.lower_bound ? Math.floor(rotation.milli! / 10) / 100 : rotation.milli! / 1000).toFixed(2) : null;
+  lines.push({ label: "Float rotation", value: usable ? `${rotation.lower_bound ? "≥ " : ""}${rotationDisplay}× · observed shares / reported float` : `Unavailable · ${rotation?.reason.replace(/_/g, " ") ?? "not supplied by server"}` });
+  if (usable && rotation?.float_as_of !== null && rotation?.float_as_of !== undefined) {
+    const hours = Math.max(0, Math.floor((cutoff - rotation.float_as_of) / 3.6e12));
+    lines.push({ label: "Rotation float evidence", value: `Observed ${hours}h ago · reported float may differ from current tradable supply` });
+  }
+  const favorability = r.catalyst_favorability === undefined ? "Not supplied by server" : r.catalyst_favorability === null ? "No qualifying news at this decision" : r.catalyst_favorability;
+  lines.push({ label: "Catalyst favorability", value: `${favorability} · news presence alone is not bullish confirmation` });
+  if (r.from_high_bp != null) lines.push({ label: "Below known day high", value: `${(r.from_high_bp / 100).toFixed(1)}%` });
+  return lines;
+}
+
 /** The row's display, from the engine's row and the panel's cutoff (ns). */
 export function rossRowView(r: RossRowWire, cutoff: number, formatTime: (epochNs: number) => string): RossRowView {
   const setupWire = r.setup ?? null;
@@ -513,7 +545,7 @@ export function rossRowView(r: RossRowWire, cutoff: number, formatTime: (epochNs
     m1Tone: m1 === null ? "dim" : m1 > 0 ? "good" : m1 < 0 ? "critical" : "muted",
     fromHigh: fromHighBp !== null && fromHighBp !== undefined ? pct(-fromHighBp) : "—",
     fromHighTone: fromHighBp !== null && fromHighBp !== undefined && fromHighBp <= 100 ? "text" : "muted",
-    rvol: r.rvol_milli ? `${(r.rvol_milli / 1000).toFixed(1)}×` : "—",
+    rvol: rossRvol(r).text,
     tag,
     tagTone,
     setup: { state, label: look.label, note, tone: look.tone, pulse: look.pulse, attention: look.attention, meter: state === "watching" || state === "halted" || state === "invalidated" || setupWire?.meter_milli == null ? null : setupWire.meter_milli / 1000 },
@@ -558,7 +590,7 @@ export function rossNearView(r: RossReadinessWire | null | undefined): RossNearV
       symbol: n.symbol,
       price: n.price !== null ? rossPrice(n.price) : "—",
       gain: n.gain_bp !== null ? pct(n.gain_bp) : "—",
-      rvol: n.rvol_milli ? `${(n.rvol_milli / 1000).toFixed(1)}×` : "—",
+      rvol: rossRvol(n).text,
       badges,
       aria: "",
     };

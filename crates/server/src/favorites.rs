@@ -95,6 +95,7 @@ pub struct Pillars {
     pub news_kind: Option<String>,
     /// Daily-denominator relative volume, thousandths (the RVOL pillar's value).
     pub rvol_milli: Option<i64>,
+    pub rvol_lower_bound: bool,
     pub member: bool,
 }
 
@@ -163,7 +164,8 @@ pub fn row(f: &RowFacts, now_ns: i64) -> Value {
                 "of": p.of,
                 "news": p.news.map(tri),
                 "news_kind": p.news_kind,
-                "rvol": p.rvol_milli.map(|r| (r as f64 / 10.0).round() / 100.0),
+                "rvol": p.rvol_milli.map(|r| if p.rvol_lower_bound { (r / 10) as f64 / 100.0 } else { (r as f64 / 10.0).round() / 100.0 }),
+                "rvol_lower_bound": p.rvol_lower_bound,
                 "member": p.member,
             })
         }),
@@ -296,6 +298,7 @@ mod tests {
                     news: Some(Tri::Pass),
                     news_kind: Some("financing".into()),
                     rvol_milli: Some(7_412),
+                    rvol_lower_bound: false,
                     member: false,
                 }),
                 halted: true,
@@ -313,7 +316,7 @@ mod tests {
         assert!(full.get("levels").is_none());
         assert_eq!(
             full["pillars"],
-            json!({"passes": 4, "of": 5, "news": "pass", "news_kind": "financing", "rvol": 7.41, "member": false})
+            json!({"passes": 4, "of": 5, "news": "pass", "news_kind": "financing", "rvol": 7.41, "rvol_lower_bound": false, "member": false})
         );
         assert_eq!(full["halted"], true);
         assert_eq!(full["runners"]["kind"], "burst");

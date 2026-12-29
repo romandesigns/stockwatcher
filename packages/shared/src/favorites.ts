@@ -30,6 +30,7 @@ export interface FavoriteLevelsWire {
 }
 
 export interface FavoritePillarsWire {
+  rvol_lower_bound?: boolean;
   passes: number;
   of: number;
   news?: "pass" | "fail" | "unknown" | null;
@@ -243,7 +244,7 @@ export function favoriteRowView(r: FavoriteRowWire, t: number | null, formatTime
     changeTone: ch === null ? "muted" : ch > 0 ? "good" : ch < 0 ? "critical" : "muted",
     line: favoriteLine(r),
     volume: typeof r.volume === "number" ? volume(r.volume) : "",
-    rvol: typeof r.pillars?.rvol === "number" ? `${r.pillars.rvol.toFixed(1)}× RVOL` : "",
+    rvol: typeof r.pillars?.rvol === "number" ? `${r.pillars.rvol_lower_bound ? "≥ " : ""}${(r.pillars.rvol_lower_bound ? Math.floor(r.pillars.rvol * 10) / 10 : r.pillars.rvol).toFixed(1)}× daily RVOL` : "",
     fromHigh: fromHigh === null ? "" : fromHigh > -0.05 ? "at high" : `${pct(fromHigh)} from high`,
     fromHighTone: fromHigh !== null && fromHigh > -1 ? "text" : "muted",
     pmHigh: typeof r.pm_high === "number" ? `PM high ${rossPrice(r.pm_high)}` : "",
