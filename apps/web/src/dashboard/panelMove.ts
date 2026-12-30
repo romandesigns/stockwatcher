@@ -1,9 +1,11 @@
-import { type DashboardPanel, type PanelGroupId, type PanelOrder, PANEL_GROUPS, PANEL_LABEL, samePanelOrder } from "@stockwatcher/shared";
+import { type DashboardPanel, type PanelDrop, type PanelGroupId, type PanelOrder, PANEL_GROUP_LABEL, PANEL_GROUPS, PANEL_LABEL, samePanelOrder } from "@stockwatcher/shared";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type PointerEvent as ReactPointerEvent, type RefObject, type SetStateAction } from "react";
 
-// Moving panels (owner, 2026-12-26): grab one by its header, drop it on another, and the two swap
-// places. Pointer events and the Web Animations API, no library: a swap needs one hit test and no
-// sorting, and the drag libraries bring their own sortable model, motion and markup.
+// Moving panels (owner, 2026-12-26 and 2026-12-30): grab one by its header. Dropped on a panel of its
+// own group the two swap places; dropped in the other group (the right column, the bottom row) it goes
+// in beside the panel under the pointer and nothing leaves in return. Pointer events and the Web
+// Animations API, no library: one hit test and no sorting, and the drag libraries bring their own
+// sortable model, motion and markup.
 
 /** How far a mouse or pen moves before a press on a header is a drag (as the chart headers, useDragOut). */
 const DRAG_START_PX = 8;
@@ -18,19 +20,22 @@ const SWAP_MOTION = { duration: 300, easing: "cubic-bezier(0, 0, 0.2, 1)" } as c
 /** What a header may hold that is pressed or dragged itself: never the start of a panel drag. */
 const CONTROLS = "button,a,input,textarea,label,canvas,[tabindex],[role=button],[role=slider],[role=switch],[role=tab],[role=radio]";
 
-export interface MoveTarget {
-  id: DashboardPanel;
-  group: PanelGroupId;
-}
+/** Within this much of its edge of the layout, a group with nothing in it can be dropped into (its strip, DashboardPanels). */
+export const EMPTY_GROUP_PX = 112;
+
+/** A drop into a group, always beside a panel when it has one. */
+export type GroupDrop = Exclude<PanelDrop, { swap: string }>;
 
 /** What a panel's header needs to offer moving it; null where the panels cannot move. */
 export interface PanelMove {
   id: DashboardPanel;
-  /** The other panels on screen, in reading order. */
-  targets: readonly MoveTarget[];
-  swap: (from: DashboardPanel, to: DashboardPanel) => void;
-  /** Marks the panel the list points at (null: none). */
-  aim: (to: DashboardPanel | null) => void;
+  /** The end of the other group. */
+  other: GroupDrop;
+  /** The other panels on screen in its own group, in reading order. */
+  targets: readonly DashboardPanel[];
+  drop: (to: PanelDrop) => void;
+  /** Marks where the list points (null: nowhere). */
+  aim: (to: PanelDrop | null) => void;
   /** Whether a drag is under way (its header must not scroll the page under the finger). */
   dragging: () => boolean;
 }
@@ -61,6 +66,11 @@ interface Place {
   rect: DOMRect;
   scroll: number[];
 }
+/** The layout's own tracks, px: they change when a group gets its first panel or loses its last. */
+const tracksOf = (layout: HTMLElement) => {
+  const { gridTemplateColumns, gridTemplateRows } = getComputedStyle(layout);
+  return { gridTemplateColumns, gridTemplateRows };
+};
 const viewports = (el: Element) => [...el.querySelectorAll('[data-slot="scroll-area-viewport"]')];
 
 function openPanels(layout: HTMLElement): [string, HTMLElement][] {
@@ -73,23 +83,28 @@ function openPanels(layout: HTMLElement): [string, HTMLElement][] {
 /**
  * The arrangement to draw: `order`, one commit late, so every panel's place is measured before it
  * moves and each then travels from where it was (a drop, the move list, a reset and another device's
- * change all look the same). A size belongs to the place, so in the wide layout the two swapped
- * panels also grow or shrink into theirs; the rest stand still. While they travel the slots' own
+ * change all look the same). In the wide layout they also grow or shrink into their new size. While they travel the slots' own
  * transitions are off (`data-swapping`): the slots do not move, only what is in them.
  */
-export function useMovingOrder(order: PanelOrder, layoutRef: RefObject<HTMLDivElement | null>): { order: PanelOrder; focusAfter: (id: DashboardPanel) => void } {
+export function useMovingOrder(order: PanelOrder, layoutRef: RefObject<HTMLDivElement | null>): { order: PanelOrder; focusAfter: (id: DashboardPanel) => void; along: (change: () => void) => void } {
   const [drawn, setDrawn] = useState(order);
-  const before = useRef<Map<string, Place> | null>(null);
+  const before = useRef<{ places: Map<string, Place>; tracks: ReturnType<typeof tracksOf> } | null>(null);
   const running = useRef<Animation[]>([]);
   const focus = useRef<string | null>(null);
+  const change = useRef<(() => void) | null>(null);
 
   useLayoutEffect(() => {
     if (samePanelOrder(order, drawn)) return;
     const layout = layoutRef.current;
     if (layout) {
-      before.current = new Map(openPanels(layout).map(([id, el]) => [id, { rect: el.getBoundingClientRect(), scroll: viewports(el).map((v) => v.scrollTop) }]));
+      before.current = {
+        places: new Map(openPanels(layout).map(([id, el]) => [id, { rect: el.getBoundingClientRect(), scroll: viewports(el).map((v) => v.scrollTop) }])),
+        tracks: tracksOf(layout),
+      };
       layout.dataset.swapping = "";
     }
+    change.current?.();
+    change.current = null;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- the DOM must be measured between the two arrangements; both commits land before the paint
     setDrawn(order);
   }, [order, drawn, layoutRef]);
@@ -103,9 +118,16 @@ export function useMovingOrder(order: PanelOrder, layoutRef: RefObject<HTMLDivEl
     const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     // Stacked, a panel brings its own height along; side by side, it takes its new place's size.
     const wide = getComputedStyle(layout).display === "grid";
-    const moves = openPanels(layout).map(([id, el]) => ({ el, was: from.get(id), now: el.getBoundingClientRect() }));
     const started: Animation[] = [];
-    for (const { el, was, now } of moves) {
+    // A group opening or closing moves the tracks themselves. Sizes are measured with them where they
+    // will end; then they travel with the panels, in the same motion, instead of by the layout's own
+    // transition, which would hold every measurement at its first frame.
+    layout.style.transitionProperty = "none";
+    const tracks = tracksOf(layout);
+    const last = new Map(openPanels(layout).map(([id, el]) => [id, el.getBoundingClientRect()]));
+    if (wide && !still && (tracks.gridTemplateColumns !== from.tracks.gridTemplateColumns || tracks.gridTemplateRows !== from.tracks.gridTemplateRows)) started.push(layout.animate([from.tracks, tracks], SWAP_MOTION));
+    const moves = openPanels(layout).map(([id, el]) => ({ el, was: from.places.get(id), now: el.getBoundingClientRect(), end: last.get(id) ?? el.getBoundingClientRect() }));
+    for (const { el, was, now, end } of moves) {
       if (!was) continue;
       // Moving a node resets its scroll positions.
       viewports(el).forEach((v, i) => {
@@ -113,15 +135,17 @@ export function useMovingOrder(order: PanelOrder, layoutRef: RefObject<HTMLDivEl
       });
       const dx = was.rect.left - now.left;
       const dy = was.rect.top - now.top;
-      const resized = wide && (Math.abs(was.rect.width - now.width) > 0.5 || Math.abs(was.rect.height - now.height) > 0.5);
+      const resized = wide && (Math.abs(was.rect.width - end.width) > 0.5 || Math.abs(was.rect.height - end.height) > 0.5 || Math.abs(now.width - end.width) > 0.5 || Math.abs(now.height - end.height) > 0.5);
       if (still || (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5 && !resized)) continue;
       const size = (r: DOMRect) => (resized ? { width: `${r.width}px`, height: `${r.height}px` } : {});
-      started.push(el.animate([{ transform: `translate(${dx}px, ${dy}px)`, zIndex: 20, ...size(was.rect) }, { transform: "translate(0, 0)", zIndex: 20, ...size(now) }], SWAP_MOTION));
+      started.push(el.animate([{ transform: `translate(${dx}px, ${dy}px)`, zIndex: 20, ...size(was.rect) }, { transform: "translate(0, 0)", zIndex: 20, ...size(end) }], SWAP_MOTION));
     }
     running.current = started;
     void Promise.allSettled(started.map((a) => a.finished)).then(() => {
       // A later swap took over: it clears the mark when it ends.
-      if (running.current === started) delete layout.dataset.swapping;
+      if (running.current !== started) return;
+      delete layout.dataset.swapping;
+      layout.style.transitionProperty = "";
     });
     if (focus.current) layout.querySelector<HTMLElement>(`[data-slot-panel="${focus.current}"] [data-panel-grip]`)?.focus({ preventScroll: true });
     focus.current = null;
@@ -130,39 +154,77 @@ export function useMovingOrder(order: PanelOrder, layoutRef: RefObject<HTMLDivEl
   const focusAfter = useCallback((id: DashboardPanel) => {
     focus.current = id;
   }, []);
-  return { order: drawn, focusAfter };
+  /** Something else that must change with the next arrangement, after the panels were measured in this one (their sizes). */
+  const along = useCallback((fn: () => void) => {
+    change.current = fn;
+  }, []);
+  return { order: drawn, focusAfter, along };
 }
 
 // ---- The drag ----------------------------------------------------------------------------------
 
 export interface PanelDrag {
-  /** The panel being dragged, and the one it would swap with now. */
+  /** The panel being dragged, and where a drop would put it now. */
   from: DashboardPanel | null;
-  to: DashboardPanel | null;
+  to: PanelDrop | null;
   /** A slot's press: the start of a drag when it lands on that panel's header. */
   onPointerDown: (id: DashboardPanel, e: ReactPointerEvent<HTMLElement>) => void;
   /** The label that follows the pointer. */
   ghostRef: RefObject<HTMLDivElement | null>;
-  aim: (to: DashboardPanel | null) => void;
+  aim: (to: PanelDrop | null) => void;
   dragging: () => boolean;
 }
 
-/** The panel under a point that `from` can be dropped on. */
-function targetAt(layout: HTMLElement, from: DashboardPanel, x: number, y: number): DashboardPanel | null {
-  const slot = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-slot-panel]");
-  if (!slot || !layout.contains(slot) || slot.dataset.show !== "open") return null;
-  const id = slot.dataset.slotPanel as DashboardPanel;
-  return id === from ? null : id;
+const groupOf = (el: Element) => el.closest<HTMLElement>("[data-panel-group]")?.dataset.panelGroup as PanelGroupId | undefined;
+const idOf = (slot: HTMLElement) => slot.dataset.slotPanel as DashboardPanel;
+const openSlots = (layout: HTMLElement, group: PanelGroupId) => [...layout.querySelectorAll<HTMLElement>(`[data-panel-group="${group}"] [data-slot-panel][data-show="open"]`)];
+
+/** Beside `slot`: before the panel after it when there is one, so one gap is one drop. */
+export function besides(ids: readonly DashboardPanel[], id: DashboardPanel, after: boolean): Pick<GroupDrop, "anchor" | "after"> {
+  const next = after ? ids[ids.indexOf(id) + 1] : id;
+  return next === undefined ? { anchor: id, after: true } : { anchor: next, after: false };
 }
+
+/** Where dropping `from` at a point would put it. */
+function dropAt(layout: HTMLElement, from: DashboardPanel, x: number, y: number): PanelDrop | null {
+  const home = layout.querySelector(`[data-slot-panel="${from}"]`);
+  const own = home && groupOf(home);
+  const hit = document.elementFromPoint(x, y);
+  if (!own || !hit || !layout.contains(hit)) return null;
+  const wide = getComputedStyle(layout).display === "grid";
+  const group = groupOf(hit);
+  if (!group) {
+    // The other group is empty, so it has no room of its own to point at: its edge of the layout stands in.
+    const empty: PanelGroupId = own === "side" ? "bottom" : "side";
+    const r = layout.getBoundingClientRect();
+    const near = empty === "side" ? r.right - x : r.bottom - y;
+    return wide && near < EMPTY_GROUP_PX && openSlots(layout, empty).length === 0 ? { group: empty } : null;
+  }
+  const slots = openSlots(layout, group);
+  // In the gap between two panels it is still the nearest one's.
+  const gap = (el: HTMLElement) => {
+    const r = el.getBoundingClientRect();
+    return Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom));
+  };
+  const slot = slots.reduce<HTMLElement | null>((best, el) => (!best || gap(el) < gap(best) ? el : best), null);
+  if (!slot) return null;
+  if (group === own) return idOf(slot) === from ? null : { swap: idOf(slot) };
+  const r = slot.getBoundingClientRect();
+  // The column stacks and the row runs across; stacked, they are two to a row where they fit.
+  const across = wide ? group === "bottom" : r.width < layout.clientWidth * 0.75;
+  const after = across ? x > r.left + r.width / 2 : y > r.top + r.height / 2;
+  return { group, ...besides(slots.map(idOf), idOf(slot), after) };
+}
+const sameDrop = (a: PanelDrop | null, b: PanelDrop | null) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
  * Dragging a panel by its header. Mouse and pen: past DRAG_START_PX. Touch: after a still hold of
- * HOLD_MS, so scrolling the page or a list never lifts one. Dropped anywhere but on another panel,
+ * HOLD_MS, so scrolling the page or a list never lifts one. Dropped where no panel can go,
  * on Escape, when the window loses focus or when the panel itself goes away, nothing changes.
  */
-export function usePanelDrag(layoutRef: RefObject<HTMLDivElement | null>, shown: readonly DashboardPanel[], onDrop: (from: DashboardPanel, to: DashboardPanel) => void, onPhase: (from: DashboardPanel, phase: "lifted" | "cancelled") => void): PanelDrag {
+export function usePanelDrag(layoutRef: RefObject<HTMLDivElement | null>, shown: readonly DashboardPanel[], onDrop: (from: DashboardPanel, to: PanelDrop) => void, onPhase: (from: DashboardPanel, phase: "lifted" | "cancelled") => void): PanelDrag {
   const [from, setFrom] = useState<DashboardPanel | null>(null);
-  const [to, setTo] = useState<DashboardPanel | null>(null);
+  const [to, setTo] = useState<PanelDrop | null>(null);
   const ghostRef = useRef<HTMLDivElement>(null);
   const cancel = useRef<(() => void) | null>(null);
   const active = useRef(false);
@@ -190,7 +252,7 @@ export function usePanelDrag(layoutRef: RefObject<HTMLDivElement | null>, shown:
       const scroller = layout.closest('[data-slot="scroll-area-viewport"]');
       const start = { x: e.clientX, y: e.clientY };
       let at = start;
-      let over: DashboardPanel | null = null;
+      let over: PanelDrop | null = null;
       let frame = 0;
 
       const follow = () => {
@@ -201,8 +263,8 @@ export function usePanelDrag(layoutRef: RefObject<HTMLDivElement | null>, shown:
           const y = touch ? at.y - g.offsetHeight - 28 : at.y + 14;
           g.style.transform = `translate(${Math.max(8, Math.min(window.innerWidth - g.offsetWidth - 8, x))}px, ${Math.max(8, Math.min(window.innerHeight - g.offsetHeight - 8, y))}px)`;
         }
-        const next = targetAt(layout, id, at.x, at.y);
-        if (next !== over) {
+        const next = dropAt(layout, id, at.x, at.y);
+        if (!sameDrop(next, over)) {
           over = next;
           setTo(next);
         }
@@ -262,7 +324,7 @@ export function usePanelDrag(layoutRef: RefObject<HTMLDivElement | null>, shown:
       };
       const up = (ev: PointerEvent) => {
         if (ev.pointerId !== pointer) return;
-        const target = active.current ? targetAt(layout, id, ev.clientX, ev.clientY) : null;
+        const target = active.current ? dropAt(layout, id, ev.clientX, ev.clientY) : null;
         if (!target) return abort(ev);
         stop(true);
         latest.current.onDrop(id, target);
@@ -322,4 +384,8 @@ export function placeOf(id: DashboardPanel, shown: Readonly<Record<PanelGroupId,
   const g = PANEL_GROUPS.find((x) => shown[x].includes(id));
   return g ? `${g === "side" ? "right column" : "bottom row"}, ${shown[g].indexOf(id) + 1} of ${shown[g].length}` : "";
 }
-export const swapSentence = (from: DashboardPanel, to: DashboardPanel): string => `${PANEL_LABEL[from]} swapped with ${PANEL_LABEL[to]}`;
+const groupName = (g: PanelGroupId) => PANEL_GROUP_LABEL[g].toLowerCase();
+/** What a drop does, after the panel's name: beside the pointer ("swap with Runners"). */
+export const dropWords = (to: PanelDrop): string => ("swap" in to ? `swap with ${PANEL_LABEL[to.swap as DashboardPanel]}` : `to the ${groupName(to.group)}`);
+/** And once done, for the announcement. */
+export const dropSentence = (id: DashboardPanel, to: PanelDrop): string => ("swap" in to ? `${PANEL_LABEL[id]} swapped with ${PANEL_LABEL[to.swap as DashboardPanel]}` : `${PANEL_LABEL[id]} moved`);

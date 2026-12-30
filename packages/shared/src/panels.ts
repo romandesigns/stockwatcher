@@ -114,7 +114,10 @@ export function visiblePanels<P extends DashboardPanel>(order: readonly P[], cou
   return order.filter((p) => (counts[p] ?? 0) > 0 && !hidden.includes(p));
 }
 
-// ---- The arrangement: dragging a panel onto another swaps the two (owner, 2026-12-26) -----------
+// ---- The arrangement -----------------------------------------------------------------------------
+// Dropped on a panel of its own group, a panel swaps places with it (owner, 2026-12-26). Dropped in
+// the other group it moves there and nothing leaves in return (owner, 2026-12-30: "drag and drop Ross
+// panel to the right column where the opportunities panel is … and the other way around").
 
 export type PanelGroupId = "side" | "bottom";
 export const PANEL_GROUPS: readonly PanelGroupId[] = ["side", "bottom"];
@@ -172,6 +175,19 @@ export function swapPanels(order: PanelOrder, a: string, b: string): PanelOrder 
   if (a === b || !has(a) || !has(b)) return order;
   const swap = (ids: readonly string[]) => ids.map((id) => (id === a ? b : id === b ? a : id));
   return { side: swap(order.side), bottom: swap(order.bottom) };
+}
+
+/** Where a dropped panel goes: another panel's place (`swap`), or into a group beside `anchor` (none: at its end). */
+export type PanelDrop = { swap: string } | { group: PanelGroupId; anchor?: string; after?: boolean };
+
+/** The arrangement after one drop. Unchanged when it makes no sense: an unknown panel, itself as the anchor. */
+export function dropPanel(order: PanelOrder, id: string, drop: PanelDrop): PanelOrder {
+  if ("swap" in drop) return swapPanels(order, id, drop.swap);
+  const { group, anchor, after = false } = drop;
+  if (!PANEL_GROUPS.some((g) => order[g].includes(id)) || anchor === id || (anchor !== undefined && !order[group].includes(anchor))) return order;
+  const left = { side: order.side.filter((p) => p !== id), bottom: order.bottom.filter((p) => p !== id) };
+  const at = anchor === undefined ? left[group].length : left[group].indexOf(anchor) + (after ? 1 : 0);
+  return { ...left, [group]: left[group].toSpliced(at, 0, id) };
 }
 
 /** Whether two arrangements draw the same: panels this build does not know are left out. */

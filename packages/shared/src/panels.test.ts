@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { detectionSnapshotView, EMPTY_DETECTION, type DetectionCoreEpisode, type DetectionMessage, type DetectionState } from "./detection.ts";
-import { detectionItemCount, detectionView, detectionViewCounts, BOTTOM_PANELS, DEFAULT_PANEL_ORDER, knownPanels, PANEL_LABEL, panelOnPage, parsePanelOrder, samePanelOrder, swapPanels, panelsSettled, rocketItemCount, rocketSectionCounts, rossItemCount, SIDE_PANELS, spansPair, SWITCH_PANELS, TAPE_PANEL, visiblePanels } from "./panels.ts";
+import { detectionItemCount, detectionView, detectionViewCounts, BOTTOM_PANELS, DEFAULT_PANEL_ORDER, dropPanel, knownPanels, PANEL_LABEL, panelOnPage, parsePanelOrder, samePanelOrder, swapPanels, panelsSettled, rocketItemCount, rocketSectionCounts, rossItemCount, SIDE_PANELS, spansPair, SWITCH_PANELS, TAPE_PANEL, visiblePanels } from "./panels.ts";
 import { EMPTY_ROCKET, type RocketPanelWire, type RocketState } from "./rocket.ts";
 import { EMPTY_ROSS, type RossState } from "./ross.ts";
 import type { RossPanelWire } from "./protocol.ts";
@@ -106,6 +106,33 @@ describe("dashboard panels (web)", () => {
     expect(panelsSettled([true, false, undefined])).toBe(true);
     expect(panelsSettled([true, null])).toBe(false);
     expect(panelsSettled([])).toBe(true);
+  });
+});
+
+describe("the arrangement: a panel moves into the other group (owner, 2026-12-30)", () => {
+  const order = { side: ["a", "b"], bottom: ["c", "d", "e"] };
+  test("it goes in beside the anchor, or at the end, and nothing leaves in return", () => {
+    expect(dropPanel(order, "c", { group: "side", anchor: "a", after: true })).toEqual({ side: ["a", "c", "b"], bottom: ["d", "e"] });
+    expect(dropPanel(order, "a", { group: "bottom", anchor: "d" })).toEqual({ side: ["b"], bottom: ["c", "a", "d", "e"] });
+    expect(dropPanel(order, "d", { group: "side" })).toEqual({ side: ["a", "b", "d"], bottom: ["c", "e"] });
+    expect(dropPanel({ side: [], bottom: ["c"] }, "c", { group: "side" })).toEqual({ side: ["c"], bottom: [] });
+  });
+
+  test("on a panel's place the two swap; there and back is where it started", () => {
+    expect(dropPanel(order, "c", { swap: "e" })).toEqual({ side: ["a", "b"], bottom: ["e", "d", "c"] });
+    expect(dropPanel(dropPanel(order, "c", { group: "side", anchor: "b" }), "c", { group: "bottom", anchor: "d" })).toEqual(order);
+  });
+
+  test("a move that makes no sense changes nothing", () => {
+    expect(dropPanel(order, "nope", { group: "side" })).toBe(order);
+    expect(dropPanel(order, "a", { group: "side", anchor: "a" })).toBe(order);
+    expect(dropPanel(order, "c", { group: "side", anchor: "d" })).toBe(order);
+  });
+
+  test("what was moved is read back as it was saved, with a whole group emptied too", () => {
+    const all = DEFAULT_PANEL_ORDER.side.reduce((o, id) => dropPanel(o, id, { group: "bottom" }), DEFAULT_PANEL_ORDER);
+    expect(all.side).toEqual([]);
+    expect(parsePanelOrder(JSON.parse(JSON.stringify(all)))).toEqual(all);
   });
 });
 

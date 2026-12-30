@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { PRACTICE_SIDE } from "../practice/layout.ts";
 import { DASHBOARD_SIDE, DashboardPanels, type SideColumn } from "./DashboardPanels.tsx";
 import { SessionList } from "./MoversPanel.tsx";
+import { besides } from "./panelMove.ts";
 
 // The dashboard layout (owner, 2026-10-30) and its hide-when-empty rule (owner, 2026-10-22).
 // Static renders: effects (the settle timer, the presence timers) do not run, which is the first
@@ -56,11 +57,11 @@ interface Channels {
   q?: MoversChannel;
   hidden?: string[];
   order?: PanelOrder;
-  onSwap?: () => void;
+  onMove?: () => void;
 }
-const render = ({ r, k, d, p, q, hidden, order, onSwap }: Channels, side?: SideColumn) =>
+const render = ({ r, k, d, p, q, hidden, order, onMove }: Channels, side?: SideColumn) =>
   renderToStaticMarkup(
-    <DashboardPanels ross={r && (channel(r) as RossChannel)} rocket={k && (channel(k) as RocketChannel)} detection={d && (channel(d) as DetectionChannel)} pressure={p} movers={q} hidden={hidden} order={order} onSwap={onSwap} onPick={() => {}} onEpisodePick={() => {}} sideColumn={side}>
+    <DashboardPanels ross={r && (channel(r) as RossChannel)} rocket={k && (channel(k) as RocketChannel)} detection={d && (channel(d) as DetectionChannel)} pressure={p} movers={q} hidden={hidden} order={order} onMove={onMove} onPick={() => {}} onEpisodePick={() => {}} sideColumn={side}>
       <div data-testid="charts" />
     </DashboardPanels>,
   );
@@ -146,13 +147,27 @@ describe("dashboard layout: right column and bottom row (owner, 2026-10-30)", ()
   });
 
   test("every panel's header offers a labelled move where panels can move, and only there", () => {
-    const html = render({ ...everything(), onSwap: () => {} });
+    const html = render({ ...everything(), onMove: () => {} });
     for (const t of ["Signals", "Top Gainers", "Ross Panel", "Runners", "Halt watcher", "Hot stocks"]) expect(html).toContain(`aria-label="Move ${t}"`);
     expect([...html.matchAll(/data-panel-header/g)].length).toBeGreaterThanOrEqual(6);
     expect(html).toMatch(/data-panel-grip[^>]*aria-haspopup="menu"/);
-    // Nothing to swap with, or a layout that cannot be rearranged: no handle.
+    // A layout that cannot be rearranged has no handle; a lone panel can still go to the other group.
     expect(render(everything())).not.toContain('aria-label="Move ');
-    expect(render({ d: detection(["CCCC"]), r: ross([]), k: rocket([]), p: pressureChannel([]), q: moversChannel(moversState({})), onSwap: () => {} })).not.toContain('aria-label="Move ');
+    expect(render({ d: detection(["CCCC"]), r: ross([]), k: rocket([]), p: pressureChannel([]), q: moversChannel(moversState({})), onMove: () => {} })).toContain('aria-label="Move Signals"');
+  });
+
+  test("one gap is one drop: after a panel is before the next, except at the end", () => {
+    const ids = ["signals", "gainers"] as const;
+    expect(besides(ids, "signals", true)).toEqual({ anchor: "gainers", after: false });
+    expect(besides(ids, "gainers", false)).toEqual({ anchor: "gainers", after: false });
+    expect(besides(ids, "gainers", true)).toEqual({ anchor: "gainers", after: true });
+  });
+
+  test("only a group with nothing in it offers a strip to drop into", () => {
+    const strips = (html: string) => [...html.matchAll(/data-empty-group="(\w+)"/g)].map((m) => m[1]);
+    expect(strips(render({ ...everything(), onMove: () => {} }))).toEqual([]);
+    expect(strips(render({ ...everything(), hidden: ["signals", "gainers"], onMove: () => {} }))).toEqual(["side"]);
+    expect(strips(render({ ...everything(), hidden: ["signals", "gainers"] }))).toEqual([]);
   });
 
   test("an odd group's lone last panel spans the pair when stacked; an even one does not", () => {

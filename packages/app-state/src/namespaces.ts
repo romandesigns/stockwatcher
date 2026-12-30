@@ -1,5 +1,5 @@
 import { parseIndicators, parseLayers, TIMEFRAMES, TRADE_SIZES, type ChartLayers, type IndicatorSpec, type Timeframe } from "@stockwatcher/chart-core";
-import { knownPanels, MAX_FAVORITES, MAX_TICKER_RECENTS, parsePanelOrder, samePanelOrder, swapPanels, DEFAULT_PANEL_ORDER, type PanelOrder, type PanelPage } from "@stockwatcher/shared";
+import { knownPanels, MAX_FAVORITES, MAX_TICKER_RECENTS, parsePanelOrder, samePanelOrder, dropPanel, DEFAULT_PANEL_ORDER, type PanelDrop, type PanelOrder, type PanelPage } from "@stockwatcher/shared";
 
 // The app-level state that syncs across devices on top of chart-core's SYNC_NS (owner,
 // 2026-10-18: "sync everything possible"; docs/architecture/app-state.md). Same rules as the
@@ -105,9 +105,9 @@ function withPanelOrder(raw: unknown, page: PanelPage, order: PanelOrder | null)
   return { ...doc, [page]: order ? { ...rest, order } : rest };
 }
 
-/** The document with two panels of one page in each other's place. */
-export function withPanelsSwapped(raw: unknown, page: PanelPage, a: string, b: string): Record<string, unknown> {
-  const next = swapPanels(parsePanelOrders(raw)[page], a, b);
+/** The document with one panel of a page dropped somewhere else ({@link PanelDrop}). */
+export function withPanelDropped(raw: unknown, page: PanelPage, id: string, drop: PanelDrop): Record<string, unknown> {
+  const next = dropPanel(parsePanelOrders(raw)[page], id, drop);
   // A newer build's panel in it may sit anywhere: then the arrangement is kept, whatever it looks like here.
   const all = [...next.side, ...next.bottom];
   const isDefault = samePanelOrder(next, DEFAULT_PANEL_ORDER) && knownPanels(all).length === all.length;

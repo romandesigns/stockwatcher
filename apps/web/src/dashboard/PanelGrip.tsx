@@ -1,6 +1,6 @@
 import { Icon } from "@stockwatcher/chart-web";
 import { cn, DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel } from "@stockwatcher/chart-web/ui";
-import { PANEL_GROUP_LABEL, PANEL_GROUPS, PANEL_LABEL } from "@stockwatcher/shared";
+import { PANEL_GROUP_LABEL, PANEL_LABEL } from "@stockwatcher/shared";
 import { useContext, useEffect, useRef, useState } from "react";
 import { PanelMoveContext } from "./panelMove.ts";
 
@@ -8,7 +8,7 @@ import { PanelMoveContext } from "./panelMove.ts";
  * A panel header's handle for moving the panel (owner, 2026-12-26). It sits in the panel's own left
  * padding, so no header gives up room for it: shown on hover and focus with a mouse, always on
  * touch. Dragging it is dragging the header (panelMove.ts); pressing it (click, tap, Enter or
- * Space) lists the other panels to swap with, which is the way without a pointer and the quick way
+ * Space) lists the other group to move to and the panels to swap with, which is the way without a pointer and the quick way
  * on a phone, where the panels are screens apart. The header carries
  * `data-panel-header`; the title's own row is `relative`, so the grip stays beside the title when the
  * header wraps (`className` moves it where that row starts further in). Draws nothing where the panel cannot move.
@@ -30,7 +30,7 @@ export function PanelGrip({ className }: { className?: string }) {
     return () => header.removeEventListener("touchmove", stay);
   }, [dragging]);
   if (!move) return null;
-  const { id, targets, swap, aim } = move;
+  const { id, other, targets, drop, aim } = move;
   const label = PANEL_LABEL[id];
   const change = (next: boolean) => {
     setOpen(next);
@@ -59,22 +59,23 @@ export function PanelGrip({ className }: { className?: string }) {
       </button>
       <DropdownMenu open={open} onOpenChange={change}>
         {/* A panel is bg-card like the menu's own surface: one step up, so the list reads as on top of it. */}
-        <DropdownMenuContent anchor={ref} finalFocus={ref} className="bg-bg-raised" aria-label={`Swap ${label} with`}>
-          {PANEL_GROUPS.map((g) => {
-            const items = targets.filter((t) => t.group === g);
-            return (
-              items.length > 0 && (
-                <DropdownMenuGroup key={g}>
-                  <DropdownMenuLabel>{g === targets[0]?.group ? `Swap with · ${PANEL_GROUP_LABEL[g]}` : PANEL_GROUP_LABEL[g]}</DropdownMenuLabel>
-                  {items.map((t) => (
-                    <DropdownMenuItem key={t.id} onFocus={() => aim(t.id)} onClick={() => swap(id, t.id)}>
-                      {PANEL_LABEL[t.id]}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuGroup>
-              )
-            );
-          })}
+        <DropdownMenuContent anchor={ref} finalFocus={ref} className="bg-bg-raised" aria-label={`Move ${label}`}>
+          <DropdownMenuGroup>
+            <DropdownMenuLabel>Move to</DropdownMenuLabel>
+            <DropdownMenuItem onFocus={() => aim(other)} onClick={() => drop(other)}>
+              {PANEL_GROUP_LABEL[other.group]}
+            </DropdownMenuItem>
+          </DropdownMenuGroup>
+          {targets.length > 0 && (
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>Swap with</DropdownMenuLabel>
+              {targets.map((t) => (
+                <DropdownMenuItem key={t} onFocus={() => aim({ swap: t })} onClick={() => drop({ swap: t })}>
+                  {PANEL_LABEL[t]}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuGroup>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
     </>

@@ -27,7 +27,7 @@ export function panelsSection(
     id: "panels",
     label: "Panels",
     icon: "dashboard",
-    description: "Which panels each page may show. A panel with nothing in it stays hidden. Drag a panel by its heading onto another to swap them.",
+    description: "Which panels each page may show. A panel with nothing in it stays hidden. Drag a panel by its heading to move it.",
     render: () => (
       <section aria-label="Panels per page" className="flex flex-col px-0.5">
         <div aria-hidden className={`${COLUMNS} px-2 pb-1 text-[11px] text-text-faint`}>

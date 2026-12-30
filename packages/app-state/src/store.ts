@@ -26,7 +26,7 @@ import {
   type Timeframe,
   type ToolboxPlacement,
 } from "@stockwatcher/chart-core";
-import { DETECTORS_NS, HOD_FILTER_NS, detectorPatch, parseThemePref, TRADE_REVIEW_NS, parseReviewRev, type PanelPage, type ThemePref, parseDetectorSwitches, parseNoticeChartContext, pushRecentTicker, type NoticeChartContext, type AlertEventWire, type AlertsServerMessage, type AlertsStatusWire, type SettingsSync } from "@stockwatcher/shared";
+import { DETECTORS_NS, HOD_FILTER_NS, detectorPatch, parseThemePref, TRADE_REVIEW_NS, parseReviewRev, type PanelDrop, type PanelPage, type ThemePref, parseDetectorSwitches, parseNoticeChartContext, pushRecentTicker, type NoticeChartContext, type AlertEventWire, type AlertsServerMessage, type AlertsStatusWire, type SettingsSync } from "@stockwatcher/shared";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { parsePracticeTrading, PRACTICE_TRADING_NS, type PracticeTrading } from "./practiceTrading.ts";
 import { parseBrokerStatus, parseDailyLoss, parseStartingCash, parseTradingAccount, TRADING_NS, type BrokerStatus, type LiveAccount, type TradingAccount } from "./trading.ts";
@@ -47,7 +47,7 @@ import {
   parseView,
   withPanelOrderReset,
   withPanelShown,
-  withPanelsSwapped,
+  withPanelDropped,
   type AssistantActivity,
   type DashboardSlot,
   type DashboardState,
@@ -176,7 +176,7 @@ export interface AppState {
   themePref: ThemePref;
   /** The panels switched off on each page (APP_NS.panels, Settings → Panels). */
   hiddenPanels: HiddenPanels;
-  /** Where each page's panels sit (APP_NS.panels; a panel dropped on another swaps the two). */
+  /** Where each page's panels sit (APP_NS.panels; dropped in the other group it moves there, in its own it swaps). */
   panelOrders: PanelOrders;
   /** Which account the live market's orders go to (Settings → Trading), and the server's word on Alpaca paper. */
   tradingAccount: TradingAccount;
@@ -261,7 +261,7 @@ export interface AppState {
   /** Shows or hides one dashboard panel on one page. */
   setPanelShown(page: PanelPage, panel: string, shown: boolean): void;
   /** Puts two panels of one page in each other's place. */
-  swapPanels(page: PanelPage, a: string, b: string): void;
+  dropPanel(page: PanelPage, id: string, drop: PanelDrop): void;
   /** One page's panels back where they are by default. */
   resetPanelOrder(page: PanelPage): void;
   /** Writes the shown symbol's drawings back as a per-drawing patch (never overwrites another device's edit of a different drawing). */
@@ -622,7 +622,7 @@ export function createAppStore({ sync, device, legacy }: AppStoreOptions): AppSt
     setTradeQty: (qty) => sync.set(APP_NS.tradeQty, parseTradeQty(qty)),
     setThemePref: (pref) => sync.set(APP_NS.theme, parseThemePref(pref)),
     setPanelShown: (page, panel, shown) => savePanels(page, withPanelShown(sync.get(APP_NS.panels), page, panel, shown)),
-    swapPanels: (page, a, b) => savePanels(page, withPanelsSwapped(sync.get(APP_NS.panels), page, a, b)),
+    dropPanel: (page, id, drop) => savePanels(page, withPanelDropped(sync.get(APP_NS.panels), page, id, drop)),
     resetPanelOrder: (page) => savePanels(page, withPanelOrderReset(sync.get(APP_NS.panels), page)),
     setDrawings: (next) => {
       const ns = get().shownSymbol ? drawingsNs(get().shownSymbol) : null;

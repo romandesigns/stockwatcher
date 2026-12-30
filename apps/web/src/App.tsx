@@ -13,7 +13,7 @@ import {
   type ReplayScope,
 } from "@stockwatcher/chart-core";
 import { PROFILE_BINS } from "@stockwatcher/app-state";
-import { TAPE_PANEL } from "@stockwatcher/shared";
+import { type PanelDrop, TAPE_PANEL } from "@stockwatcher/shared";
 import { Icon, ReplayPlayer, Tape, useReplayStopped } from "@stockwatcher/chart-web";
 import { ScrollArea, Tip, ToggleGroup, ToggleGroupItem, cn } from "@stockwatcher/chart-web/ui";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -171,7 +171,7 @@ function PracticeApp({ choice, feed }: { choice: SourceChoice; feed: ChartFeed }
   const hiddenPanels = useApp((s) => s.hiddenPanels.practice);
   const showTape = !hiddenPanels.includes(TAPE_PANEL);
   const panelOrder = useApp((s) => s.panelOrders.practice);
-  const swapPanels = useCallback((a: string, b: string) => app.swapPanels("practice", a, b), [app]);
+  const dropPanel = useCallback((id: string, drop: PanelDrop) => app.dropPanel("practice", id, drop), [app]);
   const replayDays = useReplayDays(clockDay);
   const dayOptions = useMemo(() => replayDayOptions(replayDays.state?.days ?? []), [replayDays.state]);
   // What the selected chart shows, for the replay bar and the tape (practice/selectedChart.ts).
@@ -378,7 +378,7 @@ function PracticeApp({ choice, feed }: { choice: SourceChoice; feed: ChartFeed }
       {/* The live dashboard's panels around the charts (DashboardPanels: the right column and the
           bottom row, each panel shown while it has items), every one on the replay market. */}
       <ScrollArea className="flex-1" viewportClassName="@container/panel flex flex-col">
-        <DashboardPanels ross={feed.ross} rocket={feed.rocket} detection={feed.detection} favorites={feed.favorites} pressure={feed.pressure} movers={feed.movers} hod={feed.hod} pending={feed.pending} opportunities={feed.opportunities} trades={pastTrades} tradesOptions={tradesOptions} hidden={hiddenPanels} order={panelOrder} onSwap={swapPanels} onPick={pick} onEpisodePick={pickEpisode} onEpisodeClear={clearEpisode} sideColumn={PRACTICE_SIDE}>
+        <DashboardPanels ross={feed.ross} rocket={feed.rocket} detection={feed.detection} favorites={feed.favorites} pressure={feed.pressure} movers={feed.movers} hod={feed.hod} pending={feed.pending} opportunities={feed.opportunities} trades={pastTrades} tradesOptions={tradesOptions} hidden={hiddenPanels} order={panelOrder} onMove={dropPanel} onPick={pick} onEpisodePick={pickEpisode} onEpisodeClear={clearEpisode} sideColumn={PRACTICE_SIDE}>
           {main}
         </DashboardPanels>
       </ScrollArea>

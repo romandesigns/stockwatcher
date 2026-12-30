@@ -183,7 +183,7 @@ describe("app store: synced state", () => {
     const r = rig();
     expect(r.s().panelOrders).toEqual({ dashboard: DEFAULT_PANEL_ORDER, practice: DEFAULT_PANEL_ORDER });
     r.s().setPanelShown("practice", "halt", false);
-    r.s().swapPanels("practice", "signals", "hot");
+    r.s().dropPanel("practice", "signals", { swap: "hot" });
     expect(r.s().panelOrders.dashboard).toEqual(DEFAULT_PANEL_ORDER);
     expect(r.s().panelOrders.practice.side).toEqual(["opportunities", "ai", "favorites", "hot", "gainers"]);
     expect(r.s().hiddenPanels.practice).toEqual(["halt"]);
@@ -193,9 +193,20 @@ describe("app store: synced state", () => {
     r.s().resetPanelOrder("practice");
     expect(r.sync.get(APP_NS.panels)).toEqual({ practice: { hidden: ["halt", "ross"] } });
     // Swapping back by hand is the default too.
-    r.s().swapPanels("practice", "ai", "hot");
-    r.s().swapPanels("practice", "ai", "hot");
+    r.s().dropPanel("practice", "ai", { swap: "hot" });
+    r.s().dropPanel("practice", "ai", { swap: "hot" });
     expect(r.sync.get(APP_NS.panels)).toEqual({ practice: { hidden: ["halt", "ross"] } });
+  });
+
+  test("a panel dropped in the other group moves there; put back, the arrangement is the default again", () => {
+    const r = rig();
+    r.s().dropPanel("dashboard", "ross", { group: "side", anchor: "opportunities", after: true });
+    expect(r.s().panelOrders.dashboard.side).toEqual(["opportunities", "ross", "ai", "favorites", "signals", "gainers"]);
+    expect(r.s().panelOrders.dashboard.bottom).not.toContain("ross");
+    expect(r.s().panelOrders.practice).toEqual(DEFAULT_PANEL_ORDER);
+    r.s().dropPanel("dashboard", "ross", { group: "bottom", anchor: DEFAULT_PANEL_ORDER.bottom[DEFAULT_PANEL_ORDER.bottom.indexOf("ross") + 1] });
+    expect(r.s().panelOrders.dashboard).toEqual(DEFAULT_PANEL_ORDER);
+    expect(r.sync.get(APP_NS.panels)).not.toHaveProperty("dashboard.order");
   });
 
   test("another device's arrangement arrives; an older client's document has none", () => {
