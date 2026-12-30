@@ -15,6 +15,7 @@ import {
   buildSlots,
   padRange,
   formatAxisTag,
+  formatPointerTag,
   indexScale,
   priceAxisTicks,
   priceToUnit,
@@ -666,8 +667,13 @@ export function layoutChart(model: ChartModel, state: ChartState, theme: ChartTh
     if (p && inside(g.plot, p.x, p.y)) {
       const y = Math.round(p.y) + 0.5;
       out.push({ kind: "line", x1: g.plot.x, y1: y, x2: g.plot.x + g.plot.w, y2: y, stroke: theme.crosshair, lineWidth: 1, dash: [3, 3], layer: "crosshair" });
-      out.push({ kind: "rect", x: g.priceAxis.x + 2, y: y - 9, w: g.priceAxis.w - 2, h: 18, fill: theme.crosshairLabelBg, radius: 3, layer: "crosshair" });
-      out.push({ kind: "text", x: g.priceAxis.x + 1 + g.priceAxis.w / 2, y, text: formatAxisTag(model, yPrice(price, p.y)), fill: theme.crosshairLabelText, fontSize: fs, fontFamily: mono, fontWeight: 500, align: "center", baseline: "middle", layer: "crosshair" });
+      // Flush right in the column. A sub-$1 price's four decimals can be wider than the column, which
+      // is sized for its labels at rest: the tag then reaches left over the plot while hovering.
+      const text = formatPointerTag(model, yPrice(price, p.y));
+      const right = g.priceAxis.x + g.priceAxis.w;
+      const w = Math.max(g.priceAxis.w - 2, Math.ceil(text.length * fs * MONO_ADVANCE) + 6);
+      out.push({ kind: "rect", x: right - w, y: y - 9, w, h: 18, fill: theme.crosshairLabelBg, radius: 3, layer: "crosshair" });
+      out.push({ kind: "text", x: right - w / 2, y, text, fill: theme.crosshairLabelText, fontSize: fs, fontFamily: mono, fontWeight: 500, align: "center", baseline: "middle", layer: "crosshair" });
     }
   }
 

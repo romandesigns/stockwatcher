@@ -353,6 +353,14 @@ export function formatAxisTag(m: { price: PriceScale | null }, p: number): strin
   return m.price ? formatAxisValue(m.price, p, AXIS_DECIMALS) : formatPrice(p, AXIS_DECIMALS);
 }
 
+/**
+ * The crosshair's price tag. Unlike the tags at rest it reads out one exact price, so below $1 it
+ * shows the quote's four decimals ("0.6505"; owner, 2026-12-30); percent mode stays a percent.
+ */
+export function formatPointerTag(m: { price: PriceScale | null }, p: number): string {
+  return m.price ? formatAxisValue(m.price, p) : formatPrice(p);
+}
+
 // Price zoom limits: span / |mid| for linear and percent, the ln-span for log.
 const MIN_REL_SPAN = 1e-5;
 const MAX_REL_SPAN = 50;

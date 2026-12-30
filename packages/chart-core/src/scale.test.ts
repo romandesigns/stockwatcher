@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { backToLatestMs, formatAxisTag, priceAxisTicks, backToLatestStep, buildSlots, defaultViewport, followLatest, MAX_BAR_SPACING, MIN_BAR_SPACING, ensureVisible, indexScale, isPannedBack, niceTicks, pan, panSlots, RIGHT_MARGIN_PX, rightEdge, rightMarginSlots, slotAt, slotsBehindLatest, slotX, timeTicks, zoom } from "./scale.ts";
+import { backToLatestMs, formatAxisTag, formatPointerTag, priceAxisTicks, backToLatestStep, buildSlots, defaultViewport, followLatest, MAX_BAR_SPACING, MIN_BAR_SPACING, ensureVisible, indexScale, isPannedBack, niceTicks, pan, panSlots, RIGHT_MARGIN_PX, rightEdge, rightMarginSlots, slotAt, slotsBehindLatest, slotX, timeTicks, zoom } from "./scale.ts";
 import { fixtureCandles, T0 } from "./testFixture.ts";
 
 describe("buildSlots", () => {
@@ -183,6 +183,10 @@ describe("price column tags", () => {
     expect(formatAxisTag({ price: { lo: 0.012, hi: 0.014, top: 0, bottom: 300 } }, 0.01234)).toBe("0.01");
     expect(formatAxisTag({ price: { lo: 100, hi: 200, top: 0, bottom: 300 } }, 150.456)).toBe("150.46");
     expect(formatAxisTag({ price: { ...scale, type: "percent", base: 0.25 } }, 0.275)).toBe("+10.00%");
+    // The crosshair's own tag: four decimals below $1, cents from $1 up.
+    expect(formatPointerTag({ price: scale }, 0.6505)).toBe("0.6505");
+    expect(formatPointerTag({ price: scale }, 1.234)).toBe("1.23");
+    expect(formatPointerTag({ price: { ...scale, type: "percent", base: 0.25 } }, 0.275)).toBe("+10.00%");
   });
   test("the axis never steps finer than a cent", () => {
     const t = priceAxisTicks({ lo: 0.26, hi: 0.29, top: 0, bottom: 500 }, 10);

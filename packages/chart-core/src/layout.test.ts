@@ -91,6 +91,22 @@ describe("layout", () => {
     expect(list.some((p) => p.kind === "path" && p.fill === "up")).toBe(true);
     expect(list.some((p) => p.kind === "rect" && p.fill === "crosshairLabelBg")).toBe(true);
   });
+
+  test("below $1 the crosshair tag has four decimals and fits its box; the column keeps its width", () => {
+    const k = 0.65 / snap.candles.at(-1)!.c;
+    const candles = snap.candles.map((c) => ({ ...c, o: c.o * k, h: c.h * k, l: c.l * k, c: c.c * k }));
+    const cheap = { ...state, candles, profile: null };
+    const at = { ...cheap, pointer: { x: 50, y: 60 } };
+    const axis = computeChartModel(at, vp, size).geometry.priceAxis;
+    expect(axis).toEqual(computeChartModel(cheap, vp, size).geometry.priceAxis);
+    const list = layout(at, vp, theme, size);
+    const text = list.find((p) => p.kind === "text" && p.fill === "crosshairLabelText" && /^0\.\d+$/.test(p.text));
+    const box = list.find((p) => p.kind === "rect" && p.fill === "crosshairLabelBg" && p.h === 18);
+    if (text?.kind !== "text" || box?.kind !== "rect") throw new Error("no crosshair tag");
+    expect(text.text).toMatch(/^0\.\d{4}$/);
+    expect(box.w).toBeGreaterThanOrEqual(text.text.length * text.fontSize * 0.62);
+    expect(box.x + box.w).toBe(axis.x + axis.w);
+  });
 });
 
 describe("hit testing and inspection", () => {
