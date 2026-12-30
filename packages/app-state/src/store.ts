@@ -26,7 +26,7 @@ import {
   type Timeframe,
   type ToolboxPlacement,
 } from "@stockwatcher/chart-core";
-import { DETECTORS_NS, HOD_FILTER_NS, detectorPatch, parseThemePref, type PanelPage, type ThemePref, parseDetectorSwitches, parseNoticeChartContext, pushRecentTicker, type NoticeChartContext, type AlertEventWire, type AlertsServerMessage, type AlertsStatusWire, type SettingsSync } from "@stockwatcher/shared";
+import { DETECTORS_NS, HOD_FILTER_NS, detectorPatch, parseThemePref, TRADE_REVIEW_NS, parseReviewRev, type PanelPage, type ThemePref, parseDetectorSwitches, parseNoticeChartContext, pushRecentTicker, type NoticeChartContext, type AlertEventWire, type AlertsServerMessage, type AlertsStatusWire, type SettingsSync } from "@stockwatcher/shared";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { parsePracticeTrading, PRACTICE_TRADING_NS, type PracticeTrading } from "./practiceTrading.ts";
 import { parseBrokerStatus, parseDailyLoss, parseStartingCash, parseTradingAccount, TRADING_NS, type BrokerStatus, type LiveAccount, type TradingAccount } from "./trading.ts";
@@ -162,6 +162,8 @@ export interface AppState {
   practice: PanelState;
   /** What Claude last traded on the practice market (APP_NS.assistant); null when it never did. */
   assistant: AssistantActivity | null;
+  /** The trade review's version on the server (TRADE_REVIEW_NS): when it moves, an open review reads itself again. */
+  tradeReviewRev: number;
   /** Price alerts (alerts.ts), oldest first; their server-written states by id; the phone preferences. */
   alerts: AlertRule[];
   alertStates: Record<string, AlertStateWire>;
@@ -381,6 +383,7 @@ function syncedFrom(sync: SettingsSync, shownSymbol: string) {
     dashboard: coloredDashboard(parseDashboard(sync.get(APP_NS.dashboard)), colors),
     practice: coloredDashboard(readPanel(sync, "practice"), colors),
     assistant: parseAssistant(sync.get(APP_NS.assistant)),
+    tradeReviewRev: parseReviewRev(sync.get(TRADE_REVIEW_NS)),
     alerts: parseAlertRules(sync.get(ALERTS_NS.rules)),
     alertStates: parseAlertStates(sync.get(ALERTS_NS.state)),
     alertPrefs: parseAlertPrefs(sync.get(ALERTS_NS.prefs)),
@@ -785,6 +788,8 @@ export function createAppStore({ sync, device, legacy }: AppStoreOptions): AppSt
         return store.setState({ brokerStatus: parseBrokerStatus(sync.get(ns)) });
       case APP_NS.assistant:
         return store.setState({ assistant: parseAssistant(sync.get(ns)) });
+      case TRADE_REVIEW_NS:
+        return store.setState({ tradeReviewRev: parseReviewRev(sync.get(ns)) });
       case APP_NS.searchRecents:
         return store.setState({ searchRecents: parseSearchRecents(sync.get(ns)) });
       case APP_NS.favorites:

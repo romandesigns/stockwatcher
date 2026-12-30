@@ -69,6 +69,7 @@ pub mod symbols;
 pub mod tape;
 pub mod time_marks;
 pub mod trade_log;
+pub mod trade_review;
 pub mod trading;
 pub mod watchdog;
 pub mod wire_compact;
@@ -124,6 +125,7 @@ struct Inner {
     notice_feed: std::sync::OnceLock<notices::NoticeFeed>,
     insights: std::sync::OnceLock<insights::Insights>,
     sign_in: std::sync::OnceLock<signin::SignIn>,
+    trade_review: std::sync::OnceLock<trade_review::TradeReview>,
 }
 
 impl AppState {
@@ -168,6 +170,7 @@ impl AppState {
             notice_feed: std::sync::OnceLock::new(),
             insights: std::sync::OnceLock::new(),
             sign_in: std::sync::OnceLock::new(),
+            trade_review: std::sync::OnceLock::new(),
         }))
     }
 
@@ -199,6 +202,17 @@ impl AppState {
 
     pub fn insights(&self) -> &insights::Insights {
         self.0.insights.get_or_init(insights::Insights::idle)
+    }
+
+    /// The owner's trade review (crate::trade_review), set once at start.
+    pub fn set_trade_review(&self, r: trade_review::TradeReview) {
+        let _ = self.0.trade_review.set(r);
+    }
+
+    pub fn trade_review(&self) -> &trade_review::TradeReview {
+        self.0
+            .trade_review
+            .get_or_init(|| trade_review::TradeReview::in_memory(self.settings().clone()))
     }
 
     pub fn alerts(&self) -> &alerts::Alerts {
@@ -418,6 +432,11 @@ pub fn router(state: AppState, static_dir: &Path, data_dir: &Path) -> Router {
         .route("/settings", get(api::settings))
         .route("/notices", get(api::notices))
         .route("/insights/ticker", get(api::insights_ticker))
+        .route("/review", get(trade_review::get))
+        .route("/review/import", post(trade_review::import_report))
+        .route("/review/undo", post(trade_review::undo))
+        .route("/review/trade", post(trade_review::review))
+        .route("/review/rule", post(trade_review::rule))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_bearer,

@@ -209,6 +209,15 @@ impl TradeLog {
         self.0.log.lock().expect("trade log lock").last_id
     }
 
+    /// Every kept trade as `(id, made at, trip)`, oldest first, for the trade review.
+    pub fn trips(&self) -> Vec<(u64, i64, RoundTrip)> {
+        let log = self.0.log.lock().expect("trade log lock");
+        log.trades
+            .iter()
+            .map(|e| (e.id, e.made_at, e.trip.clone()))
+            .collect()
+    }
+
     /// The body of `GET /api/paper/trades`.
     pub fn json(&self) -> serde_json::Value {
         let log = self.0.log.lock().expect("trade log lock");

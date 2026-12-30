@@ -932,3 +932,10 @@ test("Claude's practice activity arrives from the server; junk reads as none", (
   r.remote(APP_NS.assistant, { symbol: "MSAI", at: 5 });
   expect(r.s().assistant).toEqual({ symbol: "MSAI", at: 5 });
 });
+
+test("the trade review's version follows the server, so an open review reads itself again", () => {
+  const r = rig();
+  expect(r.s().tradeReviewRev).toBe(0);
+  r.remote("tradeReview", { rev: 4 });
+  expect(r.s().tradeReviewRev).toBe(4);
+});

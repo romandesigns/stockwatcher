@@ -387,6 +387,12 @@ async fn serve(config: Config) -> std::io::Result<()> {
         config.clerk_frontend_api.clone(),
         Some(config.data_dir.join("auth")),
     ));
+    // The owner's trade review (crate::trade_review). Fatal when it cannot be read, like the settings:
+    // running on would take in reviews it cannot keep.
+    state.set_trade_review(stockwatcher_server::trade_review::TradeReview::open(
+        &config.data_dir,
+        state.settings().clone(),
+    )?);
     // The Insights page reads the same ledger back (GET /api/notices, crate::notices).
     state.set_notices_dir(notices_dir);
     // The Insights ticker page (crate::insights): the archive, the logs, its cache under DATA_DIR.
