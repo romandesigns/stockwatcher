@@ -78,7 +78,7 @@ function Body({ trades }: { trades: readonly PaperTrade[] }) {
   );
 }
 
-const Title = ({ children }: { children: string }) => (
+export const Title = ({ children }: { children: string }) => (
   <Text accessibilityRole="header" style={s.title}>
     {children}
   </Text>
@@ -124,7 +124,7 @@ function Tile({ icon, label, value, four }: { icon: IconName; label: string; val
 }
 
 /** A chart with its title, and beside it what the bar or point under the finger says. A vertical drag still scrolls the sheet. */
-function Plot({ name, bars, read, edges = false, width, children }: { name: string; bars: readonly Bar[]; read: (b: Bar) => string; edges?: boolean; width: number; children: (at: number | null, width: number) => ReactNode }) {
+export function Plot({ name, bars, read, edges = false, width, children }: { name: string; bars: readonly Bar[]; read: (b: Bar) => string; edges?: boolean; width: number; children: (at: number | null, width: number) => ReactNode }) {
   useThemeVersion();
   const [at, setAt] = useState<number | null>(null);
   const n = bars.length;
@@ -158,7 +158,7 @@ function Plot({ name, bars, read, edges = false, width, children }: { name: stri
 }
 
 /** The running result as a line over its area, zero dashed. */
-function Curve({ bars, at, width, height }: { bars: readonly Bar[]; at: number | null; width: number; height: number }) {
+export function Curve({ bars, at, width, height }: { bars: readonly Bar[]; at: number | null; width: number; height: number }) {
   useThemeVersion();
   const values = bars.map((b) => b.value);
   const [low, high] = [Math.min(...values), Math.max(...values)];

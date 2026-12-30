@@ -84,7 +84,7 @@ export function PerformanceBody({ trades }: { trades: readonly PaperTrade[] }) {
   );
 }
 
-function Choice<T extends string>({ label, value, options, onPick, className }: { label: string; value: T; options: readonly (readonly [T, string])[]; onPick: (v: T) => void; className?: string }) {
+export function Choice<T extends string>({ label, value, options, onPick, className }: { label: string; value: T; options: readonly (readonly [T, string])[]; onPick: (v: T) => void; className?: string }) {
   return (
     <ToggleGroup aria-label={label} size="sm" spacing={0.5} variant="segmented" className={cn("bg-background p-0.5", className)} value={[value]} onValueChange={(v) => v[0] && onPick(v[0] as T)}>
       {options.map(([id, text]) => (
@@ -96,7 +96,7 @@ function Choice<T extends string>({ label, value, options, onPick, className }: 
   );
 }
 
-const Title = ({ children }: { children: ReactNode }) => <h3 className="m-0 text-sm font-semibold">{children}</h3>;
+export const Title = ({ children }: { children: ReactNode }) => <h3 className="m-0 text-sm font-semibold">{children}</h3>;
 
 function Result({ p }: { p: Performance }) {
   return (
@@ -132,7 +132,7 @@ function Tile({ icon, label, value }: { icon: IconName; label: string; value: nu
 }
 
 /** A chart with its title, and beside it what the bar or point under the pointer (or the arrow keys) says. */
-function Plot({ name, bars, read, on = "slots", children }: { name: string; bars: readonly Bar[]; read: (b: Bar) => string; on?: "slots" | "edges"; children: (at: number | null) => ReactNode }) {
+export function Plot({ name, bars, read, on = "slots", children }: { name: string; bars: readonly Bar[]; read: (b: Bar) => string; on?: "slots" | "edges"; children: (at: number | null) => ReactNode }) {
   const [at, setAt] = useState<number | null>(null);
   const n = bars.length;
   const shown = at !== null && at < n ? at : null;
@@ -172,7 +172,7 @@ function Plot({ name, bars, read, on = "slots", children }: { name: string; bars
 }
 
 /** The running result as a line over its area, zero dashed. Drawn in a 100 × 100 box stretched to fit, so it needs no measuring; the marks that must stay round are HTML. */
-function Curve({ bars, at }: { bars: readonly Bar[]; at: number | null }) {
+export function Curve({ bars, at }: { bars: readonly Bar[]; at: number | null }) {
   const values = bars.map((b) => b.value);
   const [low, high] = [Math.min(...values), Math.max(...values)];
   const x = (i: number) => (i / Math.max(1, bars.length - 1)) * 100;

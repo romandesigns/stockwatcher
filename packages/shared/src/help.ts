@@ -873,7 +873,7 @@ const STATUS: HelpItem[] = [
     documents: ["glyph:deliveredGlyph", "glyph:activityDeliveredGlyph"],
   },
   { id: "status-phone", section: "status", name: "Phones", meaning: "In the notification log: what happened on your phones.", visual: icon("phone", "dim"), states: [{ name: "Grey", meaning: "Sent to the phone.", visual: icon("phone", "dim") }, { name: "Amber", meaning: "Held for the phone.", tone: "warning", visual: icon("phone", "warning") }], where: "The notification log, beside the desktop icon.", action: "Tap the row for details." },
-  { id: "status-insights", section: "status", name: "Research mark", meaning: "Marks research: the Insights page, research detectors and model tags.", visual: icon("insights", "dim"), where: "The main menu's Insights item, the confidence chip and research notifications.", action: "Tap the menu item to open Insights (notification log and scorecard)." },
+  { id: "status-insights", section: "status", name: "Research mark", meaning: "Marks research: the Insights page, research detectors and model tags.", visual: icon("insights", "dim"), where: "The main menu's Insights item, the confidence chip and research notifications.", action: "Tap the menu item to open Insights (notification log, scorecard and your own trades)." },
 ];
 
 // ---------------------------------------------------------------------------------------- notifications

@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { noticeRowView, type NoticeRowView } from "../insights/model";
 import { ScorecardView } from "../insights/ScorecardView";
+import { TradesView } from "../insights/TradesView";
 import { useNoticeLog } from "../insights/useNoticeLog";
 import { useDashboardFeed } from "../feed/dashboardFeed";
 import { Collapse } from "../motion/Collapse";
@@ -17,12 +18,12 @@ import { openOpportunity, PlanAction } from "../opportunity/OpportunitySheet";
 import { openInsightsTicker, openTickerChart } from "../navigation/ref";
 import { colors, fonts, keyboardAppearance } from "../theme";
 
-type Tab = "notifications" | "scorecard";
+type Tab = "notifications" | "scorecard" | "trades";
 
 /**
  * Insights (owner, 2026-10-26: "create an insight page where we can display a notification log"),
  * the web's Insights page on the phone: the notification log (every notice the server decided,
- * sent or held and why) and the scorecard. Its own tab, so it is one tap away on the Fold's cover
+ * sent or held and why), the scorecard and the review of his own trades. Its own tab, so it is one tap away on the Fold's cover
  * screen too. Today's log is pushed over the dashboard's socket (`notices.v1`);
  * past days are read over HTTP.
  */
@@ -44,10 +45,13 @@ export function InsightsScreen() {
         options={[
           { value: "notifications", label: "Notifications", a11y: "Notifications" },
           { value: "scorecard", label: "Scorecard", a11y: "Scorecard" },
+          { value: "trades", label: "My trades", a11y: "My trades" },
         ]}
       />
       {tab === "notifications" ? (
         <NotificationLog />
+      ) : tab === "trades" ? (
+        <TradesView />
       ) : (
         // The scorecard has no scroll of its own (it is laid out for a screen to scroll it).
         <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingTop: 8, paddingBottom: insets.bottom + 24 }}>

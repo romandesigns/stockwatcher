@@ -16,11 +16,12 @@ export const count = (n: number) => `${n.toLocaleString("en-US")} trade${n === 1
  * One of a few, each option as wide as its words need (chart-native's Segmented gives them all the
  * same width). `fill` stretches them over the row; only then may they grow, because on the phone
  * growing options make the track itself take all the room there is and push its neighbour off.
+ * `surface` is the track: recessed as the sheets need it, or the panel colour on the page itself.
  */
-export function Choice<T extends string>({ label, value, options, onPick, fill = false }: { label: string; value: T; options: readonly (readonly [T, string])[]; onPick: (v: T) => void; fill?: boolean }) {
+export function Choice<T extends string>({ label, value, options, onPick, fill = false, surface = UI.bg }: { label: string; value: T; options: readonly (readonly [T, string])[]; onPick: (v: T) => void; fill?: boolean; surface?: string }) {
   useThemeVersion();
   return (
-    <View accessibilityRole="radiogroup" accessibilityLabel={label} style={[s.track, !fill && { alignSelf: "flex-start" }]}>
+    <View accessibilityRole="radiogroup" accessibilityLabel={label} style={[s.track, { backgroundColor: surface }, !fill && { alignSelf: "flex-start" }]}>
       {options.map(([id, text]) => (
         <Pressable
           key={id}
@@ -101,8 +102,7 @@ export function Rows<T>({ items, height, label, render }: { items: readonly T[];
 }
 
 const s = themed(() => StyleSheet.create({
-  // Recessed: the sheets are the panel colour.
-  track: { flexDirection: "row", backgroundColor: UI.bg, borderRadius: 12, padding: 3, gap: 2 },
+  track: { flexDirection: "row", borderRadius: 12, padding: 3, gap: 2 },
   fill: { flexGrow: 1, paddingHorizontal: 7 },
   fit: { paddingHorizontal: 12 },
   option: { height: 38, borderRadius: 9, alignItems: "center", justifyContent: "center" },
